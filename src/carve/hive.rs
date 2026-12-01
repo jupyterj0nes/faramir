@@ -6,21 +6,23 @@
 //! its own offset relative to the start of the bins region, so a contiguous
 //! hive verifies itself bin by bin and the carve stops exactly where the chain
 //! breaks; the root key cell is then checked before anything is accepted).
-//! This module keeps faramir's header type, its error codes and its sidecar.
+//! So do the checks of a base block and the identity of a hive copy
+//! (`blockcarve::hive::validate_base_block`, `fingerprint`). This module keeps
+//! what is faramir's: the header as the rest of faramir reads it (dirtyhive's),
+//! its error codes, and the sidecar written next to a carved hive.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use walkdir::WalkDir;
 
+pub use blockcarve::content_hash;
 pub use blockcarve::hive::{starts_with_regf, valid_bin_header, RawCarve, HBIN_HEADER, HBIN_MAGIC, MAX_HIVE_BYTES, REGF_MAGIC, WINDOW};
 use blockcarve::source::BlockSource;
 
 use crate::errors::FaramirError;
+pub use crate::windows::hives::filetime_to_string;
 use crate::windows::hives::{read_hive_header, HiveHeader, HiveKind, BASE_BLOCK_SIZE};
-
-/// Smallest key cell: size + nk fixed part.
-const NK_FIXED: usize = 0x50;
 
 /// Decide whether the bytes at a `regf` signature are the base block of a
 /// primary hive worth carving. `window` should hold [`WINDOW`] bytes unless
@@ -28,42 +30,17 @@ const NK_FIXED: usize = 0x50;
 pub fn validate_base_block(window: &[u8], offset: u64, label: &str) -> Result<HiveHeader, FaramirError> {
     let at = format!("{label} offset {offset:#x}");
     let reject = |why: String| FaramirError::CarveHeaderRejected(format!("{at}: {why}"));
+    // the base block as the rest of faramir reads it, then the carver's own checks
+    // (a primary hive of a known version, a size and a root cell that can be, and a
+    // hive bin right after it)
     let header = HiveHeader::parse(window, &at).map_err(|e| reject(e.detail.clone()))?;
-    if header.is_transaction_log() {
-        return Err(reject(format!("transaction log, not a primary hive (file type {})", header.file_type)));
-    }
-    if !header.is_primary() {
-        return Err(reject(format!("unexpected file type {}", header.file_type)));
-    }
-    if !header.is_supported_version() {
-        return Err(reject(format!("unsupported hive version {}", header.version())));
-    }
-    if header.data_size == 0 || !header.data_size.is_multiple_of(4096) || header.data_size as u64 > MAX_HIVE_BYTES {
-        return Err(reject(format!("implausible data size {}", header.data_size)));
-    }
-    if !header.root_cell_offset.is_multiple_of(8) || header.root_cell_offset as u64 + NK_FIXED as u64 > header.data_size as u64 {
-        return Err(reject(format!("implausible root cell offset {:#x}", header.root_cell_offset)));
-    }
-    if window.len() < WINDOW {
-        return Err(reject(format!("source ends {} bytes after the signature, no bin can follow", window.len())));
-    }
-    if valid_bin_header(&window[BASE_BLOCK_SIZE..WINDOW], 0, header.data_size).is_none() {
-        return Err(reject("no hive bin follows the base block".to_string()));
-    }
+    blockcarve::hive::validate_base_block(window).map_err(reject)?;
     Ok(header)
-}
-
-/// FNV-1a 64 over `bytes`; cheap and good enough to tell two copies apart.
-pub fn content_hash(bytes: &[u8]) -> u64 {
-    blockcarve::content_hash(bytes)
 }
 
 /// Identity of a hive copy: header fields plus a hash of the bytes kept.
 pub fn fingerprint(h: &HiveHeader, hash: u64) -> String {
-    format!(
-        "{}|{}|{}|{:016x}|{}|{:x}|{:016x}",
-        h.embedded_name, h.primary_sequence, h.secondary_sequence, h.timestamp_filetime, h.data_size, h.root_cell_offset, hash
-    )
+    blockcarve::hive::fingerprint(&engine_header(h), hash)
 }
 
 /// The crate's view of a faramir header (the fields the bin-chain reader needs).
@@ -105,19 +82,6 @@ pub struct CarvedHive {
     pub complete: bool,
     pub fingerprint: String,
     pub path: PathBuf,
-}
-
-/// FILETIME to the timeline's date format.
-pub fn filetime_to_string(ft: u64) -> String {
-    if ft == 0 {
-        return String::new();
-    }
-    let Some(unix_100ns) = i64::try_from(ft).ok().and_then(|t| t.checked_sub(116_444_736_000_000_000)) else { return String::new() };
-    let secs = unix_100ns.div_euclid(10_000_000);
-    let nanos = (unix_100ns.rem_euclid(10_000_000) * 100) as u32;
-    chrono::DateTime::<chrono::Utc>::from_timestamp(secs, nanos)
-        .map(|dt| dt.format(crate::windows::techniques::FORMAT_DATE).to_string())
-        .unwrap_or_default()
 }
 
 impl CarvedHive {

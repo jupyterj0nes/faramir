@@ -11,7 +11,7 @@
 use std::path::Path;
 
 use super::diag;
-use super::hives::{open_hive, HiveInfo, HiveKind, BASE_BLOCK_SIZE};
+use super::hives::{filetime_to_string, open_hive, HiveInfo, HiveKind, BASE_BLOCK_SIZE};
 use super::techniques::{HiveSet, KeyRoot, Persistence, Root, TechniqueId};
 use crate::errors::FaramirError;
 
@@ -227,13 +227,6 @@ fn looks_executable(data: &str) -> bool {
     }
     let ext = [".exe", ".dll", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".scr", ".com", ".msi", ".hta", ".lnk"];
     ext.iter().any(|e| d.contains(e)) || (d.contains(":\\") && d.len() > 4)
-}
-
-fn filetime_to_string(ft: u64) -> String {
-    crate::utils::filetime_to_iso(ft)
-        .and_then(|iso| chrono::DateTime::parse_from_rfc3339(&iso).ok())
-        .map(|dt| dt.with_timezone(&chrono::Utc).format(super::techniques::FORMAT_DATE).to_string())
-        .unwrap_or_default()
 }
 
 /// Deleted persistence found in one hive, as findings.

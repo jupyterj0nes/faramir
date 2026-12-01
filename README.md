@@ -3,7 +3,7 @@
 <p align="center">
 <img src="https://img.shields.io/badge/Rust-stable-orange?logo=rust" alt="Rust">
 <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-blue" alt="Platform">
-<img src="https://img.shields.io/badge/tests-1110%20passing-brightgreen" alt="Tests">
+<img src="https://img.shields.io/badge/tests-1105%20passing-brightgreen" alt="Tests">
 <img src="https://img.shields.io/badge/license-GPL--3.0-lightgrey" alt="License">
 </p>
 

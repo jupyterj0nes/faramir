@@ -115,6 +115,12 @@ fn absorb(said: &[u16]) -> Vec<u16> {
     seen
 }
 
+/// A FILETIME of a hive (the last write of a key, of the base block) in the
+/// timeline's date format. Empty when it is zero or no date at all.
+pub fn filetime_to_string(filetime: u64) -> String {
+    dirtyhive::filetime_to_utc(filetime).map(|t| t.format(super::techniques::FORMAT_DATE).to_string()).unwrap_or_default()
+}
+
 /// Reads the base block of a file (512 bytes are enough for a log, a primary
 /// hive needs its 4096).
 pub fn read_hive_header(path: &Path) -> Result<HiveHeader, FaramirError> {

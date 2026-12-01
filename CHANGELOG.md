@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Carving: the checks of a base block and the identity of a hive are blockcarve's
+
+- `src/carve/hive.rs` repeated two things the [blockcarve](https://github.com/jupyterj0nes/blockcarve) crate already gives: the six checks that say whether the bytes at a `regf` signature are a primary hive worth carving, and the fingerprint that tells two copies of a hive apart. It now calls the crate for both and keeps what is faramir's: its error codes and the sidecar written next to a carved hive.
+- One conversion of a FILETIME to the timeline's date, where there were three (one of them went through a text and back, another wrapped on a value above 2^63): `windows::hives::filetime_to_string`, over dirtyhive's.
+- `src/utils.rs` is gone: helpers inherited from another tool (SID names, CSV escaping, a time filter) that nothing in faramir called.
+
 ### Archives and triage packages are read by the evidencefs crate
 
 - Zip and tar archives, an archive inside another, a zip locked with one of the passwords evidence travels with, the recognition of a triage package (KAPE, Velociraptor, CyLR, UAC, Cortex XDR) and the zip of a Cortex XDR online triage rebuilt as the tree of the host: all of it was faramir's own code and is now the [evidencefs](https://github.com/jupyterj0nes/evidencefs) crate's, read in place. `src/ingest/archive.rs` keeps what is faramir's, which files of an archive hold persistence, copied into the same staging layout as before (an archive inside another next to where it was found, in `<name>_extracted/`). `src/ingest/triage.rs` is a page of names. The `zip`, `tar` and `flate2` crates are only used by the tests now.
