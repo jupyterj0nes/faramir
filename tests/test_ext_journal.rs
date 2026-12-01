@@ -7,11 +7,16 @@ use common::*;
 use faramir::errors::{FaramirError, Severity};
 use faramir::ingest::ext_journal::*;
 use faramir::ingest::image::{unpack_disk_image, RECOVERED_SUFFIX};
-use faramir::ingest::linux_image::{is_linux_volume_dir, SharedReader};
+use faramir::ingest::linux_image::is_linux_volume_dir;
 use faramir::parsers::linux::{process_linux_target, process_recovered};
 use faramir::windows::diag;
 use std::io::Read;
 use std::path::PathBuf;
+
+/// The bytes of a volume, as the evidencefs crate hands them to a reader.
+fn shared<R: std::io::Read + std::io::Seek + Send + 'static>(r: R) -> evidencefs::SharedReader {
+    evidencefs::SharedReader::new(Box::new(r)).unwrap()
+}
 
 fn gunzip_fixture(d: &TempDir, name: &str) -> PathBuf {
     let gz = std::fs::File::open(fixture(&format!("linux_disk/{name}.gz"))).expect("fixture");
@@ -156,7 +161,7 @@ fn volume_without_deletions_reports_an_empty_journal_as_info() {
     // the manifest of a fresh volume is consistent with its journal counts.
     let d = TempDir::new("ej_counts");
     let img = gunzip_fixture(&d, "gpt_ext4.img");
-    let mut r = SharedReader::new(std::fs::File::open(&img).unwrap()).at(1024 * 1024);
+    let mut r = shared(std::fs::File::open(&img).unwrap()).at(1024 * 1024);
     let report = recover(&mut r, "t").unwrap();
     let j = report.journal.as_ref().unwrap();
     assert!(j.descriptors >= 3 && j.commits >= 3 && j.copies > 40, "{j:?}");
@@ -171,7 +176,7 @@ fn volume_without_deletions_reports_an_empty_journal_as_info() {
 fn geometry_of_the_fixture() {
     let d = TempDir::new("ej_geo");
     let img = gunzip_fixture(&d, "gpt_ext4.img");
-    let mut r = SharedReader::new(std::fs::File::open(&img).unwrap()).at(1024 * 1024);
+    let mut r = shared(std::fs::File::open(&img).unwrap()).at(1024 * 1024);
     let mut vol = Volume::open(&mut r).unwrap();
     assert_eq!(vol.geo.block_size, 4096);
     assert_eq!(vol.geo.inode_size, 256);
@@ -379,7 +384,7 @@ fn descriptor_tags_in_every_layout() {
 fn journal_scan_of_the_fixture_counts_transactions() {
     let d = TempDir::new("ej_scan");
     let img = gunzip_fixture(&d, "gpt_ext4.img");
-    let mut r = SharedReader::new(std::fs::File::open(&img).unwrap()).at(1024 * 1024);
+    let mut r = shared(std::fs::File::open(&img).unwrap()).at(1024 * 1024);
     let mut vol = Volume::open(&mut r).unwrap();
     let (info, copies) = scan_journal(&mut vol, "t").unwrap();
     assert_eq!(info.block_size, 4096);
@@ -473,9 +478,9 @@ fn journal_error_codes() {
 
 #[test]
 fn recovery_on_a_non_ext_source_is_an_error_not_a_panic() {
-    let mut r = SharedReader::new(std::io::Cursor::new(vec![0u8; 8192]));
+    let mut r = shared(std::io::Cursor::new(vec![0u8; 8192]));
     let e = recover(&mut r, "blob").unwrap_err();
     assert_eq!(e.code(), "ERR_ING_EXT_JOURNAL_PARSE");
-    let mut r = SharedReader::new(std::io::Cursor::new(vec![0u8; 100]));
+    let mut r = shared(std::io::Cursor::new(vec![0u8; 100]));
     assert!(recover(&mut r, "tiny").is_err());
 }

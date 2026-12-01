@@ -3,7 +3,6 @@ pub mod ext_journal;
 pub mod image;
 pub mod linux_image;
 pub mod triage;
-pub mod xfs_image;
 
 use chrono::Local;
 use indicatif::{ProgressBar, ProgressStyle};

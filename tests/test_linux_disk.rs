@@ -8,10 +8,10 @@ mod common;
 use common::*;
 use faramir::errors::{FaramirError, Severity};
 use faramir::ingest::image::unpack_disk_image;
-use faramir::ingest::linux_image::{is_linux_volume_dir, linux_dir_name, list_volumes, sniff, LogicalVolume, SharedReader, VolumeKind};
+use faramir::ingest::linux_image::{is_linux_volume_dir, linux_dir_name};
 use faramir::parsers::linux::process_linux_target;
 use faramir::windows::diag;
-use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 fn gunzip_fixture(d: &TempDir, name: &str) -> PathBuf {
@@ -137,7 +137,7 @@ fn image_through_the_cli() {
     let stdout = String::from_utf8_lossy(&o.stdout);
     let stderr = String::from_utf8_lossy(&o.stderr);
     assert!(o.status.success(), "{stderr}");
-    assert!(stdout.contains("LVM, 1 logical volume(s)"), "{stdout}");
+    assert!(stdout.contains("LVM, 1 logical volume(s) read"), "{stdout}");
     assert!(stdout.contains("host 'lab-lvm'"), "{stdout}");
     assert!(stdout.contains("Detected Linux volume [lab-lvm]"), "{stdout}");
     assert!(!stdout.contains("No NTFS"), "{stdout}");
@@ -162,47 +162,8 @@ fn get_linux_persistence_action_also_reads_images() {
     assert_eq!(std::fs::read_to_string(d.join("none.csv")).unwrap().lines().count(), 1, "a Windows-only action yields nothing from a Linux image");
 }
 
-// ─── volume sniffing on synthetic bytes ──────────────────────────────────────
-
-fn mem(bytes: Vec<u8>) -> SharedReader<Cursor<Vec<u8>>> {
-    SharedReader::new(Cursor::new(bytes))
-}
-
-fn with_magic(size: usize, at: usize, magic: &[u8]) -> Vec<u8> {
-    let mut v = vec![0u8; size];
-    v[at..at + magic.len()].copy_from_slice(magic);
-    v
-}
-
-#[test]
-fn sniff_recognises_every_kind() {
-    assert_eq!(sniff(&mem(with_magic(8192, 3, b"NTFS    ")), 0), VolumeKind::Ntfs);
-    assert_eq!(sniff(&mem(with_magic(8192, 3, b"-FVE-FS-")), 0), VolumeKind::BitLocker);
-    assert_eq!(sniff(&mem(with_magic(8192, 0x438, &[0x53, 0xEF])), 0), VolumeKind::Ext);
-    assert_eq!(sniff(&mem(with_magic(8192, 0, b"XFSB")), 0), VolumeKind::Xfs);
-    assert_eq!(sniff(&mem(with_magic(8192, 0, b"LUKS\xba\xbe")), 0), VolumeKind::Luks);
-    assert_eq!(sniff(&mem(with_magic(8192, 512, b"LABELONE")), 0), VolumeKind::Lvm);
-    assert_eq!(sniff(&mem(with_magic(0x20000, 0x10040, b"_BHRfS_M")), 0), VolumeKind::Btrfs);
-    assert_eq!(sniff(&mem(with_magic(8192, 0x400, &[0x10, 0x20, 0xF5, 0xF2])), 0), VolumeKind::F2fs);
-    assert_eq!(sniff(&mem(with_magic(8192, 4086, b"SWAPSPACE2")), 0), VolumeKind::Swap);
-    assert_eq!(sniff(&mem(with_magic(8192, 0x36, b"FAT16   ")), 0), VolumeKind::Fat);
-    assert_eq!(sniff(&mem(with_magic(8192, 0x52, b"FAT32   ")), 0), VolumeKind::Fat);
-    assert_eq!(sniff(&mem(vec![0u8; 8192]), 0), VolumeKind::Unknown);
-    assert_eq!(sniff(&mem(vec![0u8; 100]), 0), VolumeKind::Unknown, "short volume");
-    // offsets are honoured
-    assert_eq!(sniff(&mem(with_magic(16384, 4096 + 0x438, &[0x53, 0xEF])), 4096), VolumeKind::Ext);
-}
-
-#[test]
-fn volume_kind_labels_and_classes() {
-    assert!(VolumeKind::Ext.is_readable_linux());
-    assert!(VolumeKind::Xfs.is_readable_linux());
-    assert!(!VolumeKind::Xfs.is_unsupported_linux() && VolumeKind::Btrfs.is_unsupported_linux() && VolumeKind::F2fs.is_unsupported_linux());
-    assert!(!VolumeKind::Ntfs.is_unsupported_linux() && !VolumeKind::Lvm.is_unsupported_linux());
-    for k in [VolumeKind::Ntfs, VolumeKind::Ext, VolumeKind::Lvm, VolumeKind::Luks, VolumeKind::Unknown] {
-        assert!(!k.label().is_empty());
-    }
-}
+// ─── volumes faramir does not read (what a volume is, and how a partition
+// table is walked, is the evidencefs crate's and is tested there) ──────────────────────────────────────
 
 fn mbr_image(entries: &[(u8, u32, u32)], size: usize) -> Vec<u8> {
     let mut v = vec![0u8; size];
@@ -215,59 +176,6 @@ fn mbr_image(entries: &[(u8, u32, u32)], size: usize) -> Vec<u8> {
     v[510] = 0x55;
     v[511] = 0xAA;
     v
-}
-
-#[test]
-fn list_volumes_walks_mbr_entries_and_sniffs_each() {
-    let mut img = mbr_image(&[(0x83, 2048, 2048), (0x8e, 4096, 2048), (0x07, 6144, 2048)], 8192 * 512);
-    let p1 = 2048 * 512;
-    img[p1 + 0x438..p1 + 0x43a].copy_from_slice(&[0x53, 0xEF]);
-    let p2 = 4096 * 512;
-    img[p2 + 512..p2 + 520].copy_from_slice(b"LABELONE");
-    let p3 = 6144 * 512;
-    img[p3 + 3..p3 + 11].copy_from_slice(b"NTFS    ");
-    let vols = list_volumes(&mem(img), 8192 * 512);
-    let kinds: Vec<(u64, VolumeKind, &str)> = vols.iter().map(|v| (v.offset, v.kind, v.table)).collect();
-    assert_eq!(kinds, vec![(p1 as u64, VolumeKind::Ext, "mbr"), (p2 as u64, VolumeKind::Lvm, "mbr"), (p3 as u64, VolumeKind::Ntfs, "mbr")]);
-    assert_eq!(vols[0].size, 2048 * 512);
-}
-
-#[test]
-fn list_volumes_walks_gpt_entries_of_any_type() {
-    let size = 8192 * 512;
-    let mut img = vec![0u8; size];
-    img[446 + 4] = 0xEE;
-    img[510] = 0x55;
-    img[511] = 0xAA;
-    img[512..520].copy_from_slice(b"EFI PART");
-    img[512 + 72..512 + 80].copy_from_slice(&2u64.to_le_bytes()); // entries at LBA 2
-    img[512 + 80..512 + 84].copy_from_slice(&2u32.to_le_bytes());
-    img[512 + 84..512 + 88].copy_from_slice(&128u32.to_le_bytes());
-    let e0 = 1024;
-    img[e0..e0 + 16].copy_from_slice(&[1u8; 16]); // some random type GUID
-    img[e0 + 32..e0 + 40].copy_from_slice(&2048u64.to_le_bytes());
-    img[e0 + 40..e0 + 48].copy_from_slice(&4095u64.to_le_bytes());
-    let e1 = 1024 + 128;
-    img[e1..e1 + 16].copy_from_slice(&faramir::ingest::linux_image::GPT_LINUX_FS_GUID);
-    img[e1 + 32..e1 + 40].copy_from_slice(&4096u64.to_le_bytes());
-    img[e1 + 40..e1 + 48].copy_from_slice(&8191u64.to_le_bytes());
-    let p0 = 2048 * 512;
-    img[p0..p0 + 4].copy_from_slice(b"XFSB");
-    let p1 = 4096 * 512;
-    img[p1 + 0x438..p1 + 0x43a].copy_from_slice(&[0x53, 0xEF]);
-    let vols = list_volumes(&mem(img), size as u64);
-    assert_eq!(vols.len(), 2);
-    assert_eq!((vols[0].offset, vols[0].kind, vols[0].table), (p0 as u64, VolumeKind::Xfs, "gpt"));
-    assert_eq!((vols[1].offset, vols[1].kind, vols[1].size), (p1 as u64, VolumeKind::Ext, 4096 * 512));
-}
-
-#[test]
-fn list_volumes_without_a_table_sniffs_offset_zero() {
-    let vols = list_volumes(&mem(with_magic(8192, 0x438, &[0x53, 0xEF])), 8192);
-    assert_eq!(vols.len(), 1);
-    assert_eq!((vols[0].offset, vols[0].kind, vols[0].table, vols[0].size), (0, VolumeKind::Ext, "whole", 8192));
-    assert!(list_volumes(&mem(vec![0u8; 8192]), 8192).is_empty());
-    assert!(list_volumes(&mem(vec![0u8; 100]), 100).is_empty());
 }
 
 #[test]
@@ -287,40 +195,12 @@ fn unsupported_and_encrypted_volumes_are_reported_not_ignored() {
     assert_eq!(diag::count("ERR_ING_LUKS_ENCRYPTED"), 1);
 }
 
-// ─── the shared reader ───────────────────────────────────────────────────────
-
-#[test]
-fn shared_reader_views_do_not_disturb_each_other() {
-    let data: Vec<u8> = (0..=255u8).cycle().take(4096).collect();
-    let base = mem(data.clone());
-    let mut a = base.clone();
-    let mut b = base.at(1000);
-    let mut buf = [0u8; 4];
-    a.read_exact(&mut buf).unwrap();
-    assert_eq!(buf, [0, 1, 2, 3]);
-    b.read_exact(&mut buf).unwrap();
-    assert_eq!(buf, [232, 233, 234, 235]);
-    a.read_exact(&mut buf).unwrap();
-    assert_eq!(buf, [4, 5, 6, 7], "a's cursor survived b's read");
-    assert_eq!(b.seek(SeekFrom::Current(-2)).unwrap(), 2);
-    assert_eq!(b.seek(SeekFrom::End(0)).unwrap(), 4096 - 1000);
-    assert!(b.seek(SeekFrom::Current(-100000)).is_err());
-    let mut c = [0u8; 2];
-    base.read_at(4094, &mut c).unwrap();
-    assert_eq!(c, [254, 255]);
-    assert!(base.read_at(4095, &mut c).is_err(), "short read is an error");
-    let nested = base.at(1000).at(24);
-    nested.read_at(0, &mut c).unwrap();
-    assert_eq!(c, [0, 1], "offsets compose");
-}
-
 // ─── names and codes ─────────────────────────────────────────────────────────
 
 #[test]
 fn linux_dir_names_are_recognisable_and_safe() {
     assert_eq!(linux_dir_name(2, None), "partition_2_linux");
-    let lv = LogicalVolume { vg: "ubuntu-vg".into(), name: "ubuntu lv/root".into(), size: 1, kind: VolumeKind::Ext };
-    assert_eq!(linux_dir_name(0, Some(&lv)), "partition_0_lvm_ubuntu-vg_ubuntu_lv_root_linux");
+    assert_eq!(linux_dir_name(0, Some(("ubuntu-vg", "ubuntu lv/root"))), "partition_0_lvm_ubuntu-vg_ubuntu_lv_root_linux");
     assert!(is_linux_volume_dir("partition_0_linux"));
     assert!(is_linux_volume_dir("partition_3_lvm_vg_root_linux"));
     assert!(!is_linux_volume_dir("partition_0"));

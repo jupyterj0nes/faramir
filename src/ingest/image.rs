@@ -1,23 +1,8 @@
+//! Disk images: which files are images, and what faramir takes from one.
+
 use chrono::Local;
-use std::fs::{self, File};
-use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
+use std::fs;
 use std::path::{Path, PathBuf};
-use vshadow::VssVolume;
-
-const NTFS_SIGNATURE: &[u8] = b"NTFS    ";
-const BITLOCKER_SIGNATURE: &[u8] = b"-FVE-FS-";
-
-/// Paths to essential forensic execution and registry artifacts inside Windows NTFS
-const EVTX_LOGS_PATH: &[&str] = &["Windows", "System32", "winevt", "Logs"];
-const REG_CONFIG_PATH: &[&str] = &["Windows", "System32", "config"];
-const AMCACHE_PATH: &[&str] = &["Windows", "AppCompat", "Programs"];
-const TASKS_PATH: &[&str] = &["Windows", "System32", "Tasks"];
-
-/// GPT partition type GUID for Microsoft Basic Data (includes NTFS)
-const GPT_BASIC_DATA_GUID: [u8; 16] = [
-    0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44,
-    0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7,
-];
 
 /// Prints a message with the time, unless the run is silent
 fn log_message(silent: bool, message: &str) {
@@ -137,7 +122,6 @@ pub fn open_image(path: &Path) -> Result<evidencefs::Image, crate::errors::Faram
     evidencefs::diag::set_quiet(true);
     let opened = evidencefs::source::open_image(path);
     let notes = evidencefs::diag::drain();
-    let lacks_a_part = |name: &str| ["MISSING", "PARENT", "DIFFERENCING", "BACKING", "PARTIAL", "FILEPART", "PAST_END", "LOG_PENDING", "SEGMENT_GAP", "TRUNCATED"].iter().any(|w| name.contains(w));
     match opened {
         Ok(image) => {
             // opened, with a part that is not all there: said, and the reading goes on
@@ -146,21 +130,31 @@ pub fn open_image(path: &Path) -> Result<evidencefs::Image, crate::errors::Faram
             }
             Ok(image)
         }
-        Err(e) => {
-            let msg = format!("{}: {e}", path.display());
-            let name = e.code.name;
-            Err(if lacks_a_part(name) {
-                F::ImageIncomplete(msg)
-            } else if name.starts_with("VMDK") {
-                F::VmdkOpenFailed(msg)
-            } else if name.starts_with("VHD") || name.starts_with("QCOW") {
-                F::VhdOpenFailed(msg)
-            } else if evidencefs::source::kind_by_extension(path) == Some(ImageKind::Ewf) || evidencefs::source::sniff_image(path) == Some(ImageKind::Ewf) {
-                F::EwfInitFailed(msg)
-            } else {
-                F::ImageOpenFailed(msg)
-            })
-        }
+        Err(e) => Err(image_error(path, e)),
+    }
+}
+
+/// A code of the readers that says a part of the image is not there: an extent,
+/// a parent or backing disk, a segment, the end of the file.
+fn lacks_a_part(name: &str) -> bool {
+    ["MISSING", "PARENT", "DIFFERENCING", "BACKING", "PARTIAL", "FILEPART", "PAST_END", "LOG_PENDING", "SEGMENT_GAP", "TRUNCATED"].iter().any(|w| name.contains(w))
+}
+
+/// An error of the readers under faramir's code for it.
+fn image_error(path: &Path, e: evidencefs::Error) -> crate::errors::FaramirError {
+    use crate::errors::FaramirError as F;
+    let msg = format!("{}: {e}", path.display());
+    let name = e.code.name;
+    if lacks_a_part(name) {
+        F::ImageIncomplete(msg)
+    } else if name.starts_with("VMDK") {
+        F::VmdkOpenFailed(msg)
+    } else if name.starts_with("VHD") || name.starts_with("QCOW") {
+        F::VhdOpenFailed(msg)
+    } else if evidencefs::source::kind_by_extension(path) == Some(ImageKind::Ewf) || evidencefs::source::sniff_image(path) == Some(ImageKind::Ewf) {
+        F::EwfInitFailed(msg)
+    } else {
+        F::ImageOpenFailed(msg)
     }
 }
 
@@ -169,143 +163,16 @@ pub fn is_secondary_image_segment(path: &Path) -> bool {
     is_image_file(path) && !is_primary_image_segment(path)
 }
 
-/// Wrapper that adds a byte offset to all Read/Seek operations, enabling partition-level I/O
-struct OffsetReader<'a, R: Read + Seek> {
-    inner: &'a mut R,
-    offset: u64,
-}
+// ─── what is taken from a volume ─────────────────────────────────────────────
+//
+// The image, its partitions, its shadow copies, its logical volumes and the
+// file systems in them are read by the evidencefs crate: `Evidence::open`
+// hands each one over as a mount, a file system read in place. What is here is
+// faramir's part: which files of each volume hold persistence, copied into a
+// staging folder the parsers then read like any mounted evidence.
 
-impl<'a, R: Read + Seek> OffsetReader<'a, R> {
-    fn new(inner: &'a mut R, offset: u64) -> Self {
-        Self { inner, offset }
-    }
-}
+use evidencefs::{Entry, EntryKind, FileSystem};
 
-impl<'a, R: Read + Seek> Read for OffsetReader<'a, R> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.inner.read(buf)
-    }
-}
-
-impl<'a, R: Read + Seek> Seek for OffsetReader<'a, R> {
-    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
-        match pos {
-            SeekFrom::Start(p) => {
-                let actual = self.inner.seek(SeekFrom::Start(self.offset + p))?;
-                Ok(actual.saturating_sub(self.offset))
-            }
-            SeekFrom::Current(p) => {
-                let actual = self.inner.seek(SeekFrom::Current(p))?;
-                Ok(actual.saturating_sub(self.offset))
-            }
-            SeekFrom::End(p) => {
-                let actual = self.inner.seek(SeekFrom::End(p))?;
-                Ok(actual.saturating_sub(self.offset))
-            }
-        }
-    }
-}
-
-/// Verifies whether the first bytes at a partition offset match the NTFS boot sector signature
-fn verify_ntfs_signature<R: Read + Seek>(reader: &mut R, offset: u64) -> bool {
-    if reader.seek(SeekFrom::Start(offset + 3)).is_err() {
-        return false;
-    }
-    let mut sig = [0u8; 8];
-    if reader.read_exact(&mut sig).is_err() {
-        return false;
-    }
-    sig == NTFS_SIGNATURE
-}
-
-/// Verifies whether a partition is BitLocker encrypted
-fn verify_bitlocker_signature<R: Read + Seek>(reader: &mut R, offset: u64) -> bool {
-    if reader.seek(SeekFrom::Start(offset + 3)).is_err() {
-        return false;
-    }
-    let mut sig = [0u8; 8];
-    if reader.read_exact(&mut sig).is_err() {
-        return false;
-    }
-    sig == BITLOCKER_SIGNATURE
-}
-
-/// Locates NTFS partitions by parsing MBR, GPT, and checking common volume offsets
-fn find_ntfs_partitions<R: Read + Seek>(reader: &mut R, image_size: u64) -> Result<Vec<u64>, String> {
-    let mut partitions = Vec::new();
-
-    if reader.seek(SeekFrom::Start(0)).is_err() {
-        return Ok(partitions);
-    }
-
-    let mut mbr_buf = [0u8; 512];
-    if reader.read_exact(&mut mbr_buf).is_ok() && mbr_buf[510] == 0x55 && mbr_buf[511] == 0xAA {
-        let part0_type = mbr_buf[446 + 4];
-
-        if part0_type == 0xEE {
-            // GPT disk: parse GPT header and partition array
-            if reader.seek(SeekFrom::Start(512)).is_ok() {
-                let mut gpt_header = [0u8; 92];
-                if reader.read_exact(&mut gpt_header).is_ok() && &gpt_header[0..8] == b"EFI PART" {
-                    let part_entry_lba = u64::from_le_bytes(gpt_header[72..80].try_into().unwrap_or([0; 8]));
-                    let num_parts = u32::from_le_bytes(gpt_header[80..84].try_into().unwrap_or([0; 4]));
-                    let part_size = u32::from_le_bytes(gpt_header[84..88].try_into().unwrap_or([0; 4])) as usize;
-
-                    let part_table_offset = part_entry_lba.saturating_mul(512);
-                    // an entry is 128 bytes (the format allows more, in sectors at most)
-                    let num_parts = if (128..=4096).contains(&part_size) { num_parts } else { 0 };
-                    if reader.seek(SeekFrom::Start(part_table_offset)).is_ok() {
-                        for i in 0..num_parts.min(128) {
-                            let entry_offset = part_table_offset + (i as u64 * part_size as u64);
-                            if reader.seek(SeekFrom::Start(entry_offset)).is_ok() {
-                                let mut entry_buf = vec![0u8; part_size.max(128)];
-                                if reader.read_exact(&mut entry_buf).is_ok() {
-                                    let type_guid: [u8; 16] = entry_buf[0..16].try_into().unwrap_or([0; 16]);
-                                    if type_guid == GPT_BASIC_DATA_GUID {
-                                        let first_lba = u64::from_le_bytes(entry_buf[32..40].try_into().unwrap_or([0; 8]));
-                                        let part_offset = first_lba.saturating_mul(512);
-                                        if part_offset < image_size && verify_ntfs_signature(reader, part_offset) {
-                                            partitions.push(part_offset);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            // Standard MBR disk
-            let mut cursor = std::io::Cursor::new(&mbr_buf[..]);
-            if let Ok(mbr) = mbrman::MBR::read_from(&mut cursor, 512) {
-                for (_, part) in mbr.iter() {
-                    if !part.is_used() {
-                        continue;
-                    }
-                    let part_offset = part.starting_lba as u64 * 512;
-                    if part_offset < image_size && verify_ntfs_signature(reader, part_offset) {
-                        partitions.push(part_offset);
-                    }
-                }
-            }
-        }
-    }
-
-    // Common fallback offsets (raw volume, 1MB alignment, 2048 sectors)
-    if partitions.is_empty() {
-        for &offset in &[0u64, 1024 * 1024, 2048 * 512, 63 * 512] {
-            if offset < image_size && verify_ntfs_signature(reader, offset)
-                && !partitions.contains(&offset)
-            {
-                partitions.push(offset);
-            }
-        }
-    }
-
-    Ok(partitions)
-}
-
-/// Extracts execution artifacts (EVTX, Registry, Amcache, Users) from an NTFS partition
 /// Name of the staging folder for a partition or one of its shadow copies.
 pub fn partition_dir_name(part_idx: usize, vss_store: Option<usize>) -> String {
     match vss_store {
@@ -317,60 +184,120 @@ pub fn partition_dir_name(part_idx: usize, vss_store: Option<usize>) -> String {
 /// Sidecar written next to the artifacts of a shadow copy.
 pub const VSS_INFO_FILE: &str = "VSS_INFO.txt";
 
-fn extract_artifacts_from_ntfs<R: Read + Seek>(
-    reader: &mut R,
-    partition_offset: u64,
-    output_dir: &Path,
-    dir_name: &str,
-) -> Result<usize, String> {
-    let mut part_reader = OffsetReader::new(reader, partition_offset);
+/// No hive, task or script is this large; a sparse stream that declares
+/// terabytes would otherwise fill the temp drive with zeros.
+const MAX_WINDOWS_FILE_BYTES: u64 = 8 << 30;
 
-    let mut ntfs = ntfs::Ntfs::new(&mut part_reader).map_err(|e| format!("Cannot parse NTFS: {}", e))?;
-    ntfs.read_upcase_table(&mut part_reader).map_err(|e| format!("Cannot read upcase table: {}", e))?;
+/// How deep a folder taken whole is followed (the Tasks tree, a Startup
+/// folder): a damaged or crafted index can name an ancestor as a child.
+const MAX_DUMP_DEPTH: usize = 16;
 
-    let root_dir = ntfs.root_directory(&mut part_reader).map_err(|e| format!("Cannot read root directory: {}", e))?;
+/// The entries of a folder of the volume that are really there: nothing when
+/// the folder is not, no deleted entry, no metafile (`$…`), and every name made
+/// harmless as a component of a path on this machine.
+fn listing(fs: &dyn FileSystem, dir: &str) -> Vec<(String, Entry)> {
+    fs.read_dir(dir)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|e| !e.deleted && e.name != "." && e.name != ".." && !e.name.starts_with('$'))
+        .filter_map(|e| super::safe_name(&e.name).map(|n| (n, e)))
+        .collect()
+}
 
-    let part_dir = output_dir.join(dir_name);
-    fs::create_dir_all(&part_dir).map_err(|e| e.to_string())?;
+/// One file of the volume into the staging folder, with the times it had.
+fn copy_out(fs: &dyn FileSystem, entry: &Entry, dest: &Path) -> bool {
+    if entry.kind != EntryKind::File || entry.size > MAX_WINDOWS_FILE_BYTES {
+        return false;
+    }
+    evidencefs::extract_file(fs, &entry.path, None, dest, true, None).is_ok()
+}
 
-    let mut total_extracted = 0;
+/// The files of one folder whose name passes `wanted`.
+fn copy_matching(fs: &dyn FileSystem, dir: &str, dest: &Path, wanted: impl Fn(&str) -> bool) -> usize {
+    listing(fs, dir).iter().filter(|(name, e)| wanted(name) && copy_out(fs, e, &dest.join(name))).count()
+}
 
-    // 1. Extract Windows EVTX logs (Windows\System32\winevt\Logs)
-    if let Ok(evtx_dir) = navigate_to_path(&ntfs, &root_dir, &mut part_reader, EVTX_LOGS_PATH) {
-        if let Ok(count) = dump_files_matching(&ntfs, &evtx_dir, &mut part_reader, &part_dir.join("Logs"), ".evtx") {
-            total_extracted += count;
+/// A folder and everything under it.
+fn copy_tree(fs: &dyn FileSystem, dir: &str, dest: &Path, depth: usize) -> usize {
+    if depth > MAX_DUMP_DEPTH {
+        return 0;
+    }
+    let mut count = 0;
+    for (name, e) in listing(fs, dir) {
+        match e.kind {
+            EntryKind::Dir => count += copy_tree(fs, &e.path, &dest.join(&name), depth + 1),
+            EntryKind::File => count += usize::from(copy_out(fs, &e, &dest.join(&name))),
+            _ => {}
+        }
+    }
+    count
+}
+
+/// A browser profile tree, keeping only extension files and skipping caches.
+fn copy_profile(fs: &dyn FileSystem, dir: &str, dest: &Path, under_extensions: bool, depth: usize) -> usize {
+    if depth > 8 {
+        return 0;
+    }
+    let mut count = 0;
+    for (name, e) in listing(fs, dir) {
+        match e.kind {
+            EntryKind::Dir if !crate::browser_ext::is_profile_dir_skipped(&name) => {
+                let ext = under_extensions || name.eq_ignore_ascii_case("Extensions");
+                count += copy_profile(fs, &e.path, &dest.join(&name), ext, depth + 1);
+            }
+            EntryKind::File if crate::browser_ext::is_profile_file_wanted(&name, under_extensions) => count += usize::from(copy_out(fs, &e, &dest.join(&name))),
+            _ => {}
+        }
+    }
+    count
+}
+
+/// What a Windows volume holds that faramir reads, into `part_dir`: the system
+/// hives with their transaction logs, every user's `NTUSER.DAT` and
+/// `UsrClass.dat` (named `<user>_…`, as a collector does), the scheduled tasks,
+/// the Startup folders, the Group Policy scripts and the browsers' profiles and
+/// policy files. Returns how many files were copied.
+fn stage_windows(fs: &dyn FileSystem, part_dir: &Path) -> usize {
+    let _ = fs::create_dir_all(part_dir);
+    let mut total = 0;
+
+    // the system hives and their logs (Windows\System32\config)
+    let hive_or_log = |name: &str| {
+        let upper = name.to_uppercase();
+        ["SYSTEM", "SOFTWARE", "SAM", "SECURITY", "DEFAULT"].iter().any(|stem| upper == *stem || [".LOG", ".LOG1", ".LOG2"].iter().any(|log| upper == format!("{stem}{log}")))
+    };
+    total += copy_matching(fs, "/Windows/System32/config", &part_dir.join("config"), hive_or_log);
+
+    // every user: the hive of the profile, the classes hive, what the profile autostarts
+    for (user, profile) in listing(fs, "/Users").into_iter().filter(|(_, e)| e.kind == EntryKind::Dir) {
+        let users = part_dir.join("Users");
+        let home = users.join(&user);
+        for rel in crate::browser_ext::WINDOWS_BROWSER_USER_DIRS {
+            let dest = rel.iter().fold(home.clone(), |p, c| p.join(c));
+            total += copy_profile(fs, &format!("{}/{}", profile.path, rel.join("/")), &dest, false, 0);
+        }
+        let startup = ["AppData", "Roaming", "Microsoft", "Windows", "Start Menu", "Programs", "Startup"];
+        total += copy_tree(fs, &format!("{}/{}", profile.path, startup.join("/")), &startup.iter().fold(home.clone(), |p, c| p.join(c)), 0);
+        // the hive and its logs, not the .blf / .regtrans-ms beside them
+        for (name, e) in listing(fs, &profile.path) {
+            let upper = name.to_uppercase();
+            if upper == "NTUSER.DAT" || upper.starts_with("NTUSER.DAT.LOG") {
+                total += usize::from(copy_out(fs, &e, &users.join(format!("{user}_{name}"))));
+            }
+        }
+        // per-user COM hijacks and file associations live in the classes hive
+        for (name, e) in listing(fs, &format!("{}/AppData/Local/Microsoft/Windows", profile.path)) {
+            let upper = name.to_uppercase();
+            if upper == "USRCLASS.DAT" || upper.starts_with("USRCLASS.DAT.LOG") {
+                total += usize::from(copy_out(fs, &e, &users.join(format!("{user}_{name}"))));
+            }
         }
     }
 
-    // 2. Extract System Registry hives (Windows\System32\config: SYSTEM, SOFTWARE, SAM, SECURITY, and .LOG1/.LOG2)
-    if let Ok(config_dir) = navigate_to_path(&ntfs, &root_dir, &mut part_reader, REG_CONFIG_PATH) {
-        if let Ok(count) = dump_registry_config_files(&ntfs, &config_dir, &mut part_reader, &part_dir.join("config")) {
-            total_extracted += count;
-        }
-    }
+    // the scheduled tasks (Windows\System32\Tasks)
+    total += copy_tree(fs, "/Windows/System32/Tasks", &part_dir.join("System32_Tasks"), 0);
 
-    // 3. Extract Amcache.hve (Windows\AppCompat\Programs\Amcache.hve)
-    if let Ok(amcache_dir) = navigate_to_path(&ntfs, &root_dir, &mut part_reader, AMCACHE_PATH) {
-        if let Ok(count) = dump_files_matching(&ntfs, &amcache_dir, &mut part_reader, &part_dir.join("AppCompat"), ".hve") {
-            total_extracted += count;
-        }
-    }
-
-    // 4. Extract User hives (Users\<username>\NTUSER.DAT and UsrClass.dat)
-    if let Ok(users_dir) = navigate_to_path(&ntfs, &root_dir, &mut part_reader, &["Users"]) {
-        if let Ok(count) = dump_user_hives(&ntfs, &users_dir, &mut part_reader, &part_dir.join("Users")) {
-            total_extracted += count;
-        }
-    }
-
-    // 5. Extract Windows Scheduled Tasks (Windows\System32\Tasks)
-    if let Ok(tasks_dir) = navigate_to_path(&ntfs, &root_dir, &mut part_reader, TASKS_PATH) {
-        if let Ok(count) = dump_all_files_recursive(&ntfs, &tasks_dir, &mut part_reader, &part_dir.join("System32_Tasks")) {
-            total_extracted += count;
-        }
-    }
-
-    // 6. Machine-wide Startup folder, Group Policy scripts, browser policy files
+    // machine-wide Startup folder, Group Policy scripts, browser policy files
     let machine_trees: &[&[&str]] = &[
         &["ProgramData", "Microsoft", "Windows", "Start Menu", "Programs", "StartUp"],
         &["Windows", "System32", "GroupPolicy", "Machine", "Scripts"],
@@ -379,429 +306,161 @@ fn extract_artifacts_from_ntfs<R: Read + Seek>(
         &["Program Files (x86)", "Mozilla Firefox", "distribution"],
     ];
     for rel in machine_trees {
-        if let Ok(d) = navigate_to_path(&ntfs, &root_dir, &mut part_reader, rel) {
-            let dest = rel.iter().fold(part_dir.clone(), |p, c| p.join(c));
-            total_extracted += dump_all_files_recursive(&ntfs, &d, &mut part_reader, &dest).unwrap_or(0);
-        }
+        total += copy_tree(fs, &format!("/{}", rel.join("/")), &rel.iter().fold(part_dir.to_path_buf(), |p, c| p.join(c)), 0);
     }
     for rel in [&["Program Files", "Google", "Chrome", "Application"][..], &["Program Files (x86)", "Google", "Chrome", "Application"][..], &["Program Files (x86)", "Microsoft", "Edge", "Application"][..]] {
-        if let Ok(d) = navigate_to_path(&ntfs, &root_dir, &mut part_reader, rel) {
-            let dest = rel.iter().fold(part_dir.clone(), |p, c| p.join(c));
-            total_extracted += dump_files_matching(&ntfs, &d, &mut part_reader, &dest, "external_extensions.json").unwrap_or(0);
-        }
-    }
-
-    Ok(total_extracted)
-}
-
-/// Navigates through NTFS directories matching a path component array (case-insensitive)
-fn navigate_to_path<'a, R: Read + Seek>(
-    ntfs: &'a ntfs::Ntfs,
-    root: &'a ntfs::NtfsFile<'a>,
-    reader: &mut R,
-    path_components: &[&str],
-) -> Result<ntfs::NtfsFile<'a>, String> {
-    let mut current_dir = root.clone();
-
-    for &component in path_components {
-        let index = current_dir.directory_index(reader).map_err(|e| e.to_string())?;
-        let mut found_ref = None;
-
-        let mut entries = index.entries();
-        while let Some(entry_res) = entries.next(reader) {
-            let entry = entry_res.map_err(|e| e.to_string())?;
-            if let Some(Ok(key)) = entry.key() {
-                if key.name().to_string_lossy().eq_ignore_ascii_case(component) {
-                    found_ref = Some(entry.file_reference());
-                    break;
-                }
-            }
-        }
-
-        match found_ref {
-            Some(f_ref) => {
-                current_dir = f_ref.to_file(ntfs, reader).map_err(|e| e.to_string())?;
-            }
-            None => return Err(format!("Directory not found: {}", component)),
-        }
-    }
-
-    Ok(current_dir)
-}
-
-/// Dumps files matching an extension from an NTFS directory to disk
-fn dump_files_matching<R: Read + Seek>(
-    ntfs: &ntfs::Ntfs,
-    dir: &ntfs::NtfsFile,
-    reader: &mut R,
-    dest: &Path,
-    ext_suffix: &str,
-) -> Result<usize, String> {
-    let _ = fs::create_dir_all(dest);
-    let index = dir.directory_index(reader).map_err(|e| e.to_string())?;
-    let mut count = 0;
-
-    let mut entries = index.entries();
-    while let Some(Ok(entry)) = entries.next(reader) {
-        if let Some(Ok(key)) = entry.key() {
-            let name = key.name().to_string_lossy().to_string();
-            let Some(name) = super::safe_name(&name) else { continue };
-            if name.to_lowercase().ends_with(ext_suffix) {
-                if let Ok(file) = entry.file_reference().to_file(ntfs, reader) {
-                    if dump_ntfs_file_data(&file, reader, &dest.join(&name)).is_ok() {
-                        count += 1;
-                    }
-                }
-            }
-        }
-    }
-
-    Ok(count)
-}
-
-/// Dumps a browser profile tree keeping only extension files and skipping caches.
-fn dump_profile_recursive<R: Read + Seek>(
-    ntfs: &ntfs::Ntfs,
-    dir: &ntfs::NtfsFile,
-    reader: &mut R,
-    dest: &Path,
-    under_extensions: bool,
-    depth: usize,
-) -> Result<usize, String> {
-    if depth > 8 {
-        return Ok(0);
-    }
-    let index = dir.directory_index(reader).map_err(|e| e.to_string())?;
-    let mut count = 0;
-    let mut entries = index.entries();
-    while let Some(Ok(entry)) = entries.next(reader) {
-        if let Some(Ok(key)) = entry.key() {
-            let name = key.name().to_string_lossy().to_string();
-            if name == "." || name == ".." || name.starts_with('$') {
-                continue;
-            }
-            let Some(name) = super::safe_name(&name) else { continue };
-            if key.is_directory() {
-                if crate::browser_ext::is_profile_dir_skipped(&name) {
-                    continue;
-                }
-                if let Ok(file) = entry.file_reference().to_file(ntfs, reader) {
-                    let ext = under_extensions || name.eq_ignore_ascii_case("Extensions");
-                    if let Ok(c) = dump_profile_recursive(ntfs, &file, reader, &dest.join(&name), ext, depth + 1) {
-                        count += c;
-                    }
-                }
-            } else if crate::browser_ext::is_profile_file_wanted(&name, under_extensions) {
-                if let Ok(file) = entry.file_reference().to_file(ntfs, reader) {
-                    let _ = fs::create_dir_all(dest);
-                    if dump_ntfs_file_data(&file, reader, &dest.join(&name)).is_ok() {
-                        count += 1;
-                    }
-                }
-            }
-        }
-    }
-    Ok(count)
-}
-
-/// Per-user artifacts beyond the hives: browser profiles, the Startup folder.
-fn dump_user_profile_dirs<R: Read + Seek>(ntfs: &ntfs::Ntfs, user_dir: &ntfs::NtfsFile, reader: &mut R, dest_user: &Path) -> usize {
-    let mut count = 0;
-    for rel in crate::browser_ext::WINDOWS_BROWSER_USER_DIRS {
-        if let Ok(d) = navigate_to_path(ntfs, user_dir, reader, rel) {
-            let dest = rel.iter().fold(dest_user.to_path_buf(), |p, c| p.join(c));
-            count += dump_profile_recursive(ntfs, &d, reader, &dest, false, 0).unwrap_or(0);
-        }
-    }
-    let startup = ["AppData", "Roaming", "Microsoft", "Windows", "Start Menu", "Programs", "Startup"];
-    if let Ok(d) = navigate_to_path(ntfs, user_dir, reader, &startup) {
-        let dest = startup.iter().fold(dest_user.to_path_buf(), |p, c| p.join(c));
-        count += dump_all_files_recursive(ntfs, &d, reader, &dest).unwrap_or(0);
-    }
-    count
-}
-
-/// Dumps all files recursively from an NTFS directory
-fn dump_all_files_recursive<R: Read + Seek>(ntfs: &ntfs::Ntfs, dir: &ntfs::NtfsFile, reader: &mut R, dest: &Path) -> Result<usize, String> {
-    dump_all_files_below(ntfs, dir, reader, dest, 0)
-}
-
-/// How deep a folder taken whole is followed (the Tasks tree, a Startup
-/// folder): a damaged or crafted index can name an ancestor as a child.
-const MAX_DUMP_DEPTH: usize = 16;
-
-fn dump_all_files_below<R: Read + Seek>(
-    ntfs: &ntfs::Ntfs,
-    dir: &ntfs::NtfsFile,
-    reader: &mut R,
-    dest: &Path,
-    depth: usize,
-) -> Result<usize, String> {
-    if depth > MAX_DUMP_DEPTH {
-        return Ok(0);
-    }
-    let _ = fs::create_dir_all(dest);
-    let index = dir.directory_index(reader).map_err(|e| e.to_string())?;
-    let mut count = 0;
-
-    let mut entries = index.entries();
-    while let Some(Ok(entry)) = entries.next(reader) {
-        if let Some(Ok(key)) = entry.key() {
-            let name = key.name().to_string_lossy().to_string();
-            if name == "." || name == ".." || name.starts_with('$') {
-                continue;
-            }
-            let Some(name) = super::safe_name(&name) else { continue };
-            if let Ok(file) = entry.file_reference().to_file(ntfs, reader) {
-                if key.is_directory() {
-                    if let Ok(c) = dump_all_files_below(ntfs, &file, reader, &dest.join(&name), depth + 1) {
-                        count += c;
-                    }
-                } else {
-                    if dump_ntfs_file_data(&file, reader, &dest.join(&name)).is_ok() {
-                        count += 1;
-                    }
-                }
-            }
-        }
-    }
-
-    Ok(count)
-}
-
-/// Dumps SYSTEM, SOFTWARE, SAM, SECURITY, and associated transaction logs from Windows\System32\config
-fn dump_registry_config_files<R: Read + Seek>(
-    ntfs: &ntfs::Ntfs,
-    dir: &ntfs::NtfsFile,
-    reader: &mut R,
-    dest: &Path,
-) -> Result<usize, String> {
-    let _ = fs::create_dir_all(dest);
-    let index = dir.directory_index(reader).map_err(|e| e.to_string())?;
-    let mut count = 0;
-
-    let target_stems = ["SYSTEM", "SOFTWARE", "SAM", "SECURITY", "DEFAULT"];
-
-    let mut entries = index.entries();
-    while let Some(Ok(entry)) = entries.next(reader) {
-        if let Some(Ok(key)) = entry.key() {
-            let name = key.name().to_string_lossy().to_string();
-            let upper = name.to_uppercase();
-
-            let matches = target_stems.iter().any(|&stem| {
-                upper == stem
-                    || upper == format!("{}.LOG", stem)
-                    || upper == format!("{}.LOG1", stem)
-                    || upper == format!("{}.LOG2", stem)
-            });
-
-            if matches {
-                if let Ok(file) = entry.file_reference().to_file(ntfs, reader) {
-                    if dump_ntfs_file_data(&file, reader, &dest.join(&name)).is_ok() {
-                        count += 1;
-                    }
-                }
-            }
-        }
-    }
-
-    Ok(count)
-}
-
-/// Dumps NTUSER.DAT and UsrClass.dat across user profiles in Users directory
-fn dump_user_hives<R: Read + Seek>(
-    ntfs: &ntfs::Ntfs,
-    users_dir: &ntfs::NtfsFile,
-    reader: &mut R,
-    dest: &Path,
-) -> Result<usize, String> {
-    let _ = fs::create_dir_all(dest);
-    let index = users_dir.directory_index(reader).map_err(|e| e.to_string())?;
-    let mut count = 0;
-
-    let mut user_dirs = Vec::new();
-    let mut entries = index.entries();
-    while let Some(Ok(entry)) = entries.next(reader) {
-        if let Some(Ok(key)) = entry.key() {
-            let name = key.name().to_string_lossy().to_string();
-            if name != "." && name != ".." && !name.starts_with('$') && key.is_directory() {
-                if let Some(name) = super::safe_name(&name) {
-                    user_dirs.push((name, entry.file_reference()));
-                }
-            }
-        }
-    }
-
-    for (username, u_ref) in user_dirs {
-        if let Ok(user_dir) = u_ref.to_file(ntfs, reader) {
-            count += dump_user_profile_dirs(ntfs, &user_dir, reader, &dest.join(&username));
-            if let Ok(u_index) = user_dir.directory_index(reader) {
-                let mut u_entries = u_index.entries();
-                while let Some(Ok(entry)) = u_entries.next(reader) {
-                    if let Some(Ok(key)) = entry.key() {
-                        let fname = key.name().to_string_lossy().to_string();
-                        let Some(fname) = super::safe_name(&fname) else { continue };
-                        let upper = fname.to_uppercase();
-
-                        // the hive and its logs, not the .blf / .regtrans-ms beside them
-                        if upper == "NTUSER.DAT" || upper.starts_with("NTUSER.DAT.LOG") {
-                            let out_name = format!("{}_{}", username, fname);
-                            if let Ok(file) = entry.file_reference().to_file(ntfs, reader) {
-                                if dump_ntfs_file_data(&file, reader, &dest.join(&out_name)).is_ok() {
-                                    count += 1;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            // The user's classes hive (per-user COM hijacks, file associations):
-            // AppData\Local\Microsoft\Windows\UsrClass.dat and its logs.
-            if let Ok(classes_dir) = navigate_to_path(ntfs, &user_dir, reader, &["AppData", "Local", "Microsoft", "Windows"]) {
-                if let Ok(c_index) = classes_dir.directory_index(reader) {
-                    let mut c_entries = c_index.entries();
-                    while let Some(Ok(entry)) = c_entries.next(reader) {
-                        if let Some(Ok(key)) = entry.key() {
-                            let fname = key.name().to_string_lossy().to_string();
-                            let Some(fname) = super::safe_name(&fname) else { continue };
-                            let upper = fname.to_uppercase();
-                            if upper == "USRCLASS.DAT" || upper.starts_with("USRCLASS.DAT.LOG") {
-                                let out_name = format!("{}_{}", username, fname);
-                                if let Ok(file) = entry.file_reference().to_file(ntfs, reader) {
-                                    if dump_ntfs_file_data(&file, reader, &dest.join(&out_name)).is_ok() {
-                                        count += 1;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    Ok(count)
-}
-
-/// Dumps raw data stream of an NTFS file to an output file path
-fn dump_ntfs_file_data<R: Read + Seek>(file: &ntfs::NtfsFile, reader: &mut R, out_path: &Path) -> Result<(), io::Error> {
-    let data_item = match file.data(reader, "") {
-        Some(Ok(d)) => d,
-        _ => return Err(io::Error::new(io::ErrorKind::NotFound, "No data attribute")),
-    };
-
-    let data_attr = data_item.to_attribute().map_err(|e| io::Error::other(e.to_string()))?;
-    let data_val = data_attr.value(reader).map_err(|e| io::Error::other(e.to_string()))?;
-    let mut attached = data_val.attach(reader);
-
-    let mut out_file = File::create(out_path)?;
-    let mut buf = [0u8; 65536];
-    // No hive, event log or task is this large; a sparse stream that declares
-    // terabytes would otherwise fill the temp drive with zeros.
-    const MAX_FILE_BYTES: u64 = 8 << 30;
-    let mut written: u64 = 0;
-
-    loop {
-        match attached.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                written += n as u64;
-                if written > MAX_FILE_BYTES {
-                    drop(out_file);
-                    let _ = fs::remove_file(out_path);
-                    return Err(io::Error::other(format!("larger than {} GiB: not copied", MAX_FILE_BYTES >> 30)));
-                }
-                out_file.write_all(&buf[..n])?
-            }
-            Err(e) => return Err(e),
-        }
-    }
-
-    Ok(())
-}
-
-/// Walks every Volume Shadow Copy of an NTFS partition and extracts the same
-/// artifacts as from the live volume into `partition_<idx>_vss_<store>/`,
-/// with a `VSS_INFO.txt` sidecar carrying the snapshot's creation time.
-/// Returns the number of files extracted across all stores.
-fn extract_vss_stores<R: Read + Seek>(reader: &mut R, part_offset: u64, out_dir: &Path, idx: usize, silent: bool) -> usize {
-    let mut part_reader = OffsetReader::new(reader, part_offset);
-    let vss = match VssVolume::new(&mut part_reader) {
-        Ok(v) => v,
-        Err(_) => return 0, // no VSS structures on this volume
-    };
-    let count = vss.store_count();
-    if count == 0 {
-        return 0;
-    }
-    log_message(
-        silent,
-        &format!("  ├─ Detected {} Volume Shadow Copy (VSS) store(s) on Partition {}", count, idx + 1),
-    );
-    let mut total = 0usize;
-    for s in 0..count {
-        let info = vss.store_info(s).ok();
-        let created = info.as_ref().map(|i| i.creation_time_utc()).unwrap_or_else(|| "unknown".to_string());
-        let sequence = info.as_ref().map(|i| i.sequence).unwrap_or(0);
-        let dir_name = partition_dir_name(idx, Some(s));
-        log_message(silent, &format!("  ├─ VSS store {} (created {}): extracting artifacts...", s, created));
-
-        let mut store_reader = match vss.store_reader(&mut part_reader, s) {
-            Ok(r) => r,
-            Err(e) => {
-                crate::windows::diag::record(crate::errors::FaramirError::VssParseError(format!(
-                    "partition {} store {}: {}",
-                    idx + 1,
-                    s,
-                    e
-                )));
-                continue;
-            }
-        };
-        match extract_artifacts_from_ntfs(&mut store_reader, 0, out_dir, &dir_name) {
-            Ok(n) => {
-                total += n;
-                let sidecar = out_dir.join(&dir_name).join(VSS_INFO_FILE);
-                let _ = fs::write(
-                    &sidecar,
-                    format!("store={s}\npartition={idx}\ncreated={created}\nsequence={sequence}\n"),
-                );
-                log_message(silent, &format!("  │    {} artifacts extracted from VSS store {}", n, s));
-            }
-            Err(e) => {
-                crate::windows::diag::record(crate::errors::FaramirError::VssParseError(format!(
-                    "partition {} store {} (created {}): {}",
-                    idx + 1,
-                    s,
-                    created,
-                    e
-                )));
-            }
-        }
+        total += copy_matching(fs, &format!("/{}", rel.join("/")), &rel.iter().fold(part_dir.to_path_buf(), |p, c| p.join(c)), |name| name.to_lowercase().ends_with("external_extensions.json"));
     }
     total
 }
 
-/// Unpacks forensic execution artifacts from an E01 or RAW disk image into a destination staging directory
-pub fn unpack_disk_image(
-    image_path: &Path,
-    dest_staging: &Path,
-    silent: bool,
-) -> Result<PathBuf, Box<dyn std::error::Error>> {
+/// Extracts the persistence surface of a disk image into `dest_staging`: one
+/// folder per NTFS volume (`partition_<n>`), one per shadow copy of it
+/// (`partition_<n>_vss_<store>`, with a `VSS_INFO.txt` saying when it was
+/// taken), one per Linux volume or logical volume (`partition_<n>…_linux`),
+/// and beside each ext4 volume what its journal still holds of deleted and
+/// rewritten files. Returns the folder they are in.
+pub fn unpack_disk_image(image_path: &Path, dest_staging: &Path, silent: bool) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    use crate::errors::FaramirError as F;
+    use crate::windows::diag;
+    use evidencefs::{MountSource, VolumeKind};
     let stem = image_path.file_stem().and_then(|s| s.to_str()).unwrap_or("disk_image");
     let out_dir = dest_staging.join(stem);
     fs::create_dir_all(&out_dir)?;
 
     log_message(silent, &format!("💿 Opening forensic disk image: {}", image_path.display()));
-
-    let image = open_image(image_path).map_err(|e| e.to_string())?;
+    evidencefs::diag::set_quiet(true);
+    let options = evidencefs::OpenOptions { snapshots: true, lvm: true, nested_archives: 0, ..Default::default() };
+    let opened = evidencefs::Evidence::open(image_path, &options);
+    let notes = evidencefs::diag::drain();
+    let ev = opened.map_err(|e| image_error(image_path, e).to_string())?;
+    let Some(image) = ev.image.as_ref() else {
+        return Err(F::ImageOpenFailed(format!("{}: not a disk image", image_path.display())).to_string().into());
+    };
     log_message(silent, &format!("  ├─ {} image, capacity: {:.2} GB", image.kind.label(), image.size as f64 / 1_073_741_824.0));
-    process_seekable_image(BufReader::new(image.reader.clone()), image.size, &out_dir, silent)?;
+    // what the readers said that an analyst must hear: a part of the image that is
+    // not all there, a volume or a shadow copy that could not be read
+    for d in notes.iter().filter(|d| d.severity != evidencefs::Severity::Info || d.code.name == "PART_FS_UNSUPPORTED") {
+        let text = format!("{}: {}", image_path.display(), d.message);
+        match d.code.name {
+            // a logical volume with no file system faramir reads (swap, a data volume)
+            "PART_FS_UNSUPPORTED" if d.message.contains("_lvm_") => drop(diag::record(F::LinuxFsUnsupported(format!("{text}: no ext2/3/4 or XFS signature (swap or data volume?)")))),
+            "PART_FS_UNSUPPORTED" => {}
+            "EVIDENCE_SNAPSHOT_SKIPPED" => drop(diag::record(F::VssParseError(text))),
+            "EVIDENCE_VOLUME_SKIPPED" => drop(diag::record(volume_error(&ev.volumes, &d.message, text))),
+            name if lacks_a_part(name) => drop(diag::record(F::ImageIncomplete(text))),
+            _ => {}
+        }
+    }
 
+    // the volumes no reader takes: said, never silent
+    let windows: Vec<usize> = ev.volumes.iter().filter(|v| matches!(v.kind, VolumeKind::Ntfs | VolumeKind::BitLocker)).map(|v| v.index).collect();
+    let linux: Vec<usize> = ev.volumes.iter().filter(|v| matches!(v.kind, VolumeKind::Ext | VolumeKind::Xfs | VolumeKind::Lvm)).map(|v| v.index).collect();
+    for v in &ev.volumes {
+        let what = format!("{} partition at offset {:#x} ({:.2} GB, {})", v.kind.label(), v.offset, v.size as f64 / 1_073_741_824.0, v.table.label());
+        match v.kind {
+            VolumeKind::Luks => drop(diag::record(F::LuksEncrypted(what))),
+            VolumeKind::Btrfs | VolumeKind::F2fs => drop(diag::record(F::LinuxFsUnsupported(what))),
+            VolumeKind::BitLocker => log_message(silent, &format!("  ⚠️ {what} is BitLocker encrypted (skipping)")),
+            VolumeKind::Lvm => {
+                let lvs = ev.mounts.iter().filter(|m| matches!(&m.source, MountSource::LogicalVolume { volume, .. } if volume.index == v.index)).count();
+                log_message(silent, &format!("  ├─ {what}: LVM, {lvs} logical volume(s) read"));
+            }
+            _ => {}
+        }
+    }
+    if windows.is_empty() && linux.is_empty() {
+        let seen: Vec<String> = ev.volumes.iter().map(|v| format!("{} at {:#x}", v.kind.label(), v.offset)).collect();
+        return Err(format!(
+            "No NTFS or Linux (ext2/3/4, XFS, LVM) partitions found in disk image{}",
+            if seen.is_empty() { " (no partition table, no known file system at offset 0)".to_string() } else { format!("; found: {}", seen.join(", ")) }
+        )
+        .into());
+    }
+    // Staging folders are numbered as faramir always did: the Windows volumes first,
+    // in the order of the table, then the Linux ones.
+    let windows_number = |index: usize| windows.iter().position(|&i| i == index).unwrap_or(index);
+    let linux_number = |index: usize| windows.len() + linux.iter().position(|&i| i == index).unwrap_or(index);
+
+    let mut total = 0usize;
+    for mount in &ev.mounts {
+        let fs_of = mount.fs.as_ref();
+        match &mount.source {
+            MountSource::Volume(v) if v.kind == VolumeKind::Ntfs => {
+                let n = windows_number(v.index);
+                let count = stage_windows(fs_of, &out_dir.join(partition_dir_name(n, None)));
+                total += count;
+                log_message(silent, &format!("  ├─ Partition {}: extracted {} artifacts (hives, tasks, startup, browser profiles)", n + 1, count));
+            }
+            MountSource::Snapshot { volume, snapshot } => {
+                let n = windows_number(volume.index);
+                let dir = partition_dir_name(n, Some(snapshot.index));
+                let created = snapshot.created.map(|t| format!("{} UTC", t.to_human().trim_end_matches(" UTC"))).unwrap_or_else(|| "unknown".to_string());
+                log_message(silent, &format!("  ├─ VSS store {} (created {created}): extracting artifacts...", snapshot.index));
+                let count = stage_windows(fs_of, &out_dir.join(&dir));
+                total += count;
+                let _ = fs::write(out_dir.join(&dir).join(VSS_INFO_FILE), format!("store={}\npartition={n}\ncreated={created}\nsequence={}\n", snapshot.index, snapshot.sequence));
+                log_message(silent, &format!("  │    {count} artifacts extracted from VSS store {}", snapshot.index));
+            }
+            MountSource::Volume(v) if matches!(v.kind, VolumeKind::Ext | VolumeKind::Xfs) => {
+                let n = linux_number(v.index);
+                let dir = super::linux_image::linux_dir_name(n, None);
+                let label = format!("partition {} at offset {:#x}", n + 1, v.offset);
+                let x = super::linux_image::stage_linux(fs_of, &out_dir.join(&dir), &label);
+                total += x.files;
+                log_message(silent, &format!("  ├─ Partition {}: {}, host '{}', {} file(s) staged", n + 1, v.kind.label(), x.hostname.as_deref().unwrap_or("?"), x.files));
+                diag::record(F::LinuxVolumeExtracted(format!("{label}: {} file(s) into {dir}", x.files)));
+                if v.kind == VolumeKind::Ext {
+                    let mut reader = image.reader.view(v.offset, v.size);
+                    total += recover_from_volume(&mut reader, &out_dir, &dir, &label, silent);
+                }
+            }
+            MountSource::LogicalVolume { volume, lv } if matches!(lv.kind, VolumeKind::Ext | VolumeKind::Xfs) => {
+                let n = linux_number(volume.index);
+                let dir = super::linux_image::linux_dir_name(n, Some((&lv.vg, &lv.name)));
+                let label = format!("partition {} at offset {:#x}, LV {}/{}", n + 1, volume.offset, lv.vg, lv.name);
+                let x = super::linux_image::stage_linux(fs_of, &out_dir.join(&dir), &label);
+                total += x.files;
+                log_message(silent, &format!("  │    LV {}/{}: {}, host '{}', {} file(s) staged", lv.vg, lv.name, lv.kind.label(), x.hostname.as_deref().unwrap_or("?"), x.files));
+                diag::record(F::LinuxVolumeExtracted(format!("{label}: {} file(s) into {dir}", x.files)));
+                if lv.kind == VolumeKind::Ext {
+                    // the logical volume's own bytes, for the journal
+                    let pv = image.reader.view(volume.offset, volume.size);
+                    if let Ok(pv) = evidencefs::volume::lvm::PhysicalVolume::open(pv, &label) {
+                        let mut reader = pv.reader(lv);
+                        total += recover_from_volume(&mut reader, &out_dir, &dir, &label, silent);
+                    }
+                    let _ = evidencefs::diag::drain();
+                }
+            }
+            _ => {}
+        }
+    }
+    // a logical volume with no file system faramir reads (swap, data): said
+    let _ = evidencefs::diag::drain();
+    log_message(silent, &format!("  └─ Disk image extraction completed. Total staged artifacts: {total}"));
     Ok(out_dir)
 }
 
-/// Suffix of the folder holding what the ext4 journal gave back for a volume.
+/// A volume the readers could not open, under the code of what it is.
+fn volume_error(volumes: &[evidencefs::Volume], message: &str, text: String) -> crate::errors::FaramirError {
+    use crate::errors::FaramirError as F;
+    use evidencefs::VolumeKind;
+    // the message starts with the volume's own name: `partition_<index>…`
+    let index = message.strip_prefix("partition_").and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next()).and_then(|n| n.parse::<usize>().ok());
+    let lvm = message.split(':').next().is_some_and(|label| label.contains("_lvm_"));
+    match index.and_then(|i| volumes.iter().find(|v| v.index == i)).map(|v| v.kind) {
+        Some(VolumeKind::Lvm) if !lvm => F::LvmParseError(text),
+        Some(VolumeKind::Xfs) => F::XfsParseError(text),
+        Some(VolumeKind::Ext) => F::ExtParseError(text),
+        Some(VolumeKind::Lvm) if message.to_ascii_lowercase().contains("xfs") => F::XfsParseError(text),
+        Some(VolumeKind::Lvm) => F::ExtParseError(text),
+        _ => F::ImageOpenFailed(text),
+    }
+}
+
+/// Suffix of the staging folder that holds what an ext4 journal gave back for
+/// the Linux volume staged beside it.
 pub const RECOVERED_SUFFIX: &str = ".recovered";
 
 /// Deleted files and previous versions from an ext volume's journal, staged
@@ -867,175 +526,4 @@ fn recover_from_volume(reader: &mut dyn ext4_view::Ext4Read, out_dir: &Path, dir
         ),
     );
     written
-}
-
-/// Processes a seekable disk image: locates partitions, extracts Windows
-/// artifacts and Volume Shadow Copies from NTFS volumes, the persistence
-/// surface from Linux volumes (ext2/3/4, plain or in LVM), and reports every
-/// other volume kind it recognises.
-fn process_seekable_image<R: Read + Seek + Send + 'static>(
-    reader: R,
-    image_size: u64,
-    out_dir: &Path,
-    silent: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
-    use super::linux_image::{self as lx, VolumeKind};
-    let shared = lx::SharedReader::new(reader);
-    let mut reader = shared.clone();
-    let reader = &mut reader;
-
-    let partitions = find_ntfs_partitions(reader, image_size).map_err(|e| format!("Partition scan error: {}", e))?;
-    let volumes = lx::list_volumes(&shared, image_size);
-    let linux: Vec<&lx::Volume> = volumes.iter().filter(|v| v.kind.is_readable_linux() || v.kind == VolumeKind::Lvm).collect();
-
-    for v in &volumes {
-        let what = format!("{} partition at offset {:#x} ({:.2} GB, {})", v.kind.label(), v.offset, v.size as f64 / 1_073_741_824.0, v.table);
-        match v.kind {
-            VolumeKind::Luks => {
-                crate::windows::diag::record(crate::errors::FaramirError::LuksEncrypted(what));
-            }
-            k if k.is_unsupported_linux() => {
-                crate::windows::diag::record(crate::errors::FaramirError::LinuxFsUnsupported(what));
-            }
-            _ => {}
-        }
-    }
-
-    if partitions.is_empty() && linux.is_empty() {
-        let seen: Vec<String> = volumes.iter().map(|v| format!("{} at {:#x}", v.kind.label(), v.offset)).collect();
-        return Err(format!(
-            "No NTFS or Linux (ext2/3/4, XFS, LVM) partitions found in disk image{}",
-            if seen.is_empty() { " (no partition table, no known file system at offset 0)".to_string() } else { format!("; found: {}", seen.join(", ")) }
-        )
-        .into());
-    }
-
-    if !partitions.is_empty() {
-        log_message(
-            silent,
-            &format!("  ├─ Found {} NTFS partition(s). Extracting forensic execution artifacts...", partitions.len()),
-        );
-    }
-
-    let mut total_extracted = 0;
-
-    for (idx, &part_offset) in partitions.iter().enumerate() {
-        if verify_bitlocker_signature(reader, part_offset) {
-            log_message(
-                silent,
-                &format!("  ⚠️ Partition {} at offset {:#x} is BitLocker encrypted (skipping)", idx + 1, part_offset),
-            );
-            continue;
-        }
-
-        match extract_artifacts_from_ntfs(reader, part_offset, out_dir, &partition_dir_name(idx, None)) {
-            Ok(count) => {
-                total_extracted += count;
-                log_message(
-                    silent,
-                    &format!("  ├─ Partition {}: extracted {} execution artifacts (EVTX, Registry, Amcache)", idx + 1, count),
-                );
-            }
-            Err(e) => {
-                log_message(
-                    silent,
-                    &format!("  ⚠️ Warning: Partition {} extraction error: {}", idx + 1, e),
-                );
-            }
-        }
-
-        total_extracted += extract_vss_stores(reader, part_offset, out_dir, idx, silent);
-    }
-
-    if !linux.is_empty() {
-        log_message(silent, &format!("  ├─ Found {} Linux volume(s). Extracting persistence surface...", linux.len()));
-    }
-    for (idx, v) in linux.iter().enumerate() {
-        let part_idx = partitions.len() + idx;
-        let label = format!("partition {} at offset {:#x}", part_idx + 1, v.offset);
-        match v.kind {
-            VolumeKind::Ext => {
-                let dir = lx::linux_dir_name(part_idx, None);
-                match lx::extract_from_ext(&shared, v.offset, &out_dir.join(&dir), &label) {
-                    Ok(x) => {
-                        total_extracted += x.files;
-                        log_message(silent, &format!("  ├─ Partition {}: ext4, host '{}', {} file(s) staged", part_idx + 1, x.hostname.as_deref().unwrap_or("?"), x.files));
-                        crate::windows::diag::record(crate::errors::FaramirError::LinuxVolumeExtracted(format!("{label}: {} file(s) into {dir}", x.files)));
-                        let mut r = shared.at(v.offset);
-                        total_extracted += recover_from_volume(&mut r, out_dir, &dir, &label, silent);
-                    }
-                    Err(e) => {
-                        crate::windows::diag::record(e);
-                    }
-                }
-            }
-            VolumeKind::Xfs => {
-                let dir = lx::linux_dir_name(part_idx, None);
-                let device: std::sync::Arc<dyn fs_core::BlockRead> = std::sync::Arc::new(shared.at(v.offset));
-                match super::xfs_image::extract_from_xfs(device, &out_dir.join(&dir), &label) {
-                    Ok(x) => {
-                        total_extracted += x.files;
-                        log_message(silent, &format!("  ├─ Partition {}: XFS, host '{}', {} file(s) staged", part_idx + 1, x.hostname.as_deref().unwrap_or("?"), x.files));
-                        crate::windows::diag::record(crate::errors::FaramirError::LinuxVolumeExtracted(format!("{label}: {} file(s) into {dir}", x.files)));
-                    }
-                    Err(e) => {
-                        crate::windows::diag::record(e);
-                    }
-                }
-            }
-            VolumeKind::Lvm => match lx::list_logical_volumes(&shared, v.offset, &label) {
-                Ok((lvm, lvs)) => {
-                    log_message(silent, &format!("  ├─ Partition {}: LVM, {} logical volume(s)", part_idx + 1, lvs.len()));
-                    for lv in &lvs {
-                        let lv_label = format!("{label}, LV {}/{}", lv.vg, lv.name);
-                        match lv.kind {
-                            VolumeKind::Ext => {
-                                let dir = lx::linux_dir_name(part_idx, Some(lv));
-                                match lx::extract_from_lv(&shared, v.offset, std::sync::Arc::clone(&lvm), lv, &out_dir.join(&dir), &lv_label) {
-                                    Ok(x) => {
-                                        total_extracted += x.files;
-                                        log_message(silent, &format!("  │    LV {}/{}: ext4, host '{}', {} file(s) staged", lv.vg, lv.name, x.hostname.as_deref().unwrap_or("?"), x.files));
-                                        crate::windows::diag::record(crate::errors::FaramirError::LinuxVolumeExtracted(format!("{lv_label}: {} file(s) into {dir}", x.files)));
-                                        let mut r = lx::lv_ext4_reader(&shared, v.offset, std::sync::Arc::clone(&lvm), lv);
-                                        total_extracted += recover_from_volume(&mut *r, out_dir, &dir, &lv_label, silent);
-                                    }
-                                    Err(e) => {
-                                        crate::windows::diag::record(e);
-                                    }
-                                }
-                            }
-                            VolumeKind::Xfs => {
-                                let dir = lx::linux_dir_name(part_idx, Some(lv));
-                                let device = lx::lv_block_device(&shared, v.offset, std::sync::Arc::clone(&lvm), lv);
-                                match super::xfs_image::extract_from_xfs(device, &out_dir.join(&dir), &lv_label) {
-                                    Ok(x) => {
-                                        total_extracted += x.files;
-                                        log_message(silent, &format!("  │    LV {}/{}: XFS, host '{}', {} file(s) staged", lv.vg, lv.name, x.hostname.as_deref().unwrap_or("?"), x.files));
-                                        crate::windows::diag::record(crate::errors::FaramirError::LinuxVolumeExtracted(format!("{lv_label}: {} file(s) into {dir}", x.files)));
-                                    }
-                                    Err(e) => {
-                                        crate::windows::diag::record(e);
-                                    }
-                                }
-                            }
-                            _ => {
-                                crate::windows::diag::record(crate::errors::FaramirError::LinuxFsUnsupported(format!("{lv_label}: no ext2/3/4 or XFS signature ({} bytes, swap or data volume?)", lv.size)));
-                            }
-                        }
-                    }
-                }
-                Err(e) => {
-                    crate::windows::diag::record(e);
-                }
-            },
-            _ => {}
-        }
-    }
-
-    log_message(
-        silent,
-        &format!("  └─ Disk image extraction completed. Total staged artifacts: {}", total_extracted),
-    );
-
-    Ok(())
 }

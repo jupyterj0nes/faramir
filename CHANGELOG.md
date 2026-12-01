@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### The volumes of an image are read by the evidencefs crate
+
+- Partition tables, the file systems (NTFS, ext2/3/4, XFS), LVM and the shadow copies of an image were read by faramir's own code, about 2,000 lines of it. They are now the [evidencefs](https://github.com/jupyterj0nes/evidencefs) crate's: `Evidence::open` hands each volume, shadow copy and logical volume over as a file system read in place, and faramir keeps what is its own, which files of each hold persistence (`ingest::image::stage_windows`, `ingest::linux_image::stage_linux`), copied into the same staging folders as before. `src/ingest/xfs_image.rs` is gone, `linux_image.rs` is a third of what it was, and faramir no longer depends on `ntfs`, `mbrman`, `vshadow`, `lvm2` or the XFS crates.
+- Gained with the crate's readers: **logical partitions inside an extended one are read** (a Debian "guided LVM" disk, `sda1` /boot and `sda5` the LVM volume, gave only /boot), a GPT whose primary header is gone is read from its backup, and **disks with 4 KiB sectors** have their table found.
+- **The files staged from a Windows volume keep their own times.** They were written with the moment of the extraction, so a scheduled task read from its XML and a file of a Startup folder were dated at the time of the run. They now carry the time they had on the volume.
+- The event logs and `Amcache.hve` are no longer copied out of an image: faramir never read them, and on a real disk they were most of what was extracted.
+- One function follows links on every file system (a link to an absolute or relative place, in any component of the path, sixteen at most): XFS and ext4 no longer have each its own.
+
 ### Disk images are opened by the evidencefs crate
 
 - Faramir carried its own readers of VMDK, VHD / VHDX and QCOW2 and its own check of what a file is by its content. The same readers, in a later and more complete state, are the [evidencefs](https://github.com/jupyterj0nes/evidencefs) crate's (0.2.0, which gained what only faramir had: a raw image known by its content). Faramir now opens every image through it, in the image pipeline and in `--carve`: `src/ingest/vmdk.rs`, `vhd.rs` and `qcow2.rs` are gone, about 1,900 lines. What goes wrong is still said under faramir's codes (an image that lacks a part of itself, an extent, a parent or backing disk, is `ERR_ING_IMAGE_INCOMPLETE`).
