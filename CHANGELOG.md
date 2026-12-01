@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### The scale of the hunt is the huntscale crate's
+
+- The statistics of the hunt (tail probabilities, Benjamini-Hochberg), the scale of `hunt_score`, the words of the `hunt` column, and the families of folders and shapes of file names rarity is measured over now come from the [huntscale](https://github.com/jupyterj0nes/huntscale) crate, the same code the other tools use. The measured tables of the rules, the rules themselves and the reading of a command line stay in faramir. No row of the output changes.
+
 ### Carving: the checks of a base block and the identity of a hive are blockcarve's
 
 - `src/carve/hive.rs` repeated two things the [blockcarve](https://github.com/jupyterj0nes/blockcarve) crate already gives: the six checks that say whether the bytes at a `regf` signature are a primary hive worth carving, and the fingerprint that tells two copies of a hive apart. It now calls the crate for both and keeps what is faramir's: its error codes and the sidecar written next to a carved hive.

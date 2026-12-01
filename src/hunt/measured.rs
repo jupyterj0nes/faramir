@@ -25,8 +25,11 @@
 
 use super::normalize::Os;
 
-/// A rule measured below this many points is noise on that system.
-pub const NOISE_BELOW: u32 = 10;
+/// The scale itself (the points of a pattern that fired `hits` times on `rows`
+/// reference rows, the bound a corpus gives a pattern it never showed, and the
+/// threshold under which a rule is noise) is the huntscale crate's.
+pub use huntscale::score::points_for;
+pub use huntscale::NOISE_BELOW;
 
 /// The Windows reference: two clean Windows Server 2016 hosts of the
 /// RangeForge lab, a member server (SQL Server Express, IIS) and a domain
@@ -66,17 +69,6 @@ pub const MEASURED_WINDOWS: &[(&str, u32)] = &[
 /// Rows of the Linux reference each rule fired on. A rule not listed never
 /// fired there.
 pub const MEASURED_LINUX: &[(&str, u32)] = &[("H2008", 3), ("H2012", 1), ("H3002", 1), ("H3013", 4)];
-
-/// The points of a pattern that fired `hits` times on `rows` reference rows:
-/// `-10 · log10(hits / rows)`, rounded, 0 to 100; the bound the corpus gives
-/// when it never fired.
-pub fn points_for(hits: u32, rows: u32) -> u32 {
-    if rows == 0 {
-        return 0;
-    }
-    let (h, n) = if hits == 0 { (1.0, rows as f64 + 1.0) } else { (hits as f64, rows as f64) };
-    (-10.0 * (h / n).log10()).round().clamp(0.0, 100.0) as u32
-}
 
 fn lookup(table: &[(&str, u32)], id: &str, rows: u32) -> u32 {
     let hits = table.iter().find(|(k, _)| *k == id).map(|(_, h)| *h).unwrap_or(0);

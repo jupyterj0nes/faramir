@@ -50,51 +50,16 @@ pub use marks::Marks;
 pub use normalize::{normalize, Row, State};
 pub use rules::{Level, Rule, RULES};
 
+/// The `hunt` column: the words of the tail the tools share, and no others
+/// (`significant`, `candidate`, `habitual`, `baseline`, `not_evaluated`, or
+/// empty with hunting off). The highest wins when several apply.
+pub use huntscale::Hunt;
+/// `-10 · log10` of a probability, 0 to 100: what a test contributes to
+/// `hunt_score` (its p-value against the reference rows, never its q-value).
+pub use huntscale::score::points_of as rarity_points;
+
 /// Default false-discovery rate.
 pub const DEFAULT_ALPHA: f64 = 0.05;
-
-/// The `hunt` column: the six words of the shared tail, no others. Highest
-/// wins when several apply.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub enum Hunt {
-    /// Hunting off.
-    #[default]
-    None,
-    /// No test could be made of the row (one host and no baseline, or
-    /// nothing to compare it with) and no rule fired.
-    NotEvaluated,
-    /// Written before `--baseline`: reference, not judged.
-    Baseline,
-    /// Stock entry, in a known-good CSV, or present on several hosts of
-    /// the fleet: p = 1.
-    Habitual,
-    /// New and tested with q above alpha, no longer on the live system, or
-    /// a medium rule on an entry nothing vouches for: nothing passes the
-    /// bar, but worth a look.
-    Candidate,
-    /// Tested with q at or below alpha, or a high rule fired.
-    Significant,
-}
-
-impl Hunt {
-    pub const ALL: [Hunt; 6] = [Hunt::None, Hunt::NotEvaluated, Hunt::Baseline, Hunt::Habitual, Hunt::Candidate, Hunt::Significant];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Hunt::None => "",
-            Hunt::NotEvaluated => "not_evaluated",
-            Hunt::Baseline => "baseline",
-            Hunt::Habitual => "habitual",
-            Hunt::Candidate => "candidate",
-            Hunt::Significant => "significant",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<Hunt> {
-        let s = s.trim().to_ascii_lowercase();
-        Hunt::ALL.iter().copied().find(|h| h.label() == s)
-    }
-}
 
 /// The hunt's verdict on one row: the three columns it writes.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -122,18 +87,6 @@ impl Verdict {
     /// strongest first), then the test and the rest in words, `; ` between.
     pub fn hunt_why(&self) -> String {
         self.reasons.join("; ")
-    }
-}
-
-/// Rarity in the unit of the four tools: −10·log10 of a probability. 0 for
-/// 1 or more, 100 for 0 or less. Ten points are one order of magnitude.
-pub fn rarity_points(q: f64) -> f64 {
-    if q.is_nan() || q >= 1.0 {
-        0.0
-    } else if q <= 0.0 {
-        100.0
-    } else {
-        (-10.0 * q.log10()).min(100.0)
     }
 }
 

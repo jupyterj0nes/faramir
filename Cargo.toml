@@ -13,6 +13,9 @@ nt_hive2 = "4"
 # Evidence read in place: disk images and their formats, partitions, file systems,
 # archives and triage packages.
 evidencefs = { git = "https://github.com/jupyterj0nes/evidencefs", tag = "v0.2.1" }
+# The scale the hunts of the tools share: tail probabilities and their correction,
+# hunt_score, the words of the hunt column, families of folders and shapes of names.
+huntscale = { git = "https://github.com/jupyterj0nes/huntscale", tag = "v0.1.0" }
 dirtyhive = { git = "https://github.com/jupyterj0nes/dirtyhive", tag = "v0.2.0", features = ["mmap"] }
 csv = "1"
 chrono = { version = "0.4", features = ["serde"] }

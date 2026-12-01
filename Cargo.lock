@@ -908,6 +908,7 @@ dependencies = [
  "evidencefs",
  "ewf 0.4.10",
  "flate2",
+ "huntscale",
  "indicatif",
  "nt_hive2",
  "roxmltree",
@@ -1088,6 +1089,11 @@ checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
 dependencies = [
  "digest 0.11.3",
 ]
+
+[[package]]
+name = "huntscale"
+version = "0.1.0"
+source = "git+https://github.com/jupyterj0nes/huntscale?tag=v0.1.0#a333f7397ce39f48c2404bbfeafcbe617436f509"
 
 [[package]]
 name = "hybrid-array"
