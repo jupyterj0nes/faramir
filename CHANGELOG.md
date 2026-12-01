@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### The ext4 journal is read by the evidencefs crate
+
+- The reading of the jbd2 journal (descriptor tags, the copies of inode tables and directory blocks, the extents whose blocks are still free) was 900 lines of faramir. It is the evidencefs crate's `fs::extjournal`, which had been ported from faramir and has since streamed content and kept several versions of a file. `src/ingest/ext_journal.rs` keeps what is faramir's: which of what the journal gives back lies under the persistence surface, and how it is staged with its manifest. The corrections made to faramir's copy in this review (the tag size with checksums v2, the geometries that divided by zero) went to the crate (0.2.1), with the ones for LVM, VHDX and QCOW2.
+- `ext4-view` is no longer a dependency of faramir.
+
 ### The volumes of an image are read by the evidencefs crate
 
 - Partition tables, the file systems (NTFS, ext2/3/4, XFS), LVM and the shadow copies of an image were read by faramir's own code, about 2,000 lines of it. They are now the [evidencefs](https://github.com/jupyterj0nes/evidencefs) crate's: `Evidence::open` hands each volume, shadow copy and logical volume over as a file system read in place, and faramir keeps what is its own, which files of each hold persistence (`ingest::image::stage_windows`, `ingest::linux_image::stage_linux`), copied into the same staging folders as before. `src/ingest/xfs_image.rs` is gone, `linux_image.rs` is a third of what it was, and faramir no longer depends on `ntfs`, `mbrman`, `vshadow`, `lvm2` or the XFS crates.

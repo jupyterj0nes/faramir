@@ -12,7 +12,7 @@ nt_hive2 = "4"
 # clean hives memory-mapped.
 # Evidence read in place: disk images and their formats, partitions, file systems,
 # archives and triage packages.
-evidencefs = { git = "https://github.com/jupyterj0nes/evidencefs", tag = "v0.2.0" }
+evidencefs = { git = "https://github.com/jupyterj0nes/evidencefs", tag = "v0.2.1" }
 dirtyhive = { git = "https://github.com/jupyterj0nes/dirtyhive", tag = "v0.2.0", features = ["mmap"] }
 csv = "1"
 chrono = { version = "0.4", features = ["serde"] }
@@ -27,5 +27,4 @@ zip = "0.6"
 tar = "0.4"
 flate2 = "1.0"
 ewf = "0.4"
-ext4-view = { version = "1", features = ["std"] }
 

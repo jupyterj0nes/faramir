@@ -831,8 +831,8 @@ dependencies = [
 
 [[package]]
 name = "evidencefs"
-version = "0.2.0"
-source = "git+https://github.com/jupyterj0nes/evidencefs?tag=v0.2.0#78978f4d0ccccf8699a4b55a3f460eacfcb0c03c"
+version = "0.2.1"
+source = "git+https://github.com/jupyterj0nes/evidencefs?tag=v0.2.1#649e1ba6c3514cd8a004e2c694d5f79e9f858d62"
 dependencies = [
  "blockcarve",
  "bzip2 0.6.1",
@@ -907,7 +907,6 @@ dependencies = [
  "dirtyhive",
  "evidencefs",
  "ewf 0.4.10",
- "ext4-view",
  "flate2",
  "indicatif",
  "nt_hive2",

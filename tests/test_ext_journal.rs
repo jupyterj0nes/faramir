@@ -161,8 +161,8 @@ fn volume_without_deletions_reports_an_empty_journal_as_info() {
     // the manifest of a fresh volume is consistent with its journal counts.
     let d = TempDir::new("ej_counts");
     let img = gunzip_fixture(&d, "gpt_ext4.img");
-    let mut r = shared(std::fs::File::open(&img).unwrap()).at(1024 * 1024);
-    let report = recover(&mut r, "t").unwrap();
+    let r = shared(std::fs::File::open(&img).unwrap()).at(1024 * 1024);
+    let report = recover(r, "t").unwrap();
     let j = report.journal.as_ref().unwrap();
     assert!(j.descriptors >= 3 && j.commits >= 3 && j.copies > 40, "{j:?}");
     assert!(report.inode_copies > 0 && report.dir_copies > 0);
@@ -172,238 +172,10 @@ fn volume_without_deletions_reports_an_empty_journal_as_info() {
 
 // ─── geometry and inodes ─────────────────────────────────────────────────────
 
-#[test]
-fn geometry_of_the_fixture() {
-    let d = TempDir::new("ej_geo");
-    let img = gunzip_fixture(&d, "gpt_ext4.img");
-    let mut r = shared(std::fs::File::open(&img).unwrap()).at(1024 * 1024);
-    let mut vol = Volume::open(&mut r).unwrap();
-    assert_eq!(vol.geo.block_size, 4096);
-    assert_eq!(vol.geo.inode_size, 256);
-    assert_eq!(vol.geo.journal_ino, 8);
-    assert_eq!(vol.geo.volume_name, "labroot");
-    assert_eq!(vol.groups.len(), 1);
-    let root = vol.read_inode(2).unwrap();
-    assert!(root.is_dir() && root.uses_extents());
-    assert_eq!(vol.extents(&root).len(), 1);
-    let j = vol.read_inode(8).unwrap();
-    assert!(j.is_regular() && j.size >= 4 << 20);
-    let root_block = vol.extents(&root)[0].physical;
-    assert!(vol.block_allocated(root_block).unwrap());
-    let tree = LiveTree::walk(&mut vol);
-    assert!(tree.files.contains_key("/etc/crontab"));
-    assert!(tree.dir_path.values().any(|p| p == "/etc/cron.d"));
-    assert!(!tree.truncated);
-}
-
-#[test]
-fn geometry_rejects_garbage() {
-    assert_eq!(Geometry::parse(&[0u8; 100]).unwrap_err().code(), "ERR_ING_EXT_JOURNAL_PARSE");
-    let mut sb = vec![0u8; 1024];
-    assert!(Geometry::parse(&sb).unwrap_err().to_string().contains("bad ext magic"));
-    sb[0x38..0x3a].copy_from_slice(&0xEF53u16.to_le_bytes());
-    sb[0x18..0x1c].copy_from_slice(&9u32.to_le_bytes());
-    assert!(Geometry::parse(&sb).unwrap_err().to_string().contains("log block size"));
-    sb[0x18..0x1c].copy_from_slice(&2u32.to_le_bytes());
-    assert!(Geometry::parse(&sb).unwrap_err().to_string().contains("implausible geometry"));
-    sb[0x04..0x08].copy_from_slice(&1000u32.to_le_bytes());
-    sb[0x20..0x24].copy_from_slice(&32768u32.to_le_bytes());
-    sb[0x28..0x2c].copy_from_slice(&8192u32.to_le_bytes());
-    sb[0x4c..0x50].copy_from_slice(&1u32.to_le_bytes());
-    sb[0x58..0x5a].copy_from_slice(&256u16.to_le_bytes());
-    sb[0xe0..0xe4].copy_from_slice(&8u32.to_le_bytes());
-    let g = Geometry::parse(&sb).unwrap();
-    assert_eq!((g.block_size, g.inode_size, g.desc_size, g.journal_ino, g.group_count()), (4096, 256, 32, 8, 1));
-    assert_eq!(g.inode_table_blocks(), 512);
-}
-
-#[test]
-fn raw_inode_fields() {
-    let mut b = vec![0u8; 256];
-    b[0..2].copy_from_slice(&0o100644u16.to_le_bytes());
-    b[4..8].copy_from_slice(&1234u32.to_le_bytes());
-    b[16..20].copy_from_slice(&1_700_000_000u32.to_le_bytes());
-    b[20..24].copy_from_slice(&1_700_000_100u32.to_le_bytes());
-    b[32..36].copy_from_slice(&0x80000u32.to_le_bytes());
-    b[100..104].copy_from_slice(&77u32.to_le_bytes());
-    b[128..130].copy_from_slice(&32u16.to_le_bytes());
-    b[144..148].copy_from_slice(&1_699_999_000u32.to_le_bytes());
-    let i = RawInode::parse(42, &b).unwrap();
-    assert!(i.is_regular() && i.uses_extents() && !i.inline_data() && i.plausible());
-    assert_eq!((i.ino, i.size, i.mtime, i.dtime, i.generation, i.crtime), (42, 1234, 1_700_000_000, 1_700_000_100, 77, Some(1_699_999_000)));
-    assert!(RawInode::parse(1, &b[..100]).is_none());
-    let zero = RawInode::parse(1, &[0u8; 128]).unwrap();
-    assert!(!zero.plausible());
-    let mut d = b.clone();
-    d[0..2].copy_from_slice(&0o40755u16.to_le_bytes());
-    assert!(RawInode::parse(2, &d).unwrap().is_dir());
-}
-
-#[test]
-fn extent_nodes_leaf_index_and_junk() {
-    let mut n = vec![0u8; 60];
-    n[0..2].copy_from_slice(&0xF30Au16.to_le_bytes());
-    n[2..4].copy_from_slice(&2u16.to_le_bytes());
-    n[6..8].copy_from_slice(&0u16.to_le_bytes());
-    // leaf 1: logical 0, len 3, phys 0x1_0000_0010
-    n[12..16].copy_from_slice(&0u32.to_le_bytes());
-    n[16..18].copy_from_slice(&3u16.to_le_bytes());
-    n[18..20].copy_from_slice(&1u16.to_le_bytes());
-    n[20..24].copy_from_slice(&0x10u32.to_le_bytes());
-    // leaf 2: uninitialised extent, len encoded + 32768
-    n[24..28].copy_from_slice(&3u32.to_le_bytes());
-    n[28..30].copy_from_slice(&(32768u16 + 2).to_le_bytes());
-    n[32..36].copy_from_slice(&0x20u32.to_le_bytes());
-    let (depth, e) = parse_extent_node(&n).unwrap();
-    assert_eq!(depth, 0);
-    assert_eq!(e, vec![(0, 3, 0x1_0000_0010), (3, 2, 0x20)]);
-    n[6..8].copy_from_slice(&1u16.to_le_bytes());
-    n[16..20].copy_from_slice(&0x30u32.to_le_bytes());
-    n[20..22].copy_from_slice(&0u16.to_le_bytes());
-    let (depth, e) = parse_extent_node(&n).unwrap();
-    assert_eq!(depth, 1);
-    assert_eq!(e[0], (0, 0, 0x30));
-    assert!(parse_extent_node(&[0u8; 60]).is_none());
-    n[2..4].copy_from_slice(&900u16.to_le_bytes());
-    assert!(parse_extent_node(&n).is_none(), "entry count beyond the node");
-}
-
-// ─── directory blocks ────────────────────────────────────────────────────────
-
-fn dirent(ino: u32, rec_len: u16, name: &str, ftype: u8) -> Vec<u8> {
-    let mut v = Vec::new();
-    v.extend_from_slice(&ino.to_le_bytes());
-    v.extend_from_slice(&rec_len.to_le_bytes());
-    v.push(name.len() as u8);
-    v.push(ftype);
-    v.extend_from_slice(name.as_bytes());
-    v.resize(rec_len as usize, 0);
-    v
-}
-
-fn dir_block(entries: &[(u32, &str, u8)], with_tail: bool) -> Vec<u8> {
-    let mut b = Vec::new();
-    let total = 4096 - if with_tail { 12 } else { 0 };
-    for (i, (ino, name, ft)) in entries.iter().enumerate() {
-        let min = ((8 + name.len()) as u16).div_ceil(4) * 4;
-        let rec = if i + 1 == entries.len() { (total - b.len()) as u16 } else { min };
-        b.extend_from_slice(&dirent(*ino, rec, name, *ft));
-    }
-    if with_tail {
-        b.extend_from_slice(&dirent(0, 12, "", 0xDE));
-    }
-    b
-}
-
-#[test]
-fn directory_block_chain_is_parsed_with_and_without_checksum_tail() {
-    for tail in [false, true] {
-        let b = dir_block(&[(12, ".", 2), (2, "..", 2), (58, "crontab", 1), (13, "cron.d", 2)], tail);
-        assert_eq!(b.len(), 4096);
-        let e = parse_dir_block(&b).unwrap();
-        let names: Vec<(u32, &str)> = e.iter().map(|x| (x.ino, x.name.as_str())).collect();
-        assert_eq!(names, vec![(12, "."), (2, ".."), (58, "crontab"), (13, "cron.d")]);
-    }
-}
-
-#[test]
-fn directory_block_heuristic_rejects_other_blocks() {
-    assert!(parse_dir_block(&[0u8; 4096]).is_none(), "all zero");
-    let mut b = dir_block(&[(12, ".", 2), (58, "x", 1)], true);
-    b[4..6].copy_from_slice(&10u16.to_le_bytes()); // rec_len not a multiple of 4
-    assert!(parse_dir_block(&b).is_none());
-    let mut b = dir_block(&[(12, ".", 2), (58, "x", 1)], true);
-    b[8] = b'/';
-    assert!(parse_dir_block(&b).is_none(), "slash in a name");
-    let mut b = dir_block(&[(12, ".", 2), (58, "x", 1)], false);
-    b[4..6].copy_from_slice(&4000u16.to_le_bytes()); // chain no longer ends at the block end
-    assert!(parse_dir_block(&b).is_none());
-    let mut inode_table = vec![0u8; 4096];
-    inode_table[0..2].copy_from_slice(&0o100644u16.to_le_bytes());
-    assert!(parse_dir_block(&inode_table).is_none());
-}
-
-#[test]
-fn slack_entries_are_found_off_the_chain() {
-    // "gone" deleted the old way: its entry absorbed into the previous rec_len, bytes left intact
-    let mut b = dir_block(&[(12, ".", 2), (2, "..", 2), (41, "crontab", 1), (58, "gone", 1), (13, "cron.d", 2)], true);
-    let chain = parse_dir_block(&b).unwrap();
-    let gone = chain.iter().find(|e| e.name == "gone").unwrap().offset;
-    let prev = chain.iter().find(|e| e.name == "crontab").unwrap();
-    let merged = (gone - prev.offset) as u16 + u16::from_le_bytes([b[gone + 4], b[gone + 5]]);
-    b[prev.offset + 4..prev.offset + 6].copy_from_slice(&merged.to_le_bytes());
-    let chain = parse_dir_block(&b).unwrap();
-    assert!(chain.iter().all(|e| e.name != "gone"));
-    let slack = slack_dir_entries(&b, &chain);
-    assert_eq!(slack.iter().map(|e| (e.ino, e.name.as_str())).collect::<Vec<_>>(), vec![(58, "gone")]);
-}
-
-// ─── jbd2 ────────────────────────────────────────────────────────────────────
-
-#[test]
-fn descriptor_tags_in_every_layout() {
-    assert_eq!(tag_size(0), 8);
-    assert_eq!(tag_size(2), 12);
-    assert_eq!(tag_size(0x10), 16);
-    assert_eq!(tag_size(0x12), 16);
-    // v3 (csum v3 + 64-bit): 16-byte tags, csum tail
-    let mut b = vec![0u8; 4096];
-    b[0..4].copy_from_slice(&0xC03B3998u32.to_be_bytes());
-    b[4..8].copy_from_slice(&1u32.to_be_bytes());
-    b[8..12].copy_from_slice(&7u32.to_be_bytes());
-    let mut o = 12;
-    for (blk, flags, high) in [(100u32, 2u32, 0u32), (200, 2 | 1, 1), (300, 2 | 8, 0)] {
-        b[o..o + 4].copy_from_slice(&blk.to_be_bytes());
-        b[o + 4..o + 8].copy_from_slice(&flags.to_be_bytes());
-        b[o + 8..o + 12].copy_from_slice(&high.to_be_bytes());
-        o += 16;
-    }
-    let tags = parse_descriptor_tags(&b, 0x12);
-    assert_eq!(tags, vec![(100, 2), (0x1_0000_0000 + 200, 3), (300, 10)]);
-    // v2 without 64-bit: 8-byte tags, first tag carries a uuid (no SAME_UUID flag)
-    let mut b = vec![0u8; 1024];
-    b[12..16].copy_from_slice(&5u32.to_be_bytes());
-    b[18..20].copy_from_slice(&0u16.to_be_bytes()); // flags 0 -> uuid follows
-    let second = 12 + 8 + 16;
-    b[second..second + 4].copy_from_slice(&6u32.to_be_bytes());
-    b[second + 6..second + 8].copy_from_slice(&(2u16 | 8).to_be_bytes());
-    assert_eq!(parse_descriptor_tags(&b, 0), vec![(5, 0), (6, 10)]);
-    // 64-bit v2: 12-byte tags
-    let mut b = vec![0u8; 1024];
-    b[12..16].copy_from_slice(&9u32.to_be_bytes());
-    b[18..20].copy_from_slice(&(2u16 | 8).to_be_bytes());
-    b[20..24].copy_from_slice(&2u32.to_be_bytes());
-    assert_eq!(parse_descriptor_tags(&b, 2), vec![(0x2_0000_0009, 10)]);
-    // a descriptor without LAST_TAG stops at the block end
-    let b = vec![0u8; 64];
-    // flags 0 means a 16-byte uuid follows each 8-byte tag: (64 - 12) / 24 = 2 tags
-    assert_eq!(parse_descriptor_tags(&b, 0).len(), 2);
-}
-
-#[test]
-fn journal_scan_of_the_fixture_counts_transactions() {
-    let d = TempDir::new("ej_scan");
-    let img = gunzip_fixture(&d, "gpt_ext4.img");
-    let mut r = shared(std::fs::File::open(&img).unwrap()).at(1024 * 1024);
-    let mut vol = Volume::open(&mut r).unwrap();
-    let (info, copies) = scan_journal(&mut vol, "t").unwrap();
-    assert_eq!(info.block_size, 4096);
-    assert_eq!(info.max_len, 1024);
-    assert_eq!(info.first, 1);
-    assert!(info.descriptors >= 3 && info.commits == info.descriptors, "{info:?}");
-    assert!(info.incompat & 0x10 != 0, "csum v3 journal: {info:?}");
-    assert_eq!(info.copies, copies.len());
-    let seqs: std::collections::BTreeSet<u32> = copies.iter().map(|c| c.sequence).collect();
-    assert!(seqs.len() >= 3, "{seqs:?}");
-    assert!(copies.iter().all(|c| c.fs_block < vol.geo.blocks_count));
-    let inode_table_copies = copies.iter().filter(|c| vol.inode_table_owner(c.fs_block).is_some()).count();
-    assert!(inode_table_copies > 0);
-    let c = copies.iter().find(|c| vol.inode_table_owner(c.fs_block).is_some()).unwrap();
-    let data = read_copy(&mut vol, c).unwrap();
-    assert!(!vol.inodes_in_block(c.fs_block, &data).is_empty());
-}
-
-// ─── staging and events ──────────────────────────────────────────────────────
+// The journal itself (geometry, inodes, extents, directory blocks and their
+// slack, descriptor tags in every layout, the scan of a real journal) is read
+// and tested by the evidencefs crate (`fs::extjournal`). What follows is
+// faramir's part: which of what it gives back is taken, and how it is staged.
 
 #[test]
 fn persistence_path_filter() {
@@ -424,9 +196,9 @@ fn staging_layout_and_manifest_round_trip() {
         dir_copies: 0,
         live_dirs: 0,
         files: vec![
-            RecoveredFile { path: "/etc/cron.d/gone".into(), ino: 58, kind: RecoveredKind::Deleted, source: "journal seq 2".into(), size: 5, mtime: 1_700_000_000, crtime: None, dtime: Some(1_700_000_050), content: Some(b"a b c".to_vec()), blocks_reused: false },
-            RecoveredFile { path: "/etc/crontab".into(), ino: 41, kind: RecoveredKind::PreviousVersion, source: "journal seq 2 (replaced by rename)".into(), size: 3, mtime: 1_700_000_000, crtime: Some(1), dtime: None, content: Some(b"old".to_vec()), blocks_reused: false },
-            RecoveredFile { path: "/etc/cron.d/reused".into(), ino: 70, kind: RecoveredKind::Deleted, source: "directory slack".into(), size: 0, mtime: 0, crtime: None, dtime: None, content: None, blocks_reused: true },
+            RecoveredFile { path: "/etc/cron.d/gone".into(), ino: 58, kind: RecoveredKind::Deleted, seq: 2, source: "journal seq 2".into(), size: 5, mtime: 1_700_000_000, crtime: None, dtime: Some(1_700_000_050), content: Some(b"a b c".to_vec()), blocks_reused: false },
+            RecoveredFile { path: "/etc/crontab".into(), ino: 41, kind: RecoveredKind::PreviousVersion, seq: 2, source: "journal seq 2 (replaced by rename)".into(), size: 3, mtime: 1_700_000_000, crtime: Some(1), dtime: None, content: Some(b"old".to_vec()), blocks_reused: false },
+            RecoveredFile { path: "/etc/cron.d/reused".into(), ino: 70, kind: RecoveredKind::Deleted, seq: 0, source: "directory slack".into(), size: 0, mtime: 0, crtime: None, dtime: None, content: None, blocks_reused: true },
         ],
     };
     let out = d.join("vol.recovered");
@@ -478,9 +250,9 @@ fn journal_error_codes() {
 
 #[test]
 fn recovery_on_a_non_ext_source_is_an_error_not_a_panic() {
-    let mut r = shared(std::io::Cursor::new(vec![0u8; 8192]));
-    let e = recover(&mut r, "blob").unwrap_err();
+    let r = shared(std::io::Cursor::new(vec![0u8; 8192]));
+    let e = recover(r, "blob").unwrap_err();
     assert_eq!(e.code(), "ERR_ING_EXT_JOURNAL_PARSE");
-    let mut r = shared(std::io::Cursor::new(vec![0u8; 100]));
-    assert!(recover(&mut r, "tiny").is_err());
+    let r = shared(std::io::Cursor::new(vec![0u8; 100]));
+    assert!(recover(r, "tiny").is_err());
 }

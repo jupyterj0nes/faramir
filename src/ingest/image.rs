@@ -411,8 +411,7 @@ pub fn unpack_disk_image(image_path: &Path, dest_staging: &Path, silent: bool) -
                 log_message(silent, &format!("  ├─ Partition {}: {}, host '{}', {} file(s) staged", n + 1, v.kind.label(), x.hostname.as_deref().unwrap_or("?"), x.files));
                 diag::record(F::LinuxVolumeExtracted(format!("{label}: {} file(s) into {dir}", x.files)));
                 if v.kind == VolumeKind::Ext {
-                    let mut reader = image.reader.view(v.offset, v.size);
-                    total += recover_from_volume(&mut reader, &out_dir, &dir, &label, silent);
+                    total += recover_from_volume(image.reader.view(v.offset, v.size), &out_dir, &dir, &label, silent);
                 }
             }
             MountSource::LogicalVolume { volume, lv } if matches!(lv.kind, VolumeKind::Ext | VolumeKind::Xfs) => {
@@ -427,8 +426,7 @@ pub fn unpack_disk_image(image_path: &Path, dest_staging: &Path, silent: bool) -
                     // the logical volume's own bytes, for the journal
                     let pv = image.reader.view(volume.offset, volume.size);
                     if let Ok(pv) = evidencefs::volume::lvm::PhysicalVolume::open(pv, &label) {
-                        let mut reader = pv.reader(lv);
-                        total += recover_from_volume(&mut reader, &out_dir, &dir, &label, silent);
+                        total += recover_from_volume(pv.reader(lv), &out_dir, &dir, &label, silent);
                     }
                     let _ = evidencefs::diag::drain();
                 }
@@ -465,7 +463,7 @@ pub const RECOVERED_SUFFIX: &str = ".recovered";
 
 /// Deleted files and previous versions from an ext volume's journal, staged
 /// next to the volume as `<dir>.recovered`. Returns the number of files written.
-fn recover_from_volume(reader: &mut dyn ext4_view::Ext4Read, out_dir: &Path, dir: &str, label: &str, silent: bool) -> usize {
+fn recover_from_volume(reader: evidencefs::SharedReader, out_dir: &Path, dir: &str, label: &str, silent: bool) -> usize {
     use super::ext_journal as ej;
     let report = match ej::recover(reader, label) {
         Ok(r) => r,
