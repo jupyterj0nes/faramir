@@ -58,13 +58,15 @@ pub fn open_source(path: &Path) -> Result<Box<dyn BlockSource>, FaramirError> {
     let label = path.display().to_string();
     let lower = label.to_lowercase();
     let fail = |e: String| FaramirError::CarveOpenFailed(format!("{label}: {e}"));
-    // a device has no length to sniff; anything else opens by what it holds
-    let kind = if lower.starts_with(r"\\.\") || lower.starts_with("/dev/") {
-        crate::ingest::image::ImageKind::Raw
-    } else {
-        crate::ingest::image::image_kind(path)
-    };
-    if kind == crate::ingest::image::ImageKind::Ewf {
+    // a device has no length to sniff: it is read as it is, sector by sector
+    if lower.starts_with(r"\\.\") || lower.starts_with("/dev/") {
+        return blockcarve::source::open_file(path).map_err(FaramirError::CarveOpenFailed);
+    }
+    // anything else opens by what it holds; a file that is no image (a pagefile, a
+    // memory dump) is carved as the bytes it is
+    use crate::ingest::image::ImageKind;
+    let kind = crate::ingest::image::sniff_image_kind(path).or_else(|| crate::ingest::image::is_image_file(path).then(|| crate::ingest::image::image_kind(path)));
+    if kind == Some(ImageKind::Ewf) {
         let reader = ewf::EwfReader::open(path).map_err(|e| fail(e.to_string()))?;
         let size = reader.total_size();
         let reopen_path = path.to_path_buf();
@@ -73,14 +75,10 @@ pub fn open_source(path: &Path) -> Result<Box<dyn BlockSource>, FaramirError> {
         });
         return Ok(Box::new(src));
     }
-    if kind == crate::ingest::image::ImageKind::Vmdk {
-        let reader = crate::ingest::vmdk::VmdkReader::open(&label).map_err(fail)?;
-        let size = reader.total_size();
-        return Ok(Box::new(DirectSource::new(reader, size, label)));
-    }
-    if kind == crate::ingest::image::ImageKind::Vhd {
-        let (reader, size) = crate::ingest::vhd::open_virtual_disk(&label).map_err(fail)?;
-        return Ok(Box::new(DirectSource::new(reader, size, label)));
+    // a virtual disk, or a raw copy in several files: through its reader (evidencefs)
+    if matches!(kind, Some(ImageKind::Vmdk | ImageKind::Vhd | ImageKind::Vhdx | ImageKind::Qcow2 | ImageKind::SplitRaw)) {
+        let image = crate::ingest::image::open_image(path).map_err(|e| fail(e.detail().to_string()))?;
+        return Ok(Box::new(DirectSource::new(image.reader, image.size, label)));
     }
     blockcarve::source::open_file(path).map_err(FaramirError::CarveOpenFailed)
 }

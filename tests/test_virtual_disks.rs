@@ -4,8 +4,6 @@ mod common;
 use common::*;
 use faramir::errors::{FaramirError, Severity};
 use faramir::ingest::image::*;
-use faramir::ingest::vhd::{open_virtual_disk, vhdx_guids, VhdReader, VhdxReader};
-use faramir::ingest::vmdk::VmdkReader;
 use faramir::windows::diag;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -92,148 +90,42 @@ fn explicit_secondary_segment_file_is_reported_not_processed() {
 
 // ─── VHD ─────────────────────────────────────────────────────────────────────
 
+// The formats themselves (fixed, dynamic and differencing VHD, VHDX, every kind
+// of VMDK, QCOW2) are read by the evidencefs crate, which tests each of them
+// byte by byte. What is tested here is faramir's way in, `open_image`: that an
+// image opens whatever it is called, reads what it holds, and that what goes
+// wrong is said under faramir's codes.
+
+fn read_all(image: &evidencefs::Image) -> Vec<u8> {
+    let mut r = image.reader.clone();
+    let mut out = Vec::new();
+    r.read_to_end(&mut out).unwrap();
+    out
+}
+
 #[test]
-fn fixed_vhd_through_open_virtual_disk() {
+fn fixed_vhd_opens_and_reads() {
     let d = TempDir::new("vhd_fixed");
     let data = pattern(8192, 3);
     let mut img = data.clone();
     img.extend_from_slice(&vhd_footer(8192, 2, u64::MAX));
     let p = d.write("disk.vhd", &img);
-    let (mut r, size) = open_virtual_disk(p.to_str().unwrap()).unwrap();
-    assert_eq!(size, 8192);
-    let mut out = Vec::new();
-    r.read_to_end(&mut out).unwrap();
-    assert_eq!(out, data);
+    let image = open_image(&p).unwrap();
+    assert_eq!((image.kind, image.size), (ImageKind::Vhd, 8192));
+    assert_eq!(read_all(&image), data);
+    let mut r = image.reader.clone();
     r.seek(SeekFrom::Start(4000)).unwrap();
     let mut b = [0u8; 16];
     r.read_exact(&mut b).unwrap();
     assert_eq!(&b[..], &data[4000..4016]);
-    assert_eq!(VhdReader::probe_size(p.to_str().unwrap()), Some(8192));
-}
-
-#[test]
-fn vhd_with_only_leading_footer_copy() {
-    let d = TempDir::new("vhd_lead");
-    let mut img = vhd_footer(1024, 2, u64::MAX).to_vec();
-    img.extend_from_slice(&pattern(1024, 1));
-    img.extend_from_slice(&[0u8; 511]); // truncated trailing footer
-    let p = d.write("disk.vhd", &img);
-    assert!(VhdReader::open(p.to_str().unwrap()).is_ok());
 }
 
 #[test]
 fn tiny_file_is_not_a_vhd() {
     let d = TempDir::new("vhd_tiny");
     let p = d.write("disk.vhd", b"short");
-    assert!(VhdReader::open(p.to_str().unwrap()).err().unwrap().contains("too small"));
-}
-
-// ─── VHDX ────────────────────────────────────────────────────────────────────
-
-/// Minimal dynamic VHDX: 1 MB blocks, 3 blocks, block 1 unallocated.
-fn build_vhdx(block_data: &[Option<Vec<u8>>]) -> Vec<u8> {
-    let block_size: u64 = 1 << 20;
-    let virtual_size = block_size * block_data.len() as u64;
-    let bat_off: u64 = 1 << 20; // 1 MB
-    let meta_off: u64 = 2 << 20; // 2 MB
-    let data_off: u64 = 3 << 20; // payload blocks start at 3 MB
-    let mut img = vec![0u8; data_off as usize];
-    img[..8].copy_from_slice(b"vhdxfile");
-    // region table at 192 KB (and a copy at 256 KB)
-    for off in [192 * 1024usize, 256 * 1024] {
-        img[off..off + 4].copy_from_slice(b"regi");
-        img[off + 8..off + 12].copy_from_slice(&2u32.to_le_bytes());
-        let e0 = off + 16;
-        img[e0..e0 + 16].copy_from_slice(&vhdx_guids::BAT);
-        img[e0 + 16..e0 + 24].copy_from_slice(&bat_off.to_le_bytes());
-        img[e0 + 24..e0 + 28].copy_from_slice(&(1u32 << 20).to_le_bytes());
-        let e1 = off + 48;
-        img[e1..e1 + 16].copy_from_slice(&vhdx_guids::METADATA);
-        img[e1 + 16..e1 + 24].copy_from_slice(&meta_off.to_le_bytes());
-        img[e1 + 24..e1 + 28].copy_from_slice(&(1u32 << 20).to_le_bytes());
-    }
-    // metadata table
-    let m = meta_off as usize;
-    img[m..m + 8].copy_from_slice(b"metadata");
-    img[m + 10..m + 12].copy_from_slice(&3u16.to_le_bytes());
-    let items: [([u8; 16], u32, Vec<u8>); 3] = [
-        (vhdx_guids::FILE_PARAMETERS, 0x10000, {
-            let mut v = (block_size as u32).to_le_bytes().to_vec();
-            v.extend_from_slice(&0u32.to_le_bytes());
-            v
-        }),
-        (vhdx_guids::VIRTUAL_DISK_SIZE, 0x10010, virtual_size.to_le_bytes().to_vec()),
-        (vhdx_guids::LOGICAL_SECTOR_SIZE, 0x10020, 512u32.to_le_bytes().to_vec()),
-    ];
-    for (i, (gid, off, payload)) in items.iter().enumerate() {
-        let e = m + 32 + i * 32;
-        img[e..e + 16].copy_from_slice(gid);
-        img[e + 16..e + 20].copy_from_slice(&off.to_le_bytes());
-        img[e + 20..e + 24].copy_from_slice(&(payload.len() as u32).to_le_bytes());
-        let p = m + *off as usize;
-        img[p..p + payload.len()].copy_from_slice(payload);
-    }
-    // BAT and payload (chunk ratio is 4 for 1 MB blocks / 512-byte sectors; no bitmap entry within 3 blocks)
-    let mut next = data_off;
-    for (i, block) in block_data.iter().enumerate() {
-        let e = bat_off as usize + i * 8;
-        match block {
-            Some(bytes) => {
-                let entry: u64 = next | 6; // fully present
-                img[e..e + 8].copy_from_slice(&entry.to_le_bytes());
-                img.resize((next + block_size) as usize, 0);
-                img[next as usize..next as usize + bytes.len()].copy_from_slice(bytes);
-                next += block_size;
-            }
-            None => img[e..e + 8].copy_from_slice(&0u64.to_le_bytes()),
-        }
-    }
-    img
-}
-
-#[test]
-fn dynamic_vhdx_reads_blocks_and_holes() {
-    let d = TempDir::new("vhdx_dyn");
-    let b0 = pattern(1 << 20, 5);
-    let b2 = pattern(1 << 20, 9);
-    let img = build_vhdx(&[Some(b0.clone()), None, Some(b2.clone())]);
-    let p = d.write("disk.vhdx", &img);
-    let mut r = VhdxReader::open(p.to_str().unwrap()).unwrap();
-    assert_eq!(r.total_size(), 3 << 20);
-    let mut out = Vec::new();
-    r.read_to_end(&mut out).unwrap();
-    assert_eq!(out.len(), 3 << 20);
-    assert_eq!(&out[..1 << 20], &b0[..]);
-    assert!(out[1 << 20..2 << 20].iter().all(|b| *b == 0), "unallocated block reads as zeros");
-    assert_eq!(&out[2 << 20..], &b2[..]);
-    // seek across a block boundary
-    r.seek(SeekFrom::Start((2 << 20) - 8)).unwrap();
-    let mut b = [0u8; 16];
-    r.read_exact(&mut b).unwrap();
-    assert!(b[..8].iter().all(|x| *x == 0));
-    assert_eq!(&b[8..], &b2[..8]);
-    assert_eq!(VhdxReader::probe_size(p.to_str().unwrap()), Some(3 << 20));
-    let (mut boxed, size) = open_virtual_disk(p.to_str().unwrap()).unwrap();
-    assert_eq!(size, 3 << 20);
-    let mut first = [0u8; 4];
-    boxed.read_exact(&mut first).unwrap();
-    assert_eq!(&first, &b0[..4]);
-}
-
-#[test]
-fn vhdx_without_signature_is_refused() {
-    let d = TempDir::new("vhdx_bad");
-    let p = d.write("disk.vhdx", &vec![0u8; 4 << 20]);
-    assert!(VhdxReader::open(p.to_str().unwrap()).err().unwrap().contains("vhdxfile"));
-}
-
-#[test]
-fn vhdx_without_region_table_is_refused() {
-    let d = TempDir::new("vhdx_noreg");
-    let mut img = vec![0u8; 4 << 20];
-    img[..8].copy_from_slice(b"vhdxfile");
-    let p = d.write("disk.vhdx", &img);
-    assert!(VhdxReader::open(p.to_str().unwrap()).err().unwrap().contains("region table"));
+    let e = open_image(&p).unwrap_err();
+    assert_eq!(e.code(), "ERR_ING_VHD_OPEN", "{e}");
 }
 
 // ─── VMDK ────────────────────────────────────────────────────────────────────
@@ -247,14 +139,12 @@ fn vmdk_descriptor_with_split_flat_extents_and_zero_extent() {
     d.write("vm-f002.vmdk", &b);
     let desc = "# Disk DescriptorFile\nversion=1\ncreateType=\"twoGbMaxExtentFlat\"\nRW 4 FLAT \"vm-f001.vmdk\" 0\nRW 2 FLAT \"vm-f002.vmdk\" 0\nRW 2 ZERO\n";
     let p = d.write("vm.vmdk", desc.as_bytes());
-    let mut r = VmdkReader::open(p.to_str().unwrap()).unwrap();
-    assert_eq!(r.total_size(), 4096);
-    let mut out = Vec::new();
-    r.read_to_end(&mut out).unwrap();
+    let image = open_image(&p).unwrap();
+    assert_eq!((image.kind, image.size), (ImageKind::Vmdk, 4096));
+    let out = read_all(&image);
     assert_eq!(&out[..2048], &a[..]);
     assert_eq!(&out[2048..3072], &b[..]);
     assert!(out[3072..].iter().all(|x| *x == 0));
-    assert_eq!(VmdkReader::probe_size(p.to_str().unwrap()), Some(4096));
 }
 
 #[test]
@@ -262,11 +152,19 @@ fn vmdk_descriptor_without_data_file_is_incomplete() {
     let d = TempDir::new("vmdk_incomplete");
     let desc = "# Disk DescriptorFile\ncreateType=\"monolithicFlat\"\nRW 2048 FLAT \"vm-flat.vmdk\" 0\n";
     let p = d.write("vm.vmdk", desc.as_bytes());
-    let err = VmdkReader::open(p.to_str().unwrap()).err().unwrap();
-    assert!(err.contains("Incomplete VMDK"), "{err}");
+    assert_eq!(open_image(&p).unwrap_err().code(), "ERR_ING_IMAGE_INCOMPLETE");
     let staging = d.mkdir("staging");
     let e = unpack_disk_image(&p, &staging, true).unwrap_err().to_string();
     assert!(e.contains("ERR_ING_IMAGE_INCOMPLETE"), "{e}");
+}
+
+#[test]
+fn vmdk_snapshot_delta_is_incomplete() {
+    let d = TempDir::new("vmdk_delta");
+    d.write("vm-000001-delta.vmdk", &pattern(1024, 1));
+    let desc = "# Disk DescriptorFile\nCID=11111111\nparentCID=22222222\ncreateType=\"vmfsSparse\"\nparentFileNameHint=\"vm.vmdk\"\nRW 2 VMFSSPARSE \"vm-000001-delta.vmdk\"\n";
+    let p = d.write("snap.vmdk", desc.as_bytes());
+    assert_eq!(open_image(&p).unwrap_err().code(), "ERR_ING_IMAGE_INCOMPLETE");
 }
 
 #[test]
@@ -276,10 +174,10 @@ fn vmdk_filepart_fallback_for_incomplete_uploads() {
     d.write("vm-flat.vmdk.filepart", &a);
     let desc = "# Disk DescriptorFile\ncreateType=\"monolithicFlat\"\nRW 2 FLAT \"vm-flat.vmdk\" 0\n";
     let p = d.write("vm.vmdk", desc.as_bytes());
-    let mut r = VmdkReader::open(p.to_str().unwrap()).unwrap();
-    let mut out = Vec::new();
-    r.read_to_end(&mut out).unwrap();
-    assert_eq!(out, a);
+    diag::clear();
+    let image = open_image(&p).unwrap();
+    assert_eq!(read_all(&image), a);
+    assert!(diag::has("ERR_ING_IMAGE_INCOMPLETE"), "an upload that did not end is said: {:?}", diag::snapshot());
 }
 
 #[test]
@@ -287,10 +185,7 @@ fn raw_bytes_named_vmdk_are_read_flat() {
     let d = TempDir::new("vmdk_raw");
     let a = pattern(4096, 8);
     let p = d.write("vm.vmdk", &a);
-    let mut r = VmdkReader::open(p.to_str().unwrap()).unwrap();
-    let mut out = Vec::new();
-    r.read_to_end(&mut out).unwrap();
-    assert_eq!(out, a);
+    assert_eq!(read_all(&open_image(&p).unwrap()), a);
 }
 
 #[test]

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Disk images are opened by the evidencefs crate
+
+- Faramir carried its own readers of VMDK, VHD / VHDX and QCOW2 and its own check of what a file is by its content. The same readers, in a later and more complete state, are the [evidencefs](https://github.com/jupyterj0nes/evidencefs) crate's (0.2.0, which gained what only faramir had: a raw image known by its content). Faramir now opens every image through it, in the image pipeline and in `--carve`: `src/ingest/vmdk.rs`, `vhd.rs` and `qcow2.rs` are gone, about 1,900 lines. What goes wrong is still said under faramir's codes (an image that lacks a part of itself, an extent, a parent or backing disk, is `ERR_ING_IMAGE_INCOMPLETE`).
+- Gained with the crate's readers: a raw image in several files (`.001`, `.002`…) is read whole, here and in `--carve` (only its first file was); a fixed VHD cut short reads zeros past its end and says so; a dynamic VHD whose table points past the end of the file reads those blocks as holes, with a warning; a VHDX with a log that was not applied is said; an upload that did not end (`.filepart`) is read and reported as incomplete.
+- The tests of the formats themselves live with the readers, in evidencefs; faramir keeps the ones that go through its own way in (`ingest::image::open_image`) and its codes.
+
 ### The registry hives are read through the dirtyhive crate
 
 - Faramir carried its own reader of registry hives: the base block, the kind of a hive by its name and by its header, the search for `.LOG1` / `.LOG2` wherever a collector left them, their validation and replay, and the memory map of a clean hive. That code was the origin of the [dirtyhive](https://github.com/jupyterj0nes/dirtyhive) crate, which the other tools of the family already use; faramir kept its own copy. It now reads its hives through the crate (0.2.0, which gained what only faramir had: clean hives memory-mapped, behind its `mmap` feature). `src/windows/hives.rs` is what faramir adds: which hives hold persistence, the walk of an evidence tree, and the diagnostics said under faramir's own codes, with a table that gives every code of the crate its place (a test fails when the crate gains a code this table does not know). `src/windows/txlog.rs` is gone. About 2,700 lines leave the repository, tests included: the tests of the search and of the validation live in dirtyhive, and faramir keeps the ones that go through its own `open_hive` and its codes, the comparison with `rla.exe` among them.

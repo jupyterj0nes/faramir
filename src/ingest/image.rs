@@ -101,117 +101,66 @@ pub fn is_supported_image(path: &Path) -> bool {
     is_primary_image_segment(path) || (!is_image_file(path) && sniff_image_kind(path).is_some())
 }
 
-/// What a disk image is, as far as the readers go.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ImageKind {
-    /// EnCase / Expert Witness (`.E01`, `.Ex01`)
-    Ewf,
-    /// VMware virtual disk (descriptor or monolithic sparse extent)
-    Vmdk,
-    /// A virtual disk opened by [`super::vhd::open_virtual_disk`]: Microsoft VHD
-    /// (fixed, dynamic, differencing) or VHDX, or QEMU QCOW2
-    Vhd,
-    /// A plain byte-for-byte copy of a disk or a volume
-    Raw,
-}
+pub use evidencefs::source::ImageKind;
 
 /// Smallest file the content check considers: no disk or volume is smaller.
-pub const SNIFF_MIN_SIZE: u64 = 64 * 1024;
+pub const SNIFF_MIN_SIZE: u64 = evidencefs::source::RAW_SNIFF_MIN_SIZE;
 
-/// The kind of disk image the first 4 KiB and the last 512 bytes of a file
-/// show, whatever the file is called. `None` when nothing says disk image.
-///
-/// Container formats by their magic: EWF (`EVF`), VHDX (`vhdxfile`), VHD
-/// (`conectix` at the start for dynamic disks, at the end for fixed ones, as
-/// Azure and Hyper-V export them), VMDK sparse (`KDMV`). A raw copy by what a
-/// disk or a volume starts with: a GPT header, an MBR with a valid partition
-/// entry, an NTFS boot sector, an ext2/3/4 superblock, an XFS superblock or an
-/// LVM label.
-pub fn image_kind_from_bytes(head: &[u8], tail: &[u8]) -> Option<ImageKind> {
-    if head.len() < 4096 {
-        return None;
-    }
-    if head.starts_with(b"EVF\x09\x0d\x0a\xff\x00") || head.starts_with(b"EVF2\x0d\x0a\x81\x00") {
-        return Some(ImageKind::Ewf);
-    }
-    if head.starts_with(b"vhdxfile") || head.starts_with(b"conectix") || tail.starts_with(b"conectix") {
-        return Some(ImageKind::Vhd);
-    }
-    if head.starts_with(super::qcow2::QCOW_MAGIC) {
-        return Some(ImageKind::Vhd);
-    }
-    if head.starts_with(b"KDMV") {
-        return Some(ImageKind::Vmdk);
-    }
-    let boot_signature = head[510] == 0x55 && head[511] == 0xAA;
-    if boot_signature && &head[512..520] == b"EFI PART" {
-        return Some(ImageKind::Raw);
-    }
-    if boot_signature {
-        let valid_entry = (0..4).any(|i| {
-            let e = &head[446 + 16 * i..446 + 16 * (i + 1)];
-            let start = u32::from_le_bytes([e[8], e[9], e[10], e[11]]);
-            let sectors = u32::from_le_bytes([e[12], e[13], e[14], e[15]]);
-            (e[0] == 0x00 || e[0] == 0x80) && e[4] != 0 && start != 0 && sectors != 0
-        });
-        // every entry of a real table has a boot flag of 0x00 or 0x80
-        let sane = (0..4).all(|i| matches!(head[446 + 16 * i], 0x00 | 0x80));
-        if valid_entry && sane {
-            return Some(ImageKind::Raw);
-        }
-    }
-    if &head[3..11] == NTFS_SIGNATURE {
-        return Some(ImageKind::Raw);
-    }
-    // an ext2/3/4 superblock: the magic, and counts and a block size that can be
-    // (two bytes alone are in one file of every 65536)
-    let le32 = |o: usize| u32::from_le_bytes([head[o], head[o + 1], head[o + 2], head[o + 3]]);
-    if head[1080] == 0x53 && head[1081] == 0xEF && le32(1024) != 0 && le32(1028) != 0 && le32(1024 + 24) <= 6 && le32(1024 + 32) != 0 && le32(1024 + 40) != 0 {
-        return Some(ImageKind::Raw);
-    }
-    if head.starts_with(b"XFSB") || &head[512..520] == b"LABELONE" {
-        return Some(ImageKind::Raw);
-    }
-    None
-}
-
-/// [`image_kind_from_bytes`] on a file. Files under [`SNIFF_MIN_SIZE`] and
-/// files that cannot be read are not disk images.
+/// What the content of a file says it is, whatever the file is called: a
+/// container by its signature (EWF, VHD with its footer at the start or at the
+/// end, VHDX, VMDK, QCOW2), a raw copy by what a disk or a volume starts with (a
+/// GPT header, an MBR with a valid partition entry, an NTFS boot sector, an ext
+/// or XFS superblock, an LVM label). `None` when nothing says disk image, and
+/// for files under [`SNIFF_MIN_SIZE`]. The check is the evidencefs crate's.
 pub fn sniff_image_kind(path: &Path) -> Option<ImageKind> {
     let meta = fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() < SNIFF_MIN_SIZE {
         return None;
     }
-    let mut f = File::open(path).ok()?;
-    let mut head = vec![0u8; 4096];
-    f.read_exact(&mut head).ok()?;
-    let mut tail = vec![0u8; 512];
-    f.seek(SeekFrom::End(-512)).ok()?;
-    f.read_exact(&mut tail).ok()?;
-    image_kind_from_bytes(&head, &tail)
+    evidencefs::source::sniff_image(path).or_else(|| evidencefs::source::sniff_raw(path).then_some(ImageKind::Raw))
 }
 
-/// The reader to open an image with: its content when the content names a
-/// container format, else its name, else a raw copy. A `.vhd` that is a plain
-/// raw disk opens as raw; a fixed VHD named `.dd`, or with no extension at
-/// all, opens as a VHD.
+/// The reader an image is opened with: what its content says, else what its
+/// name says, else a raw copy. A `.vhd` that is a plain raw disk opens as raw;
+/// a fixed VHD named `.dd`, or with no extension at all, opens as a VHD.
 pub fn image_kind(path: &Path) -> ImageKind {
-    let sniffed = sniff_image_kind(path);
-    if let Some(k @ (ImageKind::Ewf | ImageKind::Vhd | ImageKind::Vmdk)) = sniffed {
-        return k;
-    }
-    if sniffed == Some(ImageKind::Raw) {
-        return ImageKind::Raw;
-    }
-    let lower = path.to_string_lossy().to_lowercase();
-    if lower.ends_with(".e01") || lower.ends_with(".ex01") {
-        ImageKind::Ewf
-    } else if lower.ends_with(".vmdk") {
-        ImageKind::Vmdk
-    } else if lower.ends_with(".vhd") || lower.ends_with(".vhdx") || lower.ends_with(".qcow2") || lower.ends_with(".qcow") {
-        ImageKind::Vhd
-    } else {
-        ImageKind::Raw
+    sniff_image_kind(path).or_else(|| evidencefs::source::kind_by_extension(path)).unwrap_or(ImageKind::Raw)
+}
+
+/// Opens a disk image with the readers of the evidencefs crate (EWF, raw and
+/// split raw, VHD, VHDX, VMDK, QCOW2 with its backing files), and says what
+/// went wrong under faramir's codes: an image that lacks a part of itself (an
+/// extent, a parent or backing disk, a segment) is incomplete; any other
+/// failure is of the format's reader.
+pub fn open_image(path: &Path) -> Result<evidencefs::Image, crate::errors::FaramirError> {
+    use crate::errors::FaramirError as F;
+    evidencefs::diag::set_quiet(true);
+    let opened = evidencefs::source::open_image(path);
+    let notes = evidencefs::diag::drain();
+    let lacks_a_part = |name: &str| ["MISSING", "PARENT", "DIFFERENCING", "BACKING", "PARTIAL", "FILEPART", "PAST_END", "LOG_PENDING", "SEGMENT_GAP", "TRUNCATED"].iter().any(|w| name.contains(w));
+    match opened {
+        Ok(image) => {
+            // opened, with a part that is not all there: said, and the reading goes on
+            for d in notes.iter().filter(|d| d.severity != evidencefs::Severity::Info && lacks_a_part(d.code.name)) {
+                crate::windows::diag::record(F::ImageIncomplete(format!("{}: {}", path.display(), d.message)));
+            }
+            Ok(image)
+        }
+        Err(e) => {
+            let msg = format!("{}: {e}", path.display());
+            let name = e.code.name;
+            Err(if lacks_a_part(name) {
+                F::ImageIncomplete(msg)
+            } else if name.starts_with("VMDK") {
+                F::VmdkOpenFailed(msg)
+            } else if name.starts_with("VHD") || name.starts_with("QCOW") {
+                F::VhdOpenFailed(msg)
+            } else if evidencefs::source::kind_by_extension(path) == Some(ImageKind::Ewf) || evidencefs::source::sniff_image(path) == Some(ImageKind::Ewf) {
+                F::EwfInitFailed(msg)
+            } else {
+                F::ImageOpenFailed(msg)
+            })
+        }
     }
 }
 
@@ -843,65 +792,11 @@ pub fn unpack_disk_image(
     let out_dir = dest_staging.join(stem);
     fs::create_dir_all(&out_dir)?;
 
-    let path_str = image_path.to_string_lossy().to_string();
-    let kind = image_kind(image_path);
-
     log_message(silent, &format!("💿 Opening forensic disk image: {}", image_path.display()));
 
-    if kind == ImageKind::Ewf {
-        let ewf_reader = ewf::EwfReader::open(&path_str)
-            .map_err(|e| crate::errors::FaramirError::EwfInitFailed(format!("{}: {e}", image_path.display())).to_string())?;
-        let total_size = ewf_reader.total_size();
-        log_message(
-            silent,
-            &format!("  ├─ E01 acquired capacity: {:.2} GB", total_size as f64 / 1_073_741_824.0),
-        );
-
-        let buf_reader = BufReader::new(ewf_reader);
-        process_seekable_image(buf_reader, total_size, &out_dir, silent)?;
-    } else if kind == ImageKind::Vmdk {
-        let reader = super::vmdk::VmdkReader::open(&path_str).map_err(|e| {
-            let msg = format!("{}: {e}", image_path.display());
-            if e.contains("Incomplete VMDK") || e.contains("truncated") {
-                crate::errors::FaramirError::ImageIncomplete(msg).to_string()
-            } else {
-                crate::errors::FaramirError::VmdkOpenFailed(msg).to_string()
-            }
-        })?;
-        let total_size = reader.total_size();
-        log_message(
-            silent,
-            &format!("  ├─ VMDK virtual disk capacity: {:.2} GB", total_size as f64 / 1_073_741_824.0),
-        );
-        let buf_reader = BufReader::new(reader);
-        process_seekable_image(buf_reader, total_size, &out_dir, silent)?;
-    } else if kind == ImageKind::Vhd {
-        let (reader, total_size) = super::vhd::open_virtual_disk(&path_str).map_err(|e| {
-            let msg = format!("{}: {e}", image_path.display());
-            // a disk that needs another file that is not there
-            if e.contains("differencing") || e.contains("backing file") {
-                crate::errors::FaramirError::ImageIncomplete(msg).to_string()
-            } else {
-                crate::errors::FaramirError::VhdOpenFailed(msg).to_string()
-            }
-        })?;
-        log_message(
-            silent,
-            &format!("  ├─ Virtual disk capacity: {:.2} GB", total_size as f64 / 1_073_741_824.0),
-        );
-        let buf_reader = BufReader::new(reader);
-        process_seekable_image(buf_reader, total_size, &out_dir, silent)?;
-    } else {
-        let file = File::open(image_path)?;
-        let total_size = file.metadata()?.len();
-        log_message(
-            silent,
-            &format!("  ├─ RAW disk image capacity: {:.2} GB", total_size as f64 / 1_073_741_824.0),
-        );
-
-        let buf_reader = BufReader::new(file);
-        process_seekable_image(buf_reader, total_size, &out_dir, silent)?;
-    }
+    let image = open_image(image_path).map_err(|e| e.to_string())?;
+    log_message(silent, &format!("  ├─ {} image, capacity: {:.2} GB", image.kind.label(), image.size as f64 / 1_073_741_824.0));
+    process_seekable_image(BufReader::new(image.reader.clone()), image.size, &out_dir, silent)?;
 
     Ok(out_dir)
 }

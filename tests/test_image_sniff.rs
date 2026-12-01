@@ -5,7 +5,7 @@
 mod common;
 
 use common::*;
-use faramir::ingest::image::{image_kind, image_kind_from_bytes, is_supported_image, unpack_disk_image, ImageKind, SNIFF_MIN_SIZE};
+use faramir::ingest::image::{image_kind, is_supported_image, unpack_disk_image, ImageKind, SNIFF_MIN_SIZE};
 use faramir::ingest::linux_image::is_linux_volume_dir;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -43,73 +43,9 @@ fn staged_host(d: &TempDir, img: &Path) -> String {
     std::fs::read_to_string(vols[0].join("etc/hostname")).unwrap().trim().to_string()
 }
 
-fn head_with(at: usize, bytes: &[u8]) -> Vec<u8> {
-    let mut h = vec![0u8; 4096];
-    h[at..at + bytes.len()].copy_from_slice(bytes);
-    h
-}
-
-// ─── the signatures ─────────────────────────────────────────────────────────
-
-#[test]
-fn container_formats_by_their_magic() {
-    let tail = [0u8; 512];
-    assert_eq!(image_kind_from_bytes(&head_with(0, b"EVF\x09\x0d\x0a\xff\x00"), &tail), Some(ImageKind::Ewf));
-    assert_eq!(image_kind_from_bytes(&head_with(0, b"EVF2\x0d\x0a\x81\x00"), &tail), Some(ImageKind::Ewf));
-    assert_eq!(image_kind_from_bytes(&head_with(0, b"vhdxfile"), &tail), Some(ImageKind::Vhd));
-    assert_eq!(image_kind_from_bytes(&head_with(0, b"QFI\xfb"), &tail), Some(ImageKind::Vhd));
-    assert_eq!(image_kind_from_bytes(&head_with(0, b"conectix"), &tail), Some(ImageKind::Vhd), "dynamic VHD: footer copy at the start");
-    assert_eq!(image_kind_from_bytes(&head_with(0, b"KDMV"), &tail), Some(ImageKind::Vmdk));
-    let mut fixed_tail = [0u8; 512];
-    fixed_tail[..8].copy_from_slice(b"conectix");
-    assert_eq!(image_kind_from_bytes(&vec![0u8; 4096], &fixed_tail), Some(ImageKind::Vhd), "fixed VHD: footer at the end");
-}
-
-#[test]
-fn raw_disks_and_volumes_by_what_they_start_with() {
-    let tail = [0u8; 512];
-    // GRUB's MBR, as on an Azure Linux OS disk, with one partition at sector 2048
-    let mut grub = head_with(0, &[0xEB, 0x63, 0x90, 0x00]);
-    grub[446] = 0x80;
-    grub[450] = 0x83;
-    grub[454..458].copy_from_slice(&2048u32.to_le_bytes());
-    grub[458..462].copy_from_slice(&1_000_000u32.to_le_bytes());
-    grub[510] = 0x55;
-    grub[511] = 0xAA;
-    assert_eq!(image_kind_from_bytes(&grub, &tail), Some(ImageKind::Raw));
-    let mut gpt = head_with(512, b"EFI PART");
-    gpt[510] = 0x55;
-    gpt[511] = 0xAA;
-    assert_eq!(image_kind_from_bytes(&gpt, &tail), Some(ImageKind::Raw));
-    assert_eq!(image_kind_from_bytes(&head_with(3, b"NTFS    "), &tail), Some(ImageKind::Raw), "a volume image");
-    // an ext superblock: the magic with counts and a block size that can be
-    let mut ext = head_with(1080, &[0x53, 0xEF]);
-    ext[1024..1028].copy_from_slice(&65536u32.to_le_bytes()); // inodes
-    ext[1028..1032].copy_from_slice(&262144u32.to_le_bytes()); // blocks
-    ext[1048..1052].copy_from_slice(&2u32.to_le_bytes()); // 4 KiB blocks
-    ext[1056..1060].copy_from_slice(&32768u32.to_le_bytes()); // blocks per group
-    ext[1064..1068].copy_from_slice(&8192u32.to_le_bytes()); // inodes per group
-    assert_eq!(image_kind_from_bytes(&ext, &tail), Some(ImageKind::Raw), "an ext volume image");
-    // the two bytes of the magic alone are in one file of every 65536: not a volume
-    assert_eq!(image_kind_from_bytes(&head_with(1080, &[0x53, 0xEF]), &tail), None);
-    assert_eq!(image_kind_from_bytes(&head_with(0, b"XFSB"), &tail), Some(ImageKind::Raw));
-    assert_eq!(image_kind_from_bytes(&head_with(512, b"LABELONE"), &tail), Some(ImageKind::Raw), "an LVM physical volume");
-}
-
-#[test]
-fn other_content_is_not_an_image() {
-    let tail = [0u8; 512];
-    assert_eq!(image_kind_from_bytes(&head_with(0, b"regf"), &tail), None, "a hive");
-    assert_eq!(image_kind_from_bytes(&head_with(0, b"ElfFile\0"), &tail), None, "an event log");
-    assert_eq!(image_kind_from_bytes(&head_with(0, b"PK\x03\x04"), &tail), None, "a zip");
-    assert_eq!(image_kind_from_bytes(&vec![0u8; 4096], &tail), None, "zeros");
-    // a boot signature with an empty partition table is not enough
-    let mut empty_mbr = vec![0u8; 4096];
-    empty_mbr[510] = 0x55;
-    empty_mbr[511] = 0xAA;
-    assert_eq!(image_kind_from_bytes(&empty_mbr, &tail), None);
-    assert_eq!(image_kind_from_bytes(&[0u8; 100], &tail), None, "too short to judge");
-}
+// What a disk or a volume starts with, magic by magic, is tested where the
+// check lives (the evidencefs crate, `source::looks_like_raw` and `sniff_image`).
+// Here: files on disk through faramir's own way in.
 
 // ─── files on disk ──────────────────────────────────────────────────────────
 
