@@ -3,7 +3,7 @@
 <p align="center">
 <img src="https://img.shields.io/badge/Rust-stable-orange?logo=rust" alt="Rust">
 <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-blue" alt="Platform">
-<img src="https://img.shields.io/badge/tests-1206%20passing-brightgreen" alt="Tests">
+<img src="https://img.shields.io/badge/tests-1152%20passing-brightgreen" alt="Tests">
 <img src="https://img.shields.io/badge/license-GPL--3.0-lightgrey" alt="License">
 </p>
 
@@ -30,7 +30,7 @@ It is the Rust successor of [Boromir](https://github.com/Alexgpsec/Persistence_B
 ## Features
 
 - **Reads the evidence itself.** E01, raw, VMDK, VHD/VHDX, QCOW2 images with NTFS, ext4 or XFS volumes (plain or LVM), KAPE, Velociraptor, Cortex XDR (the offline collector's package and the online triage downloaded from the console), CyLR and UAC packages, nested archives, mounted volumes or a single hive. No mounting, no manual extraction.
-- **Rebuilds dirty hives.** Finds `.LOG1`/`.LOG2` wherever the collector left them, checks they belong to the hive, validates every entry and replays them, Windows 7 / 8 logs (old `DIRT` format) included. Verified byte for byte against `rla.exe`, and against the hive Windows 7 recovered itself.
+- **Rebuilds dirty hives.** Finds `.LOG1`/`.LOG2` wherever the collector left them, checks they belong to the hive, validates every entry and replays them, Windows 7 / 8 logs (old `DIRT` format) included. Verified byte for byte against `rla.exe`, and against the hive Windows 7 recovered itself. The hive reader is the [dirtyhive](https://github.com/jupyterj0nes/dirtyhive) crate, shared with the other tools of the family.
 - **52 Windows techniques**, each read from the hive it lives in: HKLM `SOFTWARE`/`SYSTEM`, every `NTUSER.DAT`, `DEFAULT` and `UsrClass.dat`, including `Wow6432Node` variants.
 - **Linux persistence**: cron, systemd, shell profiles, SSH, sudoers, PAM, udev, kernel modules, package hooks, `ld.so.preload` and live-process anomalies.
 - **Deleted persistence**: keys and values recovered from freed hive cells, plus anything that existed in a Volume Shadow Copy but is gone from the live volume. On ext4, the jbd2 journal gives back deleted crontabs, units and keys with their name, dates and content, and the previous content of files that were rewritten.

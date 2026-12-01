@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### The registry hives are read through the dirtyhive crate
+
+- Faramir carried its own reader of registry hives: the base block, the kind of a hive by its name and by its header, the search for `.LOG1` / `.LOG2` wherever a collector left them, their validation and replay, and the memory map of a clean hive. That code was the origin of the [dirtyhive](https://github.com/jupyterj0nes/dirtyhive) crate, which the other tools of the family already use; faramir kept its own copy. It now reads its hives through the crate (0.2.0, which gained what only faramir had: clean hives memory-mapped, behind its `mmap` feature). `src/windows/hives.rs` is what faramir adds: which hives hold persistence, the walk of an evidence tree, and the diagnostics said under faramir's own codes, with a table that gives every code of the crate its place (a test fails when the crate gains a code this table does not know). `src/windows/txlog.rs` is gone. About 2,700 lines leave the repository, tests included: the tests of the search and of the validation live in dirtyhive, and faramir keeps the ones that go through its own `open_hive` and its codes, the comparison with `rla.exe` among them.
+- Nothing changes in what is found or in the codes of the diagnostics. Two differences in what is printed: a log that was applied is listed after the replay (`-> Applied …`), not before it; and a hive left dirty says so in one line when another line already tells why.
+- The synthetic hives of the tests are built by the crate's own `testing` module: faramir is tested on the hives the crate that reads them is tested on.
+- The deleted-cell scan reads the bytes the hive was opened with (transaction logs applied) instead of writing the hive out again to read it back.
+
 A review of the whole code. What follows was wrong and is corrected; each point has its test.
 
 ### Evidence that is hostile

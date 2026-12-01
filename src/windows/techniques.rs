@@ -638,21 +638,11 @@ impl HiveSet {
     /// already-open instance. Falls back to the on-disk file when the hive was
     /// opened without its base block.
     pub fn hive_bytes(&mut self, idx: usize) -> Option<Vec<u8>> {
-        let path = self.info(idx)?.path.clone();
         self.open(idx)?;
-        let without_base_block = self.recovery(idx)?.opened_without_base_block;
-        if without_base_block {
-            return std::fs::read(&path).ok();
+        match &self.entries.get(idx)?.state {
+            HiveState::Open(o) => Some(o.bytes.as_ref().to_vec()),
+            _ => None,
         }
-        let (_, hive) = self.open(idx)?;
-        let mut buf = std::io::Cursor::new(Vec::new());
-        if hive.write_baseblock(&mut buf).is_err() {
-            return std::fs::read(&path).ok();
-        }
-        use std::io::{Seek, SeekFrom};
-        hive.seek(SeekFrom::Start(0)).ok()?;
-        std::io::copy(hive, &mut buf).ok()?;
-        Some(buf.into_inner())
     }
 }
 

@@ -28,7 +28,7 @@ const NK_FIXED: usize = 0x50;
 pub fn validate_base_block(window: &[u8], offset: u64, label: &str) -> Result<HiveHeader, FaramirError> {
     let at = format!("{label} offset {offset:#x}");
     let reject = |why: String| FaramirError::CarveHeaderRejected(format!("{at}: {why}"));
-    let header = HiveHeader::parse(window, &at).map_err(|e| reject(e.detail().to_string()))?;
+    let header = HiveHeader::parse(window, &at).map_err(|e| reject(e.detail.clone()))?;
     if header.is_transaction_log() {
         return Err(reject(format!("transaction log, not a primary hive (file type {})", header.file_type)));
     }

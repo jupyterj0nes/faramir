@@ -8,6 +8,9 @@ description = "DFIR persistence hunting for Windows and Linux from disk images, 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 nt_hive2 = "4"
+# Registry hives read the forensic way: kinds, transaction logs found and replayed,
+# clean hives memory-mapped.
+dirtyhive = { git = "https://github.com/jupyterj0nes/dirtyhive", tag = "v0.2.0", features = ["mmap"] }
 csv = "1"
 chrono = { version = "0.4", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
@@ -15,7 +18,6 @@ serde_json = "1"
 walkdir = "2"
 anyhow = "1"
 blockcarve = "0.1.2"
-memmap2 = "0.9"
 roxmltree = "0.20"
 indicatif = "0.17"
 zip = "0.6"

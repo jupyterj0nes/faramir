@@ -607,6 +607,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "dirtyhive"
+version = "0.2.0"
+source = "git+https://github.com/jupyterj0nes/dirtyhive?tag=v0.2.0#75fac816bf25ab98a75ce5cb836e64e025f85401"
+dependencies = [
+ "blockcarve",
+ "chrono",
+ "memmap2",
+ "nt_hive2",
+ "walkdir",
+]
+
+[[package]]
 name = "displaydoc"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -788,13 +800,13 @@ dependencies = [
  "chrono",
  "clap",
  "csv",
+ "dirtyhive",
  "ewf 0.4.10",
  "ext4-view",
  "flate2",
  "indicatif",
  "lvm2",
  "mbrman",
- "memmap2",
  "nt_hive2",
  "ntfs",
  "roxmltree",

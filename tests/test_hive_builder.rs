@@ -21,8 +21,9 @@ fn builder_hive_is_parsed_by_nt_hive2() {
     let mut b = HiveBuilder::software();
     b.sz(r"Microsoft\Windows\CurrentVersion\Run", "Updater", r"C:\evil\updater.exe");
     let path = b.write(&dir.join("SOFTWARE"));
-    let hive = Hive::new(faramir::windows::hives::HiveSource::File(std::io::BufReader::new(File::open(&path).unwrap())), HiveParseMode::NormalWithBaseBlock).unwrap();
-    let mut hive = hive.treat_hive_as_clean();
+    // nt_hive2 itself takes the builder's bytes, with their base block
+    assert!(Hive::<_, nt_hive2::DirtyHive>::new(std::io::BufReader::new(File::open(&path).unwrap()), HiveParseMode::NormalWithBaseBlock).is_ok());
+    let mut hive = faramir::windows::hives::open_hive_path(&path).unwrap().hive;
     assert!(hive.is_checksum_valid().unwrap());
     assert_eq!(find_sz(&mut hive, r"Microsoft\Windows\CurrentVersion\Run", "Updater").as_deref(), Some(r"C:\evil\updater.exe"));
 }

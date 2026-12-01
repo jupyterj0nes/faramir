@@ -8,7 +8,6 @@
 //! the ones that live under a persistence location, plus orphan deleted values
 //! whose data looks like a command line.
 
-use std::io::{Cursor, Seek, SeekFrom};
 use std::path::Path;
 
 use super::diag;
@@ -100,16 +99,8 @@ impl HiveImage {
 
     /// Bytes of a hive opened through the normal pipeline (transaction logs applied).
     pub fn from_info(info: &HiveInfo) -> Result<Self, FaramirError> {
-        let mut opened = open_hive(info)?;
-        let mut buf = Cursor::new(Vec::new());
-        let bytes = if opened.recovery.opened_without_base_block || opened.hive.write_baseblock(&mut buf).is_err() {
-            std::fs::read(&info.path).map_err(|e| FaramirError::HiveOpenFailed(format!("{}: {e}", info.path.display())))?
-        } else {
-            opened.hive.seek(SeekFrom::Start(0)).map_err(|e| FaramirError::HiveOpenFailed(e.to_string()))?;
-            std::io::copy(&mut opened.hive, &mut buf).map_err(|e| FaramirError::HiveOpenFailed(e.to_string()))?;
-            buf.into_inner()
-        };
-        Self::new(bytes)
+        let opened = open_hive(info)?;
+        Self::new(opened.bytes.as_ref().to_vec())
     }
 
     fn image(&self) -> blockcarve::hive_cells::HiveImage<'_> {

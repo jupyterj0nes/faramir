@@ -1,11 +1,14 @@
-//! Locating LOG1/LOG2 across collector layouts and surviving damaged logs.
+//! Locating LOG1/LOG2 across collector layouts and surviving damaged logs, through
+//! faramir's `open_hive` and under faramir's codes. The search and the validation are
+//! the dirtyhive crate, which tests its own functions (candidates, the index, the
+//! relation of a log to a hive, every way an entry can be damaged).
 mod common;
 
 use common::*;
 use faramir::windows::diag;
 use faramir::windows::hives::{classify_hive, open_hive, open_hive_path, HiveFile, HiveKind};
 use faramir::windows::techniques::string_value;
-use faramir::windows::txlog::*;
+use faramir::windows::txlog::clear_log_index;
 use nt_hive2::SubPath;
 use std::path::PathBuf;
 
@@ -281,7 +284,7 @@ fn corrupt_page_reference_never_reaches_the_parser() {
     let fx = build_dirty(&base, &[&s1, &s2], 5, false);
     let hive = d.write("SOFTWARE", &fx.primary);
     let mut log = fx.log1.clone();
-    let summary = inspect_transaction_log_bytes(std::path::Path::new("x"), &log).unwrap();
+    let summary = dirtyhive::inspect_log_bytes(std::path::Path::new("x"), &log).unwrap();
     let off2 = summary.entries[1].offset as usize;
     log[off2 + 44..off2 + 48].copy_from_slice(&0xFFFF_FF00u32.to_le_bytes());
     d.write("SOFTWARE.LOG1", &log);
@@ -393,68 +396,4 @@ fn clean_hive_never_touches_logs() {
     assert!(!o.recovery.was_dirty);
     assert!(o.recovery.log1.is_none());
     assert!(!diag::has("ERR_WIN_TX_LOG_SIGNATURE"));
-}
-
-// ─── candidate search API ────────────────────────────────────────────────────
-
-#[test]
-fn find_candidates_orders_same_dir_first() {
-    let d = TempDir::new("loc_cands");
-    let fx = software_fixture(5);
-    let hive = d.write("cfg/SOFTWARE", &fx.primary);
-    d.write("cfg/SOFTWARE.LOG1", &fx.log1);
-    d.write("other/HOST_SOFTWARE.LOG1", &fx.log1);
-    d.write("other/SYSTEM.LOG1", &fx.log1);
-    clear_log_index();
-    let info = classify_hive(&hive, &d.path).unwrap();
-    let c = find_log_candidates(&info, TxLogSlot::Log1);
-    assert_eq!(c, vec![d.join("cfg/SOFTWARE.LOG1"), d.join("other/HOST_SOFTWARE.LOG1")]);
-    assert!(find_log_candidates(&info, TxLogSlot::Log2).is_empty());
-}
-
-#[test]
-fn log_index_is_cached_until_cleared() {
-    let d = TempDir::new("loc_index");
-    d.write("a/SOFTWARE.LOG1", b"x");
-    clear_log_index();
-    let first = log_index(&d.path);
-    assert_eq!(first.len(), 1);
-    d.write("b/SYSTEM.LOG2", b"y");
-    let cached = log_index(&d.path);
-    assert_eq!(cached.len(), 1, "cached");
-    clear_log_index();
-    assert_eq!(log_index(&d.path).len(), 2);
-}
-
-#[test]
-fn locate_on_single_file_evidence_root_does_not_walk() {
-    let d = TempDir::new("loc_file_root");
-    let fx = software_fixture(5);
-    let hive = d.write("SOFTWARE", &fx.primary);
-    d.write("SOFTWARE.LOG1", &fx.log1);
-    clear_log_index();
-    let info = classify_hive(&hive, &hive).unwrap(); // evidence root is the file itself
-    let sel = locate_transaction_logs(&info);
-    assert!(sel.log1.is_some());
-    assert!(sel.has_matching());
-    assert_eq!(sel.paths(), vec![d.join("SOFTWARE.LOG1")]);
-}
-
-#[test]
-fn reconcile_pair_links_log1_and_log2_sequences() {
-    let base = HiveBuilder::software();
-    let mut s1 = HiveBuilder::software();
-    s1.sz(RUN, "A", "a");
-    let mut s2 = HiveBuilder::software();
-    s2.sz(RUN, "B", "b");
-    let fx = build_dirty(&base, &[&s1, &s2], 5, true);
-    let hive = faramir::windows::hives::HiveHeader::parse(&fx.primary, "h").unwrap();
-    let l1 = inspect_transaction_log_bytes(std::path::Path::new("1"), &fx.log1).unwrap();
-    let l2 = inspect_transaction_log_bytes(std::path::Path::new("2"), fx.log2.as_ref().unwrap()).unwrap();
-    assert_eq!(relation_to_hive(&l2, &hive), TxLogRelation::Matching, "alone, LOG2 starts at its own base block's sequence: applicable by the format");
-    let mut c1 = Some(TxLogCandidate { path: "1".into(), slot: TxLogSlot::Log1, same_directory: true, score: 0, relation: Some(relation_to_hive(&l1, &hive)), summary: Some(l1) });
-    let mut c2 = Some(TxLogCandidate { path: "2".into(), slot: TxLogSlot::Log2, same_directory: true, score: 0, relation: Some(TxLogRelation::Gap), summary: Some(l2) });
-    reconcile_pair(&mut c1, &mut c2, &hive);
-    assert_eq!(c1.as_ref().unwrap().relation, Some(TxLogRelation::Matching));
-    assert_eq!(c2.as_ref().unwrap().relation, Some(TxLogRelation::Matching));
 }

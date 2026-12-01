@@ -163,7 +163,7 @@ fn canonical_names_and_labels() {
     assert_eq!(HiveKind::Unknown.canonical_file_name(), None);
     assert_eq!(HiveKind::Unknown.label(), "UNKNOWN");
     assert_eq!(HiveKind::System.to_string(), "SYSTEM");
-    assert_eq!(HiveKind::ALL.len(), 12);
+    assert_eq!(HiveKind::ALL.len(), 15);
 }
 #[test]
 fn every_canonical_name_round_trips_through_from_file_name() {
@@ -216,19 +216,19 @@ fn companion_base_kind_resolution() {
 #[test]
 fn header_parse_rejects_short_buffer() {
     let e = HiveHeader::parse(b"reg", "x").unwrap_err();
-    assert_eq!(e.code(), "ERR_WIN_HIVE_TRUNCATED");
+    assert_eq!(e.code.name, "HEADER_TRUNCATED");
 }
 #[test]
 fn header_parse_rejects_bad_magic() {
     let e = HiveHeader::parse(&[0u8; 4096], "x").unwrap_err();
-    assert_eq!(e.code(), "ERR_WIN_HIVE_SIGNATURE");
+    assert_eq!(e.code.name, "SIGNATURE_INVALID");
 }
 #[test]
 fn header_parse_rejects_regf_but_under_512() {
     let mut b = vec![0u8; 100];
     b[..4].copy_from_slice(b"regf");
     let e = HiveHeader::parse(&b, "x").unwrap_err();
-    assert_eq!(e.code(), "ERR_WIN_HIVE_TRUNCATED");
+    assert_eq!(e.code.name, "HEADER_TRUNCATED");
 }
 #[test]
 fn header_parse_reads_every_field() {
