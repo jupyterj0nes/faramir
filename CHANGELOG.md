@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Archives and triage packages are read by the evidencefs crate
+
+- Zip and tar archives, an archive inside another, a zip locked with one of the passwords evidence travels with, the recognition of a triage package (KAPE, Velociraptor, CyLR, UAC, Cortex XDR) and the zip of a Cortex XDR online triage rebuilt as the tree of the host: all of it was faramir's own code and is now the [evidencefs](https://github.com/jupyterj0nes/evidencefs) crate's, read in place. `src/ingest/archive.rs` keeps what is faramir's, which files of an archive hold persistence, copied into the same staging layout as before (an archive inside another next to where it was found, in `<name>_extracted/`). `src/ingest/triage.rs` is a page of names. The `zip`, `tar` and `flate2` crates are only used by the tests now.
+- **The host of a package named `<host>-triage.zip` is `<host>`**, not `<host>-triage`: the crate's reading of a package's name knows the suffixes collectors and analysts add. The `computer` column changes for those packages.
+- A file of a Cortex XDR online triage that no manifest names is kept under `_collectors/<collector>/` (it was `<collector>/`, which could be a folder of the host: `etc`, `config`).
+- `tar.bz2` and `tar.xz` are not unpacked yet by faramir (the crate reads them); 7z and RAR are refused as before.
+- With this, everything under `src/ingest` is what faramir takes from the evidence, not how the evidence is read: 1,850 lines where there were 6,700.
+
+On three triage packages of the lab (two Windows, one Linux) the timelines have the same rows as before, artifact by artifact; what changes is the time of the rows that come from a file (its own, not the moment it was unpacked) and the host name.
+
 ### The ext4 journal is read by the evidencefs crate
 
 - The reading of the jbd2 journal (descriptor tags, the copies of inode tables and directory blocks, the extents whose blocks are still free) was 900 lines of faramir. It is the evidencefs crate's `fs::extjournal`, which had been ported from faramir and has since streamed content and kept several versions of a file. `src/ingest/ext_journal.rs` keeps what is faramir's: which of what the journal gives back lies under the persistence surface, and how it is staged with its manifest. The corrections made to faramir's copy in this review (the tag size with checksums v2, the geometries that divided by zero) went to the crate (0.2.1), with the ones for LVM, VHDX and QCOW2.

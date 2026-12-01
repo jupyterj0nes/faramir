@@ -112,7 +112,7 @@ fn test_image_unsupported_extensions() {
 fn test_triage_detect_cylr_case_variant() {
     let entries = vec!["report.cylr.log".to_string()];
     let kind = detect_triage_type("export.zip", &entries);
-    assert_eq!(kind, Some(TriageType::CyLROrLive));
+    assert_eq!(kind, Some(TriageType::CyLr));
 }
 
 #[test]
@@ -148,9 +148,9 @@ fn test_triage_type_labels() {
     assert_eq!(TriageType::Kape.label(), "KAPE");
     assert_eq!(TriageType::Velociraptor.label(), "Velociraptor");
     assert_eq!(TriageType::CortexXdr.label(), "Cortex XDR");
-    assert_eq!(TriageType::CyLROrLive.label(), "CyLR");
+    assert_eq!(TriageType::CyLr.label(), "CyLR");
     assert_eq!(TriageType::Uac.label(), "UAC");
-    assert_eq!(TriageType::Generic.label(), "Generic Triage");
+    assert_eq!(TriageType::Generic.label(), "generic triage");
 }
 
 // ─── Hostname Extraction Edge Cases ───────────────────────────────────────────

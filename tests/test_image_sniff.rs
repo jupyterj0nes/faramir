@@ -109,11 +109,13 @@ fn directory_with_an_extensionless_snapshot_finds_it() {
     let dir = d.mkdir("Azure/HOST01");
     std::fs::write(dir.join("snap-HOST01_os_disk-20261116"), fixture_bytes("gpt_ext4.img")).unwrap();
     std::fs::write(dir.join("notes.txt"), b"snapshot taken 16 Nov\n").unwrap();
-    let mut ws = faramir::ingest::prepare_evidence(Some(&[dir.to_string_lossy().to_string()]), None, true).expect("prepare");
-    let staged = ws.directories.iter().any(|p| walkdir::WalkDir::new(p).into_iter().flatten().any(|e| e.path().ends_with("etc/hostname")));
-    let dirs = ws.directories.clone();
-    ws.cleanup();
-    assert!(staged, "the snapshot was unpacked: {dirs:?}");
+    let (_, _, archives, images) = faramir::ingest::discover_evidence_targets(Some(&[dir.to_string_lossy().to_string()]), None);
+    assert!(archives.is_empty());
+    assert_eq!(images, vec![dir.join("snap-HOST01_os_disk-20261116")], "the snapshot is found by its content");
+    let staging = faramir::ingest::Staging::new("faramir_sniff_test").unwrap();
+    let out = unpack_disk_image(&images[0], staging.path(), true).unwrap();
+    let staged = walkdir::WalkDir::new(&out).into_iter().flatten().any(|e| e.path().ends_with("etc/hostname"));
+    assert!(staged, "the snapshot was unpacked: {}", out.display());
 }
 
 // ─── the command line ───────────────────────────────────────────────────────

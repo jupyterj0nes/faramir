@@ -23,8 +23,10 @@ anyhow = "1"
 blockcarve = "0.1.2"
 roxmltree = "0.20"
 indicatif = "0.17"
+ewf = "0.4"
+
+[dev-dependencies]
+# the archives the tests build
 zip = "0.6"
 tar = "0.4"
 flate2 = "1.0"
-ewf = "0.4"
-

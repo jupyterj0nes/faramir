@@ -5,7 +5,7 @@
 //! (`cron_files/cron_files_<32 hex>_<32 hex>.zip`). Inside that zip the files
 //! sit under made-up names (`entry_1_0/crontab`) and `manifest.json` says
 //! where each one was on the host.
-use faramir::ingest::archive::{cortex_online_hostname, inspect_triage_archive, unpack_archive_recursive, unpack_cortex_online};
+use faramir::ingest::archive::{cortex_online_hostname, inspect_triage_archive, unpack_archive_recursive};
 use faramir::ingest::triage::TriageType;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -93,6 +93,15 @@ fn build_package(tag: &str, file_name: &str) -> (PathBuf, PathBuf) {
     (dir, zip)
 }
 
+/// The package unpacked through faramir's way in: the root it gives, the files
+/// put back at their path on the host and the ones kept under their collector.
+fn unpack_cortex_online(zip: &Path, staging: &Path) -> (PathBuf, usize, usize) {
+    let root = unpack_archive_recursive(zip, staging, true).unwrap().remove(0);
+    let files = files_under(&root);
+    let loose = files.iter().filter(|f| f.starts_with("_collectors/")).count();
+    (root, files.len() - loose, loose)
+}
+
 fn files_under(root: &Path) -> Vec<String> {
     let mut out: Vec<String> = walkdir::WalkDir::new(root)
         .into_iter()
@@ -140,25 +149,25 @@ fn the_files_go_back_to_their_path_on_the_host() {
     let (dir, zip) = build_package("unpack", "websrv01.zip");
     let out = dir.join("staged");
     std::fs::create_dir_all(&out).unwrap();
-    let (placed, loose) = unpack_cortex_online(&zip, &out, true).unwrap();
+    let (out, placed, loose) = unpack_cortex_online(&zip, &out);
     let files = files_under(&out);
     assert_eq!(
         files,
         vec![
+            // not in the manifest: kept, under its collector
+            "_collectors/systemd_units/entry_9_0/orphan.service",
             "etc/cron.d/backup",
             "etc/crontab",
             "etc/systemd/system/updater.service",
             "lib/systemd/system/merged.service",
             // `..` in a manifest path never leaves the staging folder
             "outside/evil.service",
-            // not in the manifest: kept, under its collector
-            "systemd_units/entry_9_0/orphan.service",
         ]
     );
     // the files the listing gives no time for
     let mut undated: Vec<String> = std::fs::read_to_string(out.join(faramir::parsers::linux::UNDATED_MARKER)).unwrap().lines().map(str::to_string).collect();
     undated.sort();
-    assert_eq!(undated, vec!["/etc/cron.d/backup", "/etc/systemd/system/updater.service", "/outside/evil.service", "/systemd_units/entry_9_0/orphan.service"]);
+    assert_eq!(undated, vec!["/_collectors/systemd_units/entry_9_0/orphan.service", "/etc/cron.d/backup", "/etc/systemd/system/updater.service", "/outside/evil.service"]);
     assert_eq!((placed, loose), (5, 1));
     // nothing of the collector's own report, and nothing outside the folder
     assert!(!files.iter().any(|f| f.ends_with("manifest.json") || f.ends_with("stdout.txt") || f.ends_with("script_output.txt")));
@@ -172,7 +181,7 @@ fn a_file_takes_the_modification_time_the_triage_listed_for_it() {
     let (dir, zip) = build_package("mtime", "websrv01.zip");
     let out = dir.join("staged");
     std::fs::create_dir_all(&out).unwrap();
-    unpack_cortex_online(&zip, &out, true).unwrap();
+    let (out, _, _) = unpack_cortex_online(&zip, &out);
     let ms = |p: &str| std::fs::metadata(out.join(p)).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
     assert_eq!(ms("etc/crontab"), MTIME_MS);
     // listed as /usr/lib/..., collected as /lib/...: the same file
@@ -228,8 +237,8 @@ fn a_collector_zip_without_manifest_keeps_its_files_under_the_collector() {
     std::fs::write(&zip, package).unwrap();
     let out = dir.join("staged");
     std::fs::create_dir_all(&out).unwrap();
-    let (placed, loose) = unpack_cortex_online(&zip, &out, true).unwrap();
+    let (out, placed, loose) = unpack_cortex_online(&zip, &out);
     assert_eq!((placed, loose), (1, 1));
-    assert_eq!(files_under(&out), vec!["etc/crontab", "systemd_units/entry_1_0/updater.service"]);
+    assert_eq!(files_under(&out), vec!["_collectors/systemd_units/entry_1_0/updater.service", "etc/crontab"]);
     let _ = std::fs::remove_dir_all(&dir);
 }

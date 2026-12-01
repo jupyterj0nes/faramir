@@ -1,25 +1,12 @@
+//! Archives and triage packages: which files of one faramir takes.
+
 use chrono::Local;
-use flate2::read::GzDecoder;
-use std::fs::{self, File};
-use std::io::{self, Read};
+use std::fs;
 use std::path::{Path, PathBuf};
-use tar::Archive as TarArchive;
-use zip::read::ZipArchive;
 
 use crate::ingest::triage::{detect_triage_type, extract_triage_hostname, TriageInfo, TriageType};
 
-/// Known forensic passwords used across DFIR investigations, CTFs, and triage tools
-const FORENSIC_PASSWORDS: &[&[u8]] = &[
-    b"",
-    b"infected",
-    b"cyberdefenders.org",
-    b"malware",
-    b"password",
-    b"velox",
-    b"Velociraptor",
-];
-
-/// Logs a message with Caarea branding and a human-readable timestamp
+/// Prints a message with the time, unless the run is silent
 fn log_message(silent: bool, message: &str) {
     if !silent {
         let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
@@ -197,17 +184,50 @@ pub fn is_relevant_artifact(entry_name: &str) -> bool {
     false
 }
 
-/// Reads the top-level entries of a ZIP without deep extraction
+// ─── what is taken from an archive ───────────────────────────────────────────
+//
+// The archive itself (zip, tar, tar.gz; a zip locked with a password evidence
+// usually travels with; an archive inside another; the zip of a Cortex XDR
+// online triage, seen as the tree of the host) is read by the evidencefs
+// crate, in place. What is here is faramir's part: which of its files hold
+// persistence, copied into a staging folder the parsers then read.
+
+/// Member names of a zip (`None` for anything else: its name alone tells what it is).
 pub fn read_zip_top_entries(zip_path: &Path) -> Option<Vec<String>> {
-    let file = File::open(zip_path).ok()?;
-    let mut archive = ZipArchive::new(file).ok()?;
-    let mut names = Vec::with_capacity(archive.len());
-    for i in 0..archive.len() {
-        if let Ok(entry) = archive.by_index(i) {
-            names.push(entry.name().to_string());
-        }
+    evidencefs::diag::set_quiet(true);
+    let zip = evidencefs::fs::zipfs::ZipFs::open(zip_path);
+    let _ = evidencefs::diag::drain();
+    zip.ok().map(|z| z.names())
+}
+
+/// The host a Cortex XDR online triage was taken from: the `host_name` column
+/// its tables all carry, read from the smallest table that has a row.
+pub fn cortex_online_hostname(zip_path: &Path) -> Option<String> {
+    use evidencefs::FileSystem;
+    evidencefs::diag::set_quiet(true);
+    let zip = evidencefs::fs::zipfs::ZipFs::open(zip_path).ok()?;
+    let mut tables: Vec<(u64, String)> = Vec::new();
+    for dir in zip.read_dir("/").unwrap_or_default().into_iter().filter(|e| e.is_dir()) {
+        tables.extend(zip.read_dir(&dir.path).unwrap_or_default().into_iter().filter(|e| e.is_file() && e.size > 0 && e.size <= 16 << 20 && e.name.to_lowercase().ends_with(".csv")).map(|e| (e.size, e.path)));
     }
-    Some(names)
+    tables.sort();
+    let host = tables.into_iter().find_map(|(_, path)| {
+        let text = zip.read(&path, None, 16 << 20).ok()?;
+        let (mut column, mut host) = (None, None);
+        let _ = evidencefs::fs::cortexfs::csv_records(&text[..], |record| match column {
+            None => {
+                column = record.iter().position(|c| c == "host_name");
+                column.is_some()
+            }
+            Some(c) => {
+                host = record.get(c).map(|h| h.trim().to_string()).filter(|h| !h.is_empty());
+                false
+            }
+        });
+        host
+    });
+    let _ = evidencefs::diag::drain();
+    host
 }
 
 /// Inspects an archive to detect triage package type and hostname
@@ -224,62 +244,124 @@ pub fn inspect_triage_archive(path: &Path) -> Option<TriageInfo> {
     } else {
         extract_triage_hostname(&path_str, kind)
     };
-
-    Some(TriageInfo {
-        kind,
-        source_path: path_str,
-        hostname,
-    })
+    Some(TriageInfo { kind, source_path: path_str, hostname })
 }
 
-/// Recursively unpacks relevant artifacts from an archive (ZIP, TAR, GZ) into a staging directory
-pub fn unpack_archive_recursive(
-    archive_path: &Path,
-    dest_base: &Path,
-    silent: bool,
-) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
-    let stem = archive_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("extracted");
+/// What copying the relevant files of one archive gave.
+#[derive(Default)]
+struct Copied {
+    files: usize,
+    /// Members that are encrypted with a password that is not known.
+    locked: usize,
+    /// Members that could not be read whole, with why.
+    failed: Vec<String>,
+    /// Files whose time on the host is not known, as the parsers cite them.
+    undated: Vec<String>,
+}
 
+/// Copies the files of `fs` that hold persistence into `dest`, keeping the tree.
+/// An archive inside the archive is not copied: it is read as one of its own.
+fn copy_relevant(fs: &dyn evidencefs::FileSystem, dest: &Path) -> Copied {
+    let mut out = Copied::default();
+    evidencefs::fs::walk(fs, "/", &evidencefs::WalkOptions::default(), &mut |e| {
+        let cited = e.path.trim_start_matches('/');
+        if !e.is_file() || e.deleted || !is_relevant_artifact(cited) || is_supported_archive(Path::new(&e.name)) {
+            return evidencefs::WalkStep::Continue;
+        }
+        // (a name of the archive is the archive's word: nothing in it leaves `dest`)
+        let Some(relative) = super::safe_relative(cited) else { return evidencefs::WalkStep::Continue };
+        match evidencefs::extract_file(fs, &e.path, None, &dest.join(relative), true, None) {
+            Ok(_) => {
+                out.files += 1;
+                if e.times.modified.is_none() {
+                    out.undated.push(e.path.clone());
+                }
+            }
+            Err(err) if err.code.name == "ZIP_ENCRYPTED" => out.locked += 1,
+            Err(err) => out.failed.push(format!("{cited}: {err}")),
+        }
+        evidencefs::WalkStep::Continue
+    });
+    let _ = evidencefs::diag::drain();
+    out
+}
+
+/// Unpacks the files of an archive that hold persistence (zip, tar, tar.gz) into
+/// a staging folder, and returns the evidence roots it gives: the folder of the
+/// archive, and the folder of every archive inside it that is a Linux
+/// collection of its own.
+pub fn unpack_archive_recursive(archive_path: &Path, dest_base: &Path, silent: bool) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
+    use evidencefs::MountSource;
+    let stem = archive_path.file_stem().and_then(|s| s.to_str()).unwrap_or("extracted");
     let target_dir = dest_base.join(stem);
     fs::create_dir_all(&target_dir)?;
 
-    let path_str = archive_path.to_string_lossy().to_lowercase();
-
-    if path_str.ends_with(".zip") {
-        // A Cortex XDR online triage keeps each collector's files in a zip of
-        // its own, under made-up names (`entry_1_0/crontab`); its manifest says
-        // where each one was. The package is rebuilt as the tree of the host,
-        // one evidence root, and nothing is left to unpack after that.
-        let entries = read_zip_top_entries(archive_path).unwrap_or_default();
-        if crate::ingest::triage::is_cortex_online_layout(&entries) {
-            let (placed, loose) = unpack_cortex_online(archive_path, &target_dir, silent)?;
-            log_message(silent, &format!("📦 Cortex XDR online triage: {placed} file(s) put back at their path on the host{}", if loose > 0 { format!(", {loose} with no manifest entry kept under their collector") } else { String::new() }));
-            return Ok(vec![target_dir]);
-        }
-        unpack_zip(archive_path, &target_dir, silent)?;
-    } else if path_str.ends_with(".tar.gz") || path_str.ends_with(".tgz") {
-        unpack_tar_gz(archive_path, &target_dir, silent)?;
-    } else if path_str.ends_with(".tar") {
-        unpack_tar(archive_path, &target_dir, silent)?;
-    } else {
-        return Err(format!(
-            "unsupported archive format (only zip, tar, tar.gz/tgz can be unpacked): {}",
-            archive_path.display()
-        )
-        .into());
+    let lower = archive_path.to_string_lossy().to_lowercase();
+    if !(lower.ends_with(".zip") || lower.ends_with(".tar.gz") || lower.ends_with(".tgz") || lower.ends_with(".tar")) {
+        return Err(format!("unsupported archive format (only zip, tar, tar.gz/tgz can be unpacked): {}", archive_path.display()).into());
     }
 
-    // Nested archives (Cortex XDR `<module>-collection/script_output.zip`, Velociraptor
-    // `data.zip`, UAC tarballs inside a case zip, …) are unpacked IN PLACE, next to
-    // where they were found, so the whole package stays one evidence root: one host,
-    // one hive/transaction-log search space, no duplicate processing.
-    let nested_linux_roots = scan_and_unpack_nested(&target_dir, silent, 0)?;
-    let mut all_dirs = vec![target_dir];
-    all_dirs.extend(nested_linux_roots);
-    Ok(all_dirs)
+    evidencefs::diag::set_quiet(true);
+    let options = evidencefs::OpenOptions { snapshots: false, lvm: false, nested_archives: MAX_NESTED_ARCHIVE_DEPTH, ..Default::default() };
+    let opened = evidencefs::Evidence::open(archive_path, &options);
+    let _ = evidencefs::diag::drain();
+    let ev = opened.map_err(|e| e.to_string())?;
+
+    // A Cortex XDR online triage keeps each collector's files in a zip of its
+    // own, under made-up names; its manifest says where each one was. It is read
+    // as the tree of the host, one evidence root, and nothing else is unpacked.
+    if ev.triage.as_ref().is_some_and(|t| t.kind == TriageType::CortexXdrOnline) {
+        if let Some(host) = ev.mounts.iter().find(|m| m.label == "cortex_host") {
+            let copied = copy_relevant(host.fs.as_ref(), &target_dir);
+            let loose = walkdir::WalkDir::new(target_dir.join(evidencefs::fs::cortexfs::LOOSE_DIR)).into_iter().flatten().filter(|e| e.path().is_file()).count();
+            // their time on disk would be the moment of this unpacking, which says
+            // nothing about the host: their findings carry no time
+            if !copied.undated.is_empty() {
+                let _ = fs::write(target_dir.join(crate::parsers::linux::UNDATED_MARKER), copied.undated.join("\n"));
+            }
+            log_message(silent, &format!("📦 Cortex XDR online triage: {} file(s) put back at their path on the host{}", copied.files - loose, if loose > 0 { format!(", {loose} with no manifest entry kept under their collector") } else { String::new() }));
+        }
+        return Ok(vec![target_dir]);
+    }
+
+    // The archive, and every archive inside it next to where it was found
+    // (`<name>_extracted/`), so the whole package stays one evidence root: one
+    // host, one search space for hives and their transaction logs.
+    let mut placed: std::collections::HashMap<String, PathBuf> = std::collections::HashMap::new();
+    let mut roots = vec![target_dir.clone()];
+    let (mut files, mut locked, mut failed) = (0usize, 0usize, Vec::new());
+    for mount in &ev.mounts {
+        let dest = match &mount.source {
+            MountSource::Archive { .. } => target_dir.clone(),
+            MountSource::Nested { parent, path, .. } => {
+                let (Some(base), Some(relative)) = (placed.get(parent), super::safe_relative(path)) else { continue };
+                let dest = nested_extraction_dir(&base.join(relative));
+                log_message(silent, &format!("📦 Unpacking nested archive: {}{path} -> {}", parent, dest.display()));
+                dest
+            }
+            _ => continue,
+        };
+        placed.insert(mount.label.clone(), dest.clone());
+        let copied = copy_relevant(mount.fs.as_ref(), &dest);
+        files += copied.files;
+        locked += copied.locked;
+        failed.extend(copied.failed);
+        if matches!(mount.source, MountSource::Nested { .. }) && dest.is_dir() && crate::parsers::linux::is_linux_target(&dest) {
+            roots.push(dest);
+        }
+    }
+    // No password opened it: said, rather than an empty timeline called done.
+    if files == 0 && locked > 0 {
+        return Err(format!("{}: encrypted, and none of the known forensic passwords opens it", archive_path.display()).into());
+    }
+    if locked > 0 {
+        failed.push(format!("{locked} member(s) encrypted with a password that is not known"));
+    }
+    if !failed.is_empty() {
+        log_message(silent, &format!("⚠️ Warning: {} file(s) of {} could not be unpacked whole (first: {})", failed.len(), archive_path.display(), failed[0]));
+        crate::windows::diag::record(crate::errors::FaramirError::ArchiveUnpackError(format!("{}: {} file(s) not unpacked whole, first {}", archive_path.display(), failed.len(), failed[0])));
+    }
+    Ok(roots)
 }
 
 /// Maximum depth of archive-inside-archive nesting that is unpacked.
@@ -304,394 +386,10 @@ pub fn nested_extraction_dir(nested_archive: &Path) -> PathBuf {
         .join(format!("{stem}_extracted"))
 }
 
-/// Unpacks relevant files from a ZIP archive, attempting known forensic passwords if encrypted
-fn unpack_zip(zip_path: &Path, target_dir: &Path, silent: bool) -> Result<(), Box<dyn std::error::Error>> {
-    let file = File::open(zip_path)?;
-    let mut archive = ZipArchive::new(file)?;
-
-    // Probe passwords on the first file entry
-    let mut working_pwd: Option<&[u8]> = None;
-    let entry_count = archive.len();
-
-    let test_idx = (0..entry_count)
-        .find(|&i| archive.by_index_raw(i).map(|e| !e.is_dir()).unwrap_or(false))
-        .unwrap_or(0);
-
-    for &pwd in FORENSIC_PASSWORDS {
-        let f = match File::open(zip_path) {
-            Ok(file) => file,
-            Err(_) => break,
-        };
-        let mut probe_archive = match ZipArchive::new(f) {
-            Ok(a) => a,
-            Err(_) => break,
-        };
-
-        let success = if pwd.is_empty() {
-            if let Ok(mut e) = probe_archive.by_index(test_idx) {
-                let mut buf = [0u8; 4];
-                e.read(&mut buf).is_ok()
-            } else {
-                false
-            }
-        } else if let Ok(Ok(mut e)) = probe_archive.by_index_decrypt(test_idx, pwd) {
-            let mut buf = [0u8; 4];
-            e.read(&mut buf).is_ok()
-        } else {
-            false
-        };
-
-        if success {
-            working_pwd = Some(pwd);
-            if !pwd.is_empty() {
-                log_message(
-                    silent,
-                    &format!(
-                        "🔓 Archive is password-protected. Unlocked with known forensic password for: {}",
-                        zip_path.display()
-                    ),
-                );
-            }
-            break;
-        }
-    }
-
-    // No password opened it: say so, rather than unpack nothing and call it done.
-    if working_pwd.is_none() {
-        if let Err(zip::result::ZipError::UnsupportedArchive(why)) = archive.by_index(test_idx).map(|_| ()) {
-            if why.to_ascii_lowercase().contains("password") {
-                return Err(format!("{}: encrypted, and none of the known forensic passwords opens it", zip_path.display()).into());
-            }
-        }
-    }
-
-    let mut failed: Vec<String> = Vec::new();
-    for i in 0..entry_count {
-        let mut entry = match working_pwd {
-            Some(pwd) if !pwd.is_empty() => match archive.by_index_decrypt(i, pwd) {
-                Ok(Ok(e)) => e,
-                _ => continue,
-            },
-            _ => match archive.by_index(i) {
-                Ok(e) => e,
-                Err(_) => continue,
-            },
-        };
-
-        if entry.is_dir() {
-            continue;
-        }
-
-        let entry_name = entry.name().to_string();
-        if !is_relevant_artifact(&entry_name) {
-            continue;
-        }
-
-        // The name is the archive's word: relative and harmless before it is joined
-        // (a rooted name, a drive or a `..` must not leave the staging folder).
-        let Some(clean_relative) = super::safe_relative(&entry_name) else { continue };
-        let out_path = target_dir.join(clean_relative);
-
-        if let Some(parent) = out_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-
-        // The entry's own time, when it has one (1980-01-01 is "none"): the Linux
-        // parsers date a finding by its file's time, and the moment of this
-        // unpacking says nothing about the host. A zip keeps no zone: read as UTC.
-        let stamp = {
-            let t = entry.last_modified();
-            chrono::NaiveDate::from_ymd_opt(t.year() as i32, t.month() as u32, t.day() as u32)
-                .and_then(|d| d.and_hms_opt(t.hour() as u32, t.minute() as u32, t.second() as u32))
-                .map(|dt| dt.and_utc().timestamp())
-                .filter(|&s| s > 315_532_800)
-        };
-        match File::create(&out_path) {
-            Ok(mut out_file) => match io::copy(&mut entry, &mut out_file) {
-                Ok(_) => {
-                    if let Some(t) = stamp.and_then(|s| std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(s as u64))) {
-                        let _ = out_file.set_modified(t);
-                    }
-                }
-                Err(e) => failed.push(format!("{entry_name}: {e}")),
-            },
-            Err(e) => failed.push(format!("{entry_name}: {e}")),
-        }
-    }
-    if !failed.is_empty() {
-        log_message(silent, &format!("⚠️ Warning: {} file(s) of {} could not be unpacked whole (first: {})", failed.len(), zip_path.display(), failed[0]));
-        crate::windows::diag::record(crate::errors::FaramirError::ArchiveUnpackError(format!("{}: {} file(s) not unpacked whole, first {}", zip_path.display(), failed.len(), failed[0])));
-    }
-
-    Ok(())
-}
-
-/// The host a Cortex XDR online triage was taken from: the `host_name` column
-/// its tables all carry, read from the first table that has a row.
-pub fn cortex_online_hostname(zip_path: &Path) -> Option<String> {
-    let file = File::open(zip_path).ok()?;
-    let mut archive = ZipArchive::new(file).ok()?;
-    let mut tables: Vec<(u64, usize)> = Vec::new();
-    for i in 0..archive.len() {
-        if let Ok(e) = archive.by_index_raw(i) {
-            if e.name().to_lowercase().ends_with(".csv") && e.size() > 0 {
-                tables.push((e.size(), i));
-            }
-        }
-    }
-    tables.sort(); // the small ones first: one row is all that is needed
-    for (_, i) in tables {
-        let Ok(entry) = archive.by_index(i) else { continue };
-        let mut reader = csv::ReaderBuilder::new().flexible(true).from_reader(entry);
-        let Some(col) = reader.headers().ok().and_then(|h| h.iter().position(|c| c == "host_name")) else { continue };
-        if let Some(Ok(record)) = reader.records().next() {
-            if let Some(host) = record.get(col).map(str::trim).filter(|h| !h.is_empty()) {
-                return Some(host.to_string());
-            }
-        }
-    }
-    None
-}
-
-/// A path as it was on the host, made relative and harmless: no drive colon,
-/// no `..`, no empty or `.` component. `None` when nothing is left.
-fn host_path_to_relative(path: &str) -> Option<PathBuf> {
-    super::safe_relative(path)
-}
-
-/// Modification times of the host's files as the triage's own listing gives
-/// them (`bodyfile/bodyfile.csv`: `name`, `mtime` in milliseconds). The
-/// collectors' zips carry no times, so without this every file would be dated
-/// at the moment it was unpacked.
-fn cortex_online_mtimes<R: Read + io::Seek>(archive: &mut ZipArchive<R>) -> std::collections::HashMap<String, u64> {
-    let mut out = std::collections::HashMap::new();
-    let idx = (0..archive.len()).find(|&i| archive.by_index_raw(i).map(|e| e.name().replace('\\', "/").eq_ignore_ascii_case("bodyfile/bodyfile.csv")).unwrap_or(false));
-    let Some(idx) = idx else { return out };
-    let Ok(entry) = archive.by_index(idx) else { return out };
-    let mut reader = csv::ReaderBuilder::new().flexible(true).from_reader(entry);
-    let Ok(headers) = reader.headers().cloned() else { return out };
-    let (Some(name), Some(mtime)) = (headers.iter().position(|c| c == "name"), headers.iter().position(|c| c == "mtime")) else { return out };
-    for record in reader.records().flatten() {
-        if let (Some(n), Some(Ok(ms))) = (record.get(name), record.get(mtime).map(|m| m.trim().parse::<u64>())) {
-            if ms > 0 {
-                out.insert(n.to_string(), ms);
-            }
-        }
-    }
-    out
-}
-
-/// Unpacks a Cortex XDR online triage into `target_dir` as the tree of the
-/// host. Every collector zip (`<collector>/<collector>_<id>_<id>.zip`) has a
-/// `manifest.json` whose `entries[].files[]` give, for each file, its `path`
-/// on the host and its `archivedPath` inside the zip; each relevant file is
-/// written at `target_dir/<path>`. A file the manifest does not name stays
-/// under `<collector>/`. The files whose time on the host is unknown are
-/// listed in [`crate::parsers::linux::UNDATED_MARKER`] at the root, so their
-/// findings carry no time instead of the moment of the unpacking. Returns (files put back at their path, files kept
-/// under their collector).
-pub fn unpack_cortex_online(zip_path: &Path, target_dir: &Path, silent: bool) -> Result<(usize, usize), Box<dyn std::error::Error>> {
-    let file = File::open(zip_path)?;
-    let mut archive = ZipArchive::new(file)?;
-    let mtimes = cortex_online_mtimes(&mut archive);
-    let (mut placed, mut loose) = (0usize, 0usize);
-    // files whose time on the host is not known: the collectors' zips carry
-    // none, and the listing does not name them
-    let mut undated: Vec<String> = Vec::new();
-
-    for i in 0..archive.len() {
-        let (name, bytes) = {
-            let Ok(mut entry) = archive.by_index(i) else { continue };
-            let name = entry.name().replace('\\', "/");
-            if !crate::ingest::triage::is_cortex_online_collector_zip(&name) {
-                continue;
-            }
-            // (not sized by what the header declares: that is the archive's word)
-            let mut bytes = Vec::new();
-            if entry.read_to_end(&mut bytes).is_err() {
-                log_message(silent, &format!("⚠️ Warning: cannot read collector archive {name}"));
-                continue;
-            }
-            (name, bytes)
-        };
-        let collector = name.split('/').next().unwrap_or("collector").to_string();
-        let mut inner = match ZipArchive::new(io::Cursor::new(bytes)) {
-            Ok(a) => a,
-            Err(e) => {
-                log_message(silent, &format!("⚠️ Warning: collector archive {name} is not a readable zip: {e}"));
-                continue;
-            }
-        };
-
-        // archivedPath -> path on the host
-        let mut where_it_was: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-        let manifest: Option<serde_json::Value> = inner.by_name("manifest.json").ok().and_then(|m| serde_json::from_reader(m).ok());
-        match &manifest {
-            Some(m) => {
-                for entry in m.get("entries").and_then(|e| e.as_array()).into_iter().flatten() {
-                    for f in entry.get("files").and_then(|f| f.as_array()).into_iter().flatten() {
-                        if let (Some(p), Some(a)) = (f.get("path").and_then(|v| v.as_str()), f.get("archivedPath").and_then(|v| v.as_str())) {
-                            where_it_was.insert(a.replace('\\', "/"), p.to_string());
-                        }
-                    }
-                }
-            }
-            None => log_message(silent, &format!("⚠️ Warning: {name} has no readable manifest.json: its files keep their collector's folder, not their path on the host")),
-        }
-
-        for j in 0..inner.len() {
-            let Ok(mut f) = inner.by_index(j) else { continue };
-            if f.is_dir() {
-                continue;
-            }
-            let archived = f.name().replace('\\', "/");
-            // the collector's own report of the run, not files of the host
-            if matches!(archived.as_str(), "manifest.json" | "stdout.txt" | "stderr.txt" | "script_output.txt") {
-                continue;
-            }
-            let host_path = where_it_was.get(&archived).cloned();
-            let (relative, judged_as) = match &host_path {
-                Some(p) => (host_path_to_relative(p), p.clone()),
-                None => (host_path_to_relative(&format!("{collector}/{archived}")), format!("{collector}/{archived}")),
-            };
-            let Some(relative) = relative else { continue };
-            if !is_relevant_artifact(&judged_as) {
-                continue;
-            }
-            let as_cited = format!("/{}", relative.to_string_lossy().replace('\\', "/"));
-            let out_path = target_dir.join(relative);
-            if let Some(parent) = out_path.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            let Ok(mut out_file) = File::create(&out_path) else { continue };
-            if io::copy(&mut f, &mut out_file).is_err() {
-                continue;
-            }
-            // on a usr-merged system /lib, /bin and /sbin are /usr/lib, /usr/bin and
-            // /usr/sbin: the listing names a file one way and the collector the other
-            let listed = host_path.as_ref().and_then(|p| {
-                mtimes.get(p).or_else(|| match p.strip_prefix("/usr") {
-                    Some(short) if ["/lib/", "/lib64/", "/bin/", "/sbin/"].iter().any(|d| short.starts_with(d)) => mtimes.get(short),
-                    Some(_) => None,
-                    None if ["/lib/", "/lib64/", "/bin/", "/sbin/"].iter().any(|d| p.starts_with(d)) => mtimes.get(&format!("/usr{p}")),
-                    None => None,
-                })
-            });
-            match listed {
-                Some(ms) => {
-                    if let Some(t) = std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_millis(*ms)) {
-                        let _ = out_file.set_modified(t);
-                    }
-                }
-                // its time on disk is the moment of this unpacking, which says
-                // nothing about the host: its findings will carry no time
-                None => undated.push(as_cited),
-            }
-            if host_path.is_some() { placed += 1 } else { loose += 1 }
-        }
-    }
-    if !undated.is_empty() {
-        let _ = fs::write(target_dir.join(crate::parsers::linux::UNDATED_MARKER), undated.join("\n"));
-    }
-    Ok((placed, loose))
-}
-
-/// Unpacks relevant files from a tar.gz / tgz archive
-fn unpack_tar_gz(tar_path: &Path, target_dir: &Path, _silent: bool) -> Result<(), Box<dyn std::error::Error>> {
-    unpack_tar_entries(TarArchive::new(GzDecoder::new(File::open(tar_path)?)), target_dir)
-}
-
-/// Unpacks relevant files from an uncompressed tar archive
-fn unpack_tar(tar_path: &Path, target_dir: &Path, _silent: bool) -> Result<(), Box<dyn std::error::Error>> {
-    unpack_tar_entries(TarArchive::new(File::open(tar_path)?), target_dir)
-}
-
-/// The relevant regular files of a tar stream, into `target_dir`. Links,
-/// devices and pipes are not created (a link could point anywhere on this
-/// machine), and a name is made relative and harmless before it is joined.
-fn unpack_tar_entries<R: Read>(mut archive: TarArchive<R>, target_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    for entry_res in archive.entries()? {
-        let mut entry = match entry_res {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
-        let path = match entry.path() {
-            Ok(p) => p.to_string_lossy().to_string(),
-            Err(_) => continue,
-        };
-
-        if !is_relevant_artifact(&path) {
-            continue;
-        }
-
-        if !entry.header().entry_type().is_file() {
-            continue;
-        }
-
-        let Some(clean_relative) = super::safe_relative(&path) else { continue };
-        let out_path = target_dir.join(clean_relative);
-
-        if let Some(parent) = out_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-
-        let _ = entry.unpack(&out_path);
-    }
-
-    Ok(())
-}
-
-/// Unpacks every nested archive found under `extracted_dir` into a sibling
-/// `<name>_extracted/` folder and recurses into the result. Returns the nested
-/// roots that are Linux targets (they need their own pass, the Windows ones are
-/// covered by walking the outer root).
-fn scan_and_unpack_nested(extracted_dir: &Path, silent: bool, depth: usize) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
-    if depth >= MAX_NESTED_ARCHIVE_DEPTH {
-        return Ok(Vec::new());
-    }
-    let mut nested_archives = Vec::new();
-    for entry in walkdir::WalkDir::new(extracted_dir).into_iter().flatten() {
-        let path = entry.path();
-        if path.is_file() && is_supported_archive(path) {
-            nested_archives.push(path.to_path_buf());
-        }
-    }
-
-    let mut linux_roots = Vec::new();
-    for nested in nested_archives {
-        let out_dir = nested_extraction_dir(&nested);
-        log_message(silent, &format!("📦 Unpacking nested archive: {} -> {}", nested.display(), out_dir.display()));
-        if let Err(e) = fs::create_dir_all(&out_dir) {
-            log_message(silent, &format!("⚠️ Warning: cannot create {}: {e}", out_dir.display()));
-            continue;
-        }
-        let lower = nested.to_string_lossy().to_lowercase();
-        let result = if lower.ends_with(".zip") {
-            unpack_zip(&nested, &out_dir, silent)
-        } else if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
-            unpack_tar_gz(&nested, &out_dir, silent)
-        } else if lower.ends_with(".tar") {
-            unpack_tar(&nested, &out_dir, silent)
-        } else {
-            Err(format!("unsupported nested archive format: {}", nested.display()).into())
-        };
-        if let Err(e) = result {
-            log_message(silent, &format!("⚠️ Warning: failed to unpack nested archive {}: {e}", nested.display()));
-            continue;
-        }
-        // The nested archive has been expanded; drop it so a later walk never re-unpacks it.
-        let _ = fs::remove_file(&nested);
-        linux_roots.extend(scan_and_unpack_nested(&out_dir, silent, depth + 1)?);
-        if crate::parsers::linux::is_linux_target(&out_dir) {
-            linux_roots.push(out_dir);
-        }
-    }
-    Ok(linux_roots)
-}
-
 #[cfg(test)]
 mod hostile_name_tests {
     use super::*;
+    use std::fs::File;
     use std::io::Write;
 
     fn files_under(dir: &Path) -> Vec<PathBuf> {
@@ -703,8 +401,8 @@ mod hostile_name_tests {
     #[test]
     fn a_zip_entry_cannot_leave_the_staging_folder() {
         let base = crate::ingest::Staging::new("faramir_ziptest").unwrap();
-        let (zip_path, target, outside) = (base.path().join("evil.zip"), base.path().join("inner").join("staging"), base.path().join("inner"));
-        std::fs::create_dir_all(&target).unwrap();
+        let (zip_path, staging) = (base.path().join("evil.zip"), base.path().join("inner").join("staging"));
+        std::fs::create_dir_all(&staging).unwrap();
         let mut w = zip::ZipWriter::new(File::create(&zip_path).unwrap());
         let opts = zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Stored);
         for name in ["/Windows/System32/config/SOFTWARE", "..\\..\\Windows\\System32\\config\\SAM", "../Windows/System32/config/SYSTEM", "C:\\Windows\\System32\\config\\SECURITY", "Windows/System32/config/DEFAULT"] {
@@ -712,21 +410,20 @@ mod hostile_name_tests {
             w.write_all(b"regf").unwrap();
         }
         w.finish().unwrap();
-        unpack_zip(&zip_path, &target, true).unwrap();
-        let inside = files_under(&target);
-        assert_eq!(inside.len(), 5, "{inside:?}");
-        // nothing next to the staging folder but the staging folder itself
-        let stray: Vec<PathBuf> = files_under(&outside).into_iter().filter(|p| !p.starts_with(&target)).collect();
+        let roots = unpack_archive_recursive(&zip_path, &staging, true).unwrap();
+        assert_eq!(roots, vec![staging.join("evil")]);
+        assert_eq!(files_under(&staging).len(), 5, "{:?}", files_under(&staging));
+        // nothing next to the staging folder but the staging folder itself (and the zip)
+        let stray: Vec<PathBuf> = files_under(base.path()).into_iter().filter(|p| !p.starts_with(&staging) && *p != zip_path).collect();
         assert!(stray.is_empty(), "{stray:?}");
-        assert!(target.join("C_").join("Windows").join("System32").join("config").join("SECURITY").is_file());
     }
 
     /// The same for a tar, and its links are never created.
     #[test]
     fn a_tar_entry_cannot_leave_the_staging_folder() {
         let base = crate::ingest::Staging::new("faramir_tartest").unwrap();
-        let (tar_path, target, outside) = (base.path().join("evil.tar"), base.path().join("inner").join("staging"), base.path().join("inner"));
-        std::fs::create_dir_all(&target).unwrap();
+        let (tar_path, staging) = (base.path().join("evil.tar"), base.path().join("inner").join("staging"));
+        std::fs::create_dir_all(&staging).unwrap();
         let mut b = tar::Builder::new(File::create(&tar_path).unwrap());
         for name in ["etc/cron.d/ok", "etc/cron.d/../../../cron.d/up"] {
             let mut h = tar::Header::new_gnu();
@@ -747,11 +444,11 @@ mod hostile_name_tests {
         link.set_cksum();
         b.append(&link, std::io::empty()).unwrap();
         b.into_inner().unwrap();
-        unpack_tar(&tar_path, &target, true).unwrap();
-        let stray: Vec<PathBuf> = files_under(&outside).into_iter().filter(|p| !p.starts_with(&target)).collect();
+        unpack_archive_recursive(&tar_path, &staging, true).unwrap();
+        let stray: Vec<PathBuf> = files_under(base.path()).into_iter().filter(|p| !p.starts_with(&staging) && *p != tar_path).collect();
         assert!(stray.is_empty(), "{stray:?}");
-        assert!(target.join("etc").join("cron.d").join("ok").is_file());
-        assert!(!target.join("etc").join("cron.d").join("link").exists());
+        assert!(staging.join("evil").join("etc").join("cron.d").join("ok").is_file());
+        assert!(!staging.join("evil").join("etc").join("cron.d").join("link").exists());
     }
 
     #[test]
