@@ -82,7 +82,16 @@ fn raw_disks_and_volumes_by_what_they_start_with() {
     gpt[511] = 0xAA;
     assert_eq!(image_kind_from_bytes(&gpt, &tail), Some(ImageKind::Raw));
     assert_eq!(image_kind_from_bytes(&head_with(3, b"NTFS    "), &tail), Some(ImageKind::Raw), "a volume image");
-    assert_eq!(image_kind_from_bytes(&head_with(1080, &[0x53, 0xEF]), &tail), Some(ImageKind::Raw), "an ext volume image");
+    // an ext superblock: the magic with counts and a block size that can be
+    let mut ext = head_with(1080, &[0x53, 0xEF]);
+    ext[1024..1028].copy_from_slice(&65536u32.to_le_bytes()); // inodes
+    ext[1028..1032].copy_from_slice(&262144u32.to_le_bytes()); // blocks
+    ext[1048..1052].copy_from_slice(&2u32.to_le_bytes()); // 4 KiB blocks
+    ext[1056..1060].copy_from_slice(&32768u32.to_le_bytes()); // blocks per group
+    ext[1064..1068].copy_from_slice(&8192u32.to_le_bytes()); // inodes per group
+    assert_eq!(image_kind_from_bytes(&ext, &tail), Some(ImageKind::Raw), "an ext volume image");
+    // the two bytes of the magic alone are in one file of every 65536: not a volume
+    assert_eq!(image_kind_from_bytes(&head_with(1080, &[0x53, 0xEF]), &tail), None);
     assert_eq!(image_kind_from_bytes(&head_with(0, b"XFSB"), &tail), Some(ImageKind::Raw));
     assert_eq!(image_kind_from_bytes(&head_with(512, b"LABELONE"), &tail), Some(ImageKind::Raw), "an LVM physical volume");
 }

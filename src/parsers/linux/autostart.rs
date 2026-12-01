@@ -2,7 +2,7 @@ use crate::event::Event;
 use crate::parsers::linux::error::LinuxPersistenceError;
 use chrono::{DateTime, Utc};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::io::BufReader;
 use std::path::Path;
 
 /// Parses XDG autostart .desktop files
@@ -34,7 +34,7 @@ pub fn parse_xdg_desktop_file(file_path: &Path, computer_name: &str) -> Result<V
     let mut hidden = false;
     let mut has_entry_section = false;
 
-    for line_res in reader.lines() {
+    for line_res in super::lossy_lines(reader) {
         let line = line_res.map_err(|e| LinuxPersistenceError::IoError(e.to_string()))?;
         let trimmed = line.trim();
 

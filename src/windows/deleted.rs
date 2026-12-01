@@ -101,7 +101,7 @@ impl HiveImage {
     /// Bytes of a hive opened through the normal pipeline (transaction logs applied).
     pub fn from_info(info: &HiveInfo) -> Result<Self, FaramirError> {
         let mut opened = open_hive(info)?;
-        let mut buf = Cursor::new(Vec::with_capacity(info.header.data_size as usize + BASE_BLOCK_SIZE));
+        let mut buf = Cursor::new(Vec::new());
         let bytes = if opened.recovery.opened_without_base_block || opened.hive.write_baseblock(&mut buf).is_err() {
             std::fs::read(&info.path).map_err(|e| FaramirError::HiveOpenFailed(format!("{}: {e}", info.path.display())))?
         } else {
@@ -190,10 +190,10 @@ pub fn classify_deleted_path(path: &str, kind: HiveKind) -> Option<(TechniqueId,
     let path = path.strip_prefix("?\\").unwrap_or(path);
     if kind == HiveKind::System || kind == HiveKind::Unknown {
         if let Some(rel) = strip_control_set(path) {
-            for (loc, id) in SYSTEM_LOCATIONS {
-                if path_under(rel, loc) {
-                    return Some((*id, "System"));
-                }
+            // the longest location that holds it: `Session Manager\Environment` is not
+            // `Session Manager`
+            if let Some((_, id)) = SYSTEM_LOCATIONS.iter().filter(|(loc, _)| path_under(rel, loc)).max_by_key(|(loc, _)| loc.len()) {
+                return Some((*id, "System"));
             }
         }
     }
@@ -348,3 +348,19 @@ pub fn scan_path(path: &Path) -> Result<DeletedScan, FaramirError> {
 
 #[allow(dead_code)]
 fn _roots_are_static(_: &KeyRoot) {}
+
+#[cfg(test)]
+mod location_tests {
+    use super::*;
+
+    /// A deleted key belongs to the longest location that holds it.
+    #[test]
+    fn the_longest_location_names_a_deleted_key() {
+        let of = |p: &str| classify_deleted_path(p, HiveKind::System).map(|(id, _)| id);
+        assert_eq!(of(r"ControlSet001\Control\Session Manager\Environment"), Some(TechniqueId::CorProfiler));
+        assert_eq!(of(r"ControlSet001\Control\Session Manager\AppCertDlls"), Some(TechniqueId::AppCertDlls));
+        assert_eq!(of(r"ControlSet001\Control\Session Manager"), Some(TechniqueId::BootExecute));
+        assert_eq!(of(r"ControlSet002\Services\W32Time\TimeProviders\x"), Some(TechniqueId::TimeProviders));
+        assert_eq!(of(r"ControlSet002\Services\Evil"), Some(TechniqueId::WindowsServices));
+    }
+}

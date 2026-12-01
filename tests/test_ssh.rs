@@ -114,11 +114,11 @@ fn test_ssh_key_ignores_comments() {
 }
 
 #[test]
-fn test_ssh_key_invalid_format_err() {
-    let (p, _g) = create_temp_ssh("not-a-valid-ssh-key-line-at-all\n", "auth_keys");
-    let err = parse_ssh_authorized_keys(&p, "HOST").unwrap_err();
-    assert_eq!(err.code(), "ERR_LNX_SSH_KEY_INVALID");
-    assert_eq!(err.error_number(), 6001);
+fn test_ssh_a_bad_line_does_not_hide_the_keys() {
+    // a line that is not a key is said (a diagnostic) and the keys of the file stay
+    let (p, _g) = create_temp_ssh("not-a-valid-ssh-key-line-at-all\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIabc bob@host\nsk-ecdsa-sha2-nistp256@openssh.com AAAAInNrLWVjZHNh carol@key\n", "auth_keys");
+    let evs = parse_ssh_authorized_keys(&p, "HOST").unwrap();
+    assert_eq!(evs.len(), 2);
 }
 
 #[test]

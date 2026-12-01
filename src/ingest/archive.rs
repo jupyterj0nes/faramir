@@ -123,6 +123,9 @@ pub fn is_relevant_artifact(entry_name: &str) -> bool {
         || file_name.ends_with(".desktop")
         || file_name.ends_with(".bashrc")
         || file_name.ends_with(".profile")
+        || file_name == ".bash_profile"
+        || file_name == ".bash_login"
+        || file_name == ".zprofile"
         || file_name.ends_with(".zshrc")
         || file_name == "bash.bashrc"
         || file_name == "profile"
@@ -353,6 +356,16 @@ fn unpack_zip(zip_path: &Path, target_dir: &Path, silent: bool) -> Result<(), Bo
         }
     }
 
+    // No password opened it: say so, rather than unpack nothing and call it done.
+    if working_pwd.is_none() {
+        if let Err(zip::result::ZipError::UnsupportedArchive(why)) = archive.by_index(test_idx).map(|_| ()) {
+            if why.to_ascii_lowercase().contains("password") {
+                return Err(format!("{}: encrypted, and none of the known forensic passwords opens it", zip_path.display()).into());
+            }
+        }
+    }
+
+    let mut failed: Vec<String> = Vec::new();
     for i in 0..entry_count {
         let mut entry = match working_pwd {
             Some(pwd) if !pwd.is_empty() => match archive.by_index_decrypt(i, pwd) {
@@ -374,17 +387,40 @@ fn unpack_zip(zip_path: &Path, target_dir: &Path, silent: bool) -> Result<(), Bo
             continue;
         }
 
-        // Sanitize destination path against directory traversal
-        let clean_relative = entry_name.replace("..", "").replace(':', "_");
+        // The name is the archive's word: relative and harmless before it is joined
+        // (a rooted name, a drive or a `..` must not leave the staging folder).
+        let Some(clean_relative) = super::safe_relative(&entry_name) else { continue };
         let out_path = target_dir.join(clean_relative);
 
         if let Some(parent) = out_path.parent() {
             let _ = fs::create_dir_all(parent);
         }
 
-        if let Ok(mut out_file) = File::create(&out_path) {
-            let _ = io::copy(&mut entry, &mut out_file);
+        // The entry's own time, when it has one (1980-01-01 is "none"): the Linux
+        // parsers date a finding by its file's time, and the moment of this
+        // unpacking says nothing about the host. A zip keeps no zone: read as UTC.
+        let stamp = {
+            let t = entry.last_modified();
+            chrono::NaiveDate::from_ymd_opt(t.year() as i32, t.month() as u32, t.day() as u32)
+                .and_then(|d| d.and_hms_opt(t.hour() as u32, t.minute() as u32, t.second() as u32))
+                .map(|dt| dt.and_utc().timestamp())
+                .filter(|&s| s > 315_532_800)
+        };
+        match File::create(&out_path) {
+            Ok(mut out_file) => match io::copy(&mut entry, &mut out_file) {
+                Ok(_) => {
+                    if let Some(t) = stamp.and_then(|s| std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(s as u64))) {
+                        let _ = out_file.set_modified(t);
+                    }
+                }
+                Err(e) => failed.push(format!("{entry_name}: {e}")),
+            },
+            Err(e) => failed.push(format!("{entry_name}: {e}")),
         }
+    }
+    if !failed.is_empty() {
+        log_message(silent, &format!("⚠️ Warning: {} file(s) of {} could not be unpacked whole (first: {})", failed.len(), zip_path.display(), failed[0]));
+        crate::windows::diag::record(crate::errors::FaramirError::ArchiveUnpackError(format!("{}: {} file(s) not unpacked whole, first {}", zip_path.display(), failed.len(), failed[0])));
     }
 
     Ok(())
@@ -420,14 +456,7 @@ pub fn cortex_online_hostname(zip_path: &Path) -> Option<String> {
 /// A path as it was on the host, made relative and harmless: no drive colon,
 /// no `..`, no empty or `.` component. `None` when nothing is left.
 fn host_path_to_relative(path: &str) -> Option<PathBuf> {
-    let mut out = PathBuf::new();
-    for comp in path.replace('\\', "/").split('/') {
-        if comp.is_empty() || comp == "." || comp == ".." {
-            continue;
-        }
-        out.push(comp.replace([':', '*', '?', '"', '<', '>', '|'], "_"));
-    }
-    if out.as_os_str().is_empty() { None } else { Some(out) }
+    super::safe_relative(path)
 }
 
 /// Modification times of the host's files as the triage's own listing gives
@@ -477,7 +506,8 @@ pub fn unpack_cortex_online(zip_path: &Path, target_dir: &Path, silent: bool) ->
             if !crate::ingest::triage::is_cortex_online_collector_zip(&name) {
                 continue;
             }
-            let mut bytes = Vec::with_capacity(entry.size() as usize);
+            // (not sized by what the header declares: that is the archive's word)
+            let mut bytes = Vec::new();
             if entry.read_to_end(&mut bytes).is_err() {
                 log_message(silent, &format!("⚠️ Warning: cannot read collector archive {name}"));
                 continue;
@@ -549,7 +579,9 @@ pub fn unpack_cortex_online(zip_path: &Path, target_dir: &Path, silent: bool) ->
             });
             match listed {
                 Some(ms) => {
-                    let _ = out_file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis(*ms));
+                    if let Some(t) = std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_millis(*ms)) {
+                        let _ = out_file.set_modified(t);
+                    }
                 }
                 // its time on disk is the moment of this unpacking, which says
                 // nothing about the host: its findings will carry no time
@@ -566,48 +598,18 @@ pub fn unpack_cortex_online(zip_path: &Path, target_dir: &Path, silent: bool) ->
 
 /// Unpacks relevant files from a tar.gz / tgz archive
 fn unpack_tar_gz(tar_path: &Path, target_dir: &Path, _silent: bool) -> Result<(), Box<dyn std::error::Error>> {
-    let file = File::open(tar_path)?;
-    let gz = GzDecoder::new(file);
-    let mut archive = TarArchive::new(gz);
-
-    for entry_res in archive.entries()? {
-        let mut entry = match entry_res {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
-        let path = match entry.path() {
-            Ok(p) => p.to_string_lossy().to_string(),
-            Err(_) => continue,
-        };
-
-        if !is_relevant_artifact(&path) {
-            continue;
-        }
-
-        // On Windows, skip symlinks and hardlinks to prevent privilege errors
-        let entry_type = entry.header().entry_type();
-        if entry_type.is_symlink() || entry_type.is_hard_link() {
-            continue;
-        }
-
-        let clean_relative = path.replace("..", "").replace(':', "_");
-        let out_path = target_dir.join(clean_relative);
-
-        if let Some(parent) = out_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-
-        let _ = entry.unpack(&out_path);
-    }
-
-    Ok(())
+    unpack_tar_entries(TarArchive::new(GzDecoder::new(File::open(tar_path)?)), target_dir)
 }
 
 /// Unpacks relevant files from an uncompressed tar archive
 fn unpack_tar(tar_path: &Path, target_dir: &Path, _silent: bool) -> Result<(), Box<dyn std::error::Error>> {
-    let file = File::open(tar_path)?;
-    let mut archive = TarArchive::new(file);
+    unpack_tar_entries(TarArchive::new(File::open(tar_path)?), target_dir)
+}
 
+/// The relevant regular files of a tar stream, into `target_dir`. Links,
+/// devices and pipes are not created (a link could point anywhere on this
+/// machine), and a name is made relative and harmless before it is joined.
+fn unpack_tar_entries<R: Read>(mut archive: TarArchive<R>, target_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     for entry_res in archive.entries()? {
         let mut entry = match entry_res {
             Ok(e) => e,
@@ -622,12 +624,11 @@ fn unpack_tar(tar_path: &Path, target_dir: &Path, _silent: bool) -> Result<(), B
             continue;
         }
 
-        let entry_type = entry.header().entry_type();
-        if entry_type.is_symlink() || entry_type.is_hard_link() {
+        if !entry.header().entry_type().is_file() {
             continue;
         }
 
-        let clean_relative = path.replace("..", "").replace(':', "_");
+        let Some(clean_relative) = super::safe_relative(&path) else { continue };
         let out_path = target_dir.join(clean_relative);
 
         if let Some(parent) = out_path.parent() {
@@ -686,4 +687,77 @@ fn scan_and_unpack_nested(extracted_dir: &Path, silent: bool, depth: usize) -> R
         }
     }
     Ok(linux_roots)
+}
+
+#[cfg(test)]
+mod hostile_name_tests {
+    use super::*;
+    use std::io::Write;
+
+    fn files_under(dir: &Path) -> Vec<PathBuf> {
+        walkdir::WalkDir::new(dir).into_iter().flatten().filter(|e| e.path().is_file()).map(|e| e.path().to_path_buf()).collect()
+    }
+
+    /// An archive is hostile input: a rooted name, a drive or a `..` in an entry
+    /// must not put a file outside the folder it is unpacked into.
+    #[test]
+    fn a_zip_entry_cannot_leave_the_staging_folder() {
+        let base = crate::ingest::Staging::new("faramir_ziptest").unwrap();
+        let (zip_path, target, outside) = (base.path().join("evil.zip"), base.path().join("inner").join("staging"), base.path().join("inner"));
+        std::fs::create_dir_all(&target).unwrap();
+        let mut w = zip::ZipWriter::new(File::create(&zip_path).unwrap());
+        let opts = zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        for name in ["/Windows/System32/config/SOFTWARE", "..\\..\\Windows\\System32\\config\\SAM", "../Windows/System32/config/SYSTEM", "C:\\Windows\\System32\\config\\SECURITY", "Windows/System32/config/DEFAULT"] {
+            w.start_file(name, opts).unwrap();
+            w.write_all(b"regf").unwrap();
+        }
+        w.finish().unwrap();
+        unpack_zip(&zip_path, &target, true).unwrap();
+        let inside = files_under(&target);
+        assert_eq!(inside.len(), 5, "{inside:?}");
+        // nothing next to the staging folder but the staging folder itself
+        let stray: Vec<PathBuf> = files_under(&outside).into_iter().filter(|p| !p.starts_with(&target)).collect();
+        assert!(stray.is_empty(), "{stray:?}");
+        assert!(target.join("C_").join("Windows").join("System32").join("config").join("SECURITY").is_file());
+    }
+
+    /// The same for a tar, and its links are never created.
+    #[test]
+    fn a_tar_entry_cannot_leave_the_staging_folder() {
+        let base = crate::ingest::Staging::new("faramir_tartest").unwrap();
+        let (tar_path, target, outside) = (base.path().join("evil.tar"), base.path().join("inner").join("staging"), base.path().join("inner"));
+        std::fs::create_dir_all(&target).unwrap();
+        let mut b = tar::Builder::new(File::create(&tar_path).unwrap());
+        for name in ["etc/cron.d/ok", "etc/cron.d/../../../cron.d/up"] {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(4);
+            h.set_mode(0o644);
+            h.set_entry_type(tar::EntryType::Regular);
+            // (the builder refuses `..` in a path it is given: written into the header)
+            let bytes = name.as_bytes();
+            h.as_old_mut().name[..bytes.len()].copy_from_slice(bytes);
+            h.set_cksum();
+            b.append(&h, &b"x y\n"[..]).unwrap();
+        }
+        let mut link = tar::Header::new_gnu();
+        link.set_size(0);
+        link.set_entry_type(tar::EntryType::Symlink);
+        link.set_path("etc/cron.d/link").unwrap();
+        link.set_link_name("/etc/passwd").unwrap();
+        link.set_cksum();
+        b.append(&link, std::io::empty()).unwrap();
+        b.into_inner().unwrap();
+        unpack_tar(&tar_path, &target, true).unwrap();
+        let stray: Vec<PathBuf> = files_under(&outside).into_iter().filter(|p| !p.starts_with(&target)).collect();
+        assert!(stray.is_empty(), "{stray:?}");
+        assert!(target.join("etc").join("cron.d").join("ok").is_file());
+        assert!(!target.join("etc").join("cron.d").join("link").exists());
+    }
+
+    #[test]
+    fn the_shell_profiles_the_parser_reads_are_unpacked() {
+        for name in ["home/bob/.bash_profile", "home/bob/.bash_login", "home/bob/.zprofile", "home/bob/.profile", "home/bob/.bashrc"] {
+            assert!(is_relevant_artifact(name), "{name}");
+        }
+    }
 }

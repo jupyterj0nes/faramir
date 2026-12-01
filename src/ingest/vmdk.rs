@@ -133,6 +133,13 @@ impl VmdkReader {
         let mut extents = Vec::new();
         let mut total_size: u64 = 0;
 
+        // A snapshot delta holds only what changed since its parent: read alone it
+        // is mostly zeros, with nothing to say so.
+        let parent = descriptor.lines().map(str::trim).find_map(|l| l.strip_prefix("parentCID")).map(|v| v.trim_start_matches([' ', '=']).trim().to_ascii_lowercase());
+        if parent.as_deref().is_some_and(|cid| !cid.is_empty() && cid != "ffffffff") {
+            return Err("this VMDK is a snapshot delta (it has a parent disk): it holds only the changes; give the disk it was taken from".to_string());
+        }
+
         for line in descriptor.lines() {
             let line = line.trim();
             if !line.starts_with("RW ") && !line.starts_with("RDONLY ") && !line.starts_with("NOACCESS ") {
@@ -167,15 +174,15 @@ impl VmdkReader {
                         }
                     };
                     Extent {
-                        data: ExtentData::Flat { file: f, file_offset: parts.flat_offset * SECTOR_SIZE },
-                        size_bytes: parts.sectors * SECTOR_SIZE,
+                        data: ExtentData::Flat { file: f, file_offset: parts.flat_offset.saturating_mul(SECTOR_SIZE) },
+                        size_bytes: parts.sectors.saturating_mul(SECTOR_SIZE),
                     }
                 }
                 "SPARSE" | "VMFSSPARSE" => Self::open_sparse_extent(&extent_path_str)?,
-                "ZERO" => Extent { data: ExtentData::Zero, size_bytes: parts.sectors * SECTOR_SIZE },
+                "ZERO" => Extent { data: ExtentData::Zero, size_bytes: parts.sectors.saturating_mul(SECTOR_SIZE) },
                 other => return Err(format!("Unsupported extent type: {}", other)),
             };
-            total_size += extent.size_bytes;
+            total_size = total_size.saturating_add(extent.size_bytes);
             extents.push(extent);
         }
 
@@ -426,8 +433,17 @@ impl VmdkReader {
             let mut compressed_data = vec![0u8; compressed_size as usize];
             file.read_exact(&mut compressed_data)?;
             let mut decoder = ZlibDecoder::new(&compressed_data[..]);
+            // (one read may stop short of the grain: read until it is full or ends)
             let mut decompressed = vec![0u8; grain_bytes as usize];
-            let decompressed_len = decoder.read(&mut decompressed).unwrap_or(0);
+            let mut decompressed_len = 0;
+            while decompressed_len < decompressed.len() {
+                match decoder.read(&mut decompressed[decompressed_len..]) {
+                    Ok(0) => break,
+                    Ok(n) => decompressed_len += n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("damaged compressed grain: {e}"))),
+                }
+            }
             decompressed.truncate(decompressed_len);
 
             let start = offset_in_grain as usize;

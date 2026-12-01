@@ -56,18 +56,19 @@ fn test_ld_preload_with_comments() {
 }
 
 #[test]
-fn test_ld_preload_relative_path_err() {
+fn test_ld_preload_bare_name_is_a_finding() {
+    // the loader takes a bare name (it looks in its usual folders): it is a finding
     let (p, _g) = create_temp_preload("libevil.so\n");
-    let err = parse_ld_so_preload(&p, "HOST").unwrap_err();
-    assert_eq!(err.code(), "ERR_LNX_LDPRELOAD_INVALID");
-    assert_eq!(err.error_number(), 5001);
+    let evs = parse_ld_so_preload(&p, "HOST").unwrap();
+    assert_eq!(evs.len(), 1);
+    assert!(evs[0].commandline.as_deref().unwrap_or("").contains("libevil.so"));
 }
 
 #[test]
-fn test_ld_preload_relative_dot_slash_err() {
-    let (p, _g) = create_temp_preload("./libevil.so\n");
-    let err = parse_ld_so_preload(&p, "HOST").unwrap_err();
-    assert_eq!(err.code(), "ERR_LNX_LDPRELOAD_INVALID");
+fn test_ld_preload_comment_colons_and_relative() {
+    let (p, _g) = create_temp_preload("./libevil.so:/lib/a.so # loaded first\n");
+    let evs = parse_ld_so_preload(&p, "HOST").unwrap();
+    assert_eq!(evs.len(), 2);
 }
 
 #[test]
@@ -129,10 +130,10 @@ fn test_ld_preload_multiple_with_trailing_empty_lines() {
 }
 
 #[test]
-fn test_ld_preload_mixed_valid_and_invalid_fails() {
+fn test_ld_preload_a_bare_name_does_not_hide_the_rest() {
     let (p, _g) = create_temp_preload("/lib/valid.so\ninvalid.so\n");
-    let err = parse_ld_so_preload(&p, "HOST").unwrap_err();
-    assert_eq!(err.code(), "ERR_LNX_LDPRELOAD_INVALID");
+    let evs = parse_ld_so_preload(&p, "HOST").unwrap();
+    assert_eq!(evs.len(), 2);
 }
 
 #[test]

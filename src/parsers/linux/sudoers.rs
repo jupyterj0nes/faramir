@@ -2,7 +2,7 @@ use crate::event::Event;
 use crate::parsers::linux::error::LinuxPersistenceError;
 use chrono::{DateTime, Utc};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::io::BufReader;
 use std::path::Path;
 
 /// Parses /etc/sudoers and /etc/sudoers.d/* files
@@ -29,7 +29,7 @@ pub fn parse_sudoers_file(file_path: &Path, computer_name: &str) -> Result<Vec<E
     let reader = BufReader::new(file);
     let mut events = Vec::new();
 
-    for (line_idx, line_res) in reader.lines().enumerate() {
+    for (line_idx, line_res) in super::lossy_lines(reader).enumerate() {
         let line = line_res.map_err(|e| LinuxPersistenceError::IoError(e.to_string()))?;
         let trimmed = line.trim();
 

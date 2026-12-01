@@ -2,7 +2,7 @@ use crate::event::Event;
 use crate::parsers::linux::error::LinuxPersistenceError;
 use chrono::{DateTime, Utc};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::io::BufReader;
 use std::path::Path;
 
 /// Parses systemd service unit files (*.service) and drop-in configurations
@@ -34,7 +34,7 @@ pub fn parse_systemd_service(file_path: &Path, computer_name: &str) -> Result<Ve
     let mut description = String::new();
     let mut has_section = false;
 
-    for line_res in reader.lines() {
+    for line_res in super::lossy_lines(reader) {
         let line = line_res.map_err(|e| LinuxPersistenceError::IoError(e.to_string()))?;
         let trimmed = line.trim();
 
@@ -126,7 +126,7 @@ pub fn parse_systemd_timer(file_path: &Path, computer_name: &str) -> Result<Vec<
     let mut unit_target = String::new();
     let mut has_section = false;
 
-    for line_res in reader.lines() {
+    for line_res in super::lossy_lines(reader) {
         let line = line_res.map_err(|e| LinuxPersistenceError::IoError(e.to_string()))?;
         let trimmed = line.trim();
 
@@ -206,7 +206,7 @@ pub fn parse_systemd_socket_or_path(file_path: &Path, computer_name: &str) -> Re
     let mut trigger = String::new();
     let mut has_section = false;
 
-    for line_res in reader.lines() {
+    for line_res in super::lossy_lines(reader) {
         let line = line_res.map_err(|e| LinuxPersistenceError::IoError(e.to_string()))?;
         let trimmed = line.trim();
 

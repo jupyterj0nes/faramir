@@ -54,7 +54,11 @@ fn resolve_link(dir: &str, target: &str) -> String {
 
 impl Copier<'_> {
     fn dest(&self, linux_path: &str) -> std::path::PathBuf {
-        self.out.join(linux_path.trim_start_matches('/').replace('/', std::path::MAIN_SEPARATOR_STR))
+        // (a name of the volume is the image's word: nothing in it leaves `out`)
+        match super::safe_linux_relative(linux_path) {
+            Some(rel) => self.out.join(rel),
+            None => self.out.to_path_buf(),
+        }
     }
 
     /// Inode of a path, with symlinks in the final component followed (one hop chain, bounded).

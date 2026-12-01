@@ -34,6 +34,8 @@ pub const SECTOR_SIZE: usize = 512;
 pub const HVLE_HEADER_SIZE: u64 = 40;
 pub const HVLE_MAGIC: &[u8; 4] = b"HvLE";
 pub const HBIN_ALIGNMENT: u32 = 4096;
+/// The largest hive bins data a log entry may declare (Windows caps a hive at 2 GiB).
+pub const MAX_HBIN_DATA_SIZE: u64 = 2 << 30;
 
 /// Which slot a candidate belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -207,6 +209,13 @@ pub fn inspect_transaction_log_bytes(path: &Path, bytes: &[u8]) -> Result<TxLogS
         }
         if hbin_data_size == 0 || !hbin_data_size.is_multiple_of(HBIN_ALIGNMENT) {
             problems.push(invalid(format!("hbin data size {hbin_data_size} not 4096-aligned")));
+            usable_len = pos;
+            break;
+        }
+        // The replay grows the hive to this size: a hive is at most 2 GiB, and a
+        // crafted entry must not be able to ask for more.
+        if hbin_data_size as u64 > MAX_HBIN_DATA_SIZE {
+            problems.push(invalid(format!("hbin data size {hbin_data_size} is larger than any hive")));
             usable_len = pos;
             break;
         }
@@ -598,10 +607,9 @@ pub fn reconcile_pair(log1: &mut Option<TxLogCandidate>, log2: &mut Option<TxLog
     }
     seqs.sort_unstable();
     seqs.dedup();
-    let mut reachable: Vec<u32> = Vec::new();
+    let mut reachable: std::collections::HashSet<u32> = std::collections::HashSet::new();
     let mut next = hive.secondary_sequence.wrapping_add(1);
-    while seqs.binary_search(&next).is_ok() {
-        reachable.push(next);
+    while seqs.binary_search(&next).is_ok() && reachable.insert(next) {
         next = next.wrapping_add(1);
     }
     for c in [log1.as_mut(), log2.as_mut()].into_iter().flatten() {

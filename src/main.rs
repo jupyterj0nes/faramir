@@ -151,7 +151,7 @@ struct Args {
     #[arg(long = "source-evidence")]
     source_evidence: Option<PathBuf>,
 
-    /// Legacy flag: Output CSV file path prefix
+    /// Legacy flag: the CSV file to write (same as --output)
     #[arg(long = "csv-output")]
     csv_output: Option<PathBuf>,
 
@@ -308,7 +308,11 @@ fn process_target_directory(
             let linux_events = parsers::linux::process_linux_target(path, &hostname);
             all_events.extend(linux_events);
         }
-        return Vec::new();
+        // What looks like Linux can be a Windows volume (a cygwin tree in it, a
+        // folder named after a tool): when it holds hives, they are read too.
+        if *action == Action::GetLinuxPersistence || HiveSet::discover(path).is_empty() {
+            return Vec::new();
+        }
     }
 
     // 2. Windows artifacts
@@ -424,8 +428,15 @@ fn process_target(target: &Target, args: &Args, counts: Counts) -> TargetResult 
     match target {
         Target::Image(idx, img) => {
             let idx = *idx;
-            let staging = std::env::temp_dir().join(format!("faramir_img_{}_{}", std::process::id(), idx));
-            let _ = std::fs::create_dir_all(&staging);
+            // (new, private, and removed when this target ends, however it ends)
+            let staging_dir = match ingest::Staging::new("faramir_img") {
+                Ok(s) => s,
+                Err(e) => {
+                    diag::record(faramir::errors::FaramirError::StagingDirFailed(format!("{}: {e}", img.display())));
+                    return TargetResult { events, diagnostics: diag::drain(), carved_file };
+                }
+            };
+            let staging = staging_dir.path().to_path_buf();
             if !args.silent {
                 println!("  [{}/{}] Extracting image: {}", idx + 1, counts.images, img.file_name().unwrap_or_default().to_string_lossy());
             }
@@ -447,8 +458,14 @@ fn process_target(target: &Target, args: &Args, counts: Counts) -> TargetResult 
         }
         Target::Archive(idx, archive) => {
             let idx = *idx;
-            let staging = std::env::temp_dir().join(format!("faramir_arc_{}_{}", std::process::id(), idx));
-            let _ = std::fs::create_dir_all(&staging);
+            let staging_dir = match ingest::Staging::new("faramir_arc") {
+                Ok(s) => s,
+                Err(e) => {
+                    diag::record(faramir::errors::FaramirError::StagingDirFailed(format!("{}: {e}", archive.display())));
+                    return TargetResult { events, diagnostics: diag::drain(), carved_file };
+                }
+            };
+            let staging = staging_dir.path().to_path_buf();
             let triage = ingest::archive::inspect_triage_archive(archive);
             let triage_host = triage.as_ref().and_then(|t| t.hostname.clone());
             if !args.silent {
@@ -483,8 +500,15 @@ fn process_target(target: &Target, args: &Args, counts: Counts) -> TargetResult 
             } else if args.carve && !faramir::carve::hive::starts_with_regf(path) {
                 // not a hive: treat it as a blob to carve (pagefile, memory dump, slack dump)
                 carved_file = true;
-                let staging = std::env::temp_dir().join(format!("faramir_carve_{}_{}", std::process::id(), idx));
-                let _ = std::fs::create_dir_all(&staging);
+                let _ = idx;
+                let staging_dir = match ingest::Staging::new("faramir_carve") {
+                    Ok(s) => s,
+                    Err(e) => {
+                        diag::record(faramir::errors::FaramirError::StagingDirFailed(format!("{}: {e}", path.display())));
+                        return TargetResult { events, diagnostics: diag::drain(), carved_file };
+                    }
+                };
+                let staging = staging_dir.path().to_path_buf();
                 let host = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| hostname.to_string());
                 carve_and_process(path, &staging, None, &[], &host, &args.action, args.silent, &mut events);
                 let _ = std::fs::remove_dir_all(&staging);
@@ -633,9 +657,21 @@ fn main() -> Result<()> {
         ));
     }
 
-    all_events.sort_by(|a, b| a.timestamp.cmp(&b.timestamp));
+    // By time, and rows of the same instant always in the same order (the order
+    // the evidence was walked in depends on the file system it sits on).
+    all_events.sort_by(|a, b| {
+        (&a.timestamp, &a.computer, &a.artifact, &a.source_file, &a.commandline, &a.processname).cmp(&(&b.timestamp, &b.computer, &b.artifact, &b.source_file, &b.commandline, &b.processname))
+    });
 
-    let (verdicts, hunt_report) = faramir::hunt::evaluate(&all_events, &hunt_settings);
+    // The hunt reads every row: one it cannot take must not cost the timeline.
+    let hunted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| faramir::hunt::evaluate(&all_events, &hunt_settings)));
+    let (verdicts, hunt_report) = match hunted {
+        Ok(r) => r,
+        Err(payload) => {
+            diag::record(faramir::errors::FaramirError::WorkerPanicked(format!("the hunt: {}; the timeline is written without hunt columns", diag::panic_message(&payload))));
+            (Vec::new(), Default::default())
+        }
+    };
     if !args.silent && hunt_settings.enabled {
         println!(
             "🎯 Hunt: {} significant ({} by a high rule), {} candidate ({} by a medium rule), {} habitual, {} not evaluated ({} host(s), {} row(s) tested, alpha {}{})",

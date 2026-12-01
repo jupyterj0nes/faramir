@@ -831,8 +831,10 @@ const LINUX_STOCK_CANON_SUBSTRINGS: &[&str] = &[
 pub fn stock_reason(row: &Row) -> Option<&'static str> {
     match row.os {
         Os::Windows => {
+            // the LSA rows carry one technique per value; the stock list names them as one
+            let technique = if row.technique.starts_with("lsa_") && row.technique.ends_with(['s', '_']) && row.technique.contains("_packages") { "lsa_packages" } else { row.technique.as_str() };
             for s in WINDOWS_STOCK {
-                if !s.technique.is_empty() && s.technique != row.technique {
+                if !s.technique.is_empty() && s.technique != technique {
                     continue;
                 }
                 if !s.image.is_empty() && s.image != row.image_name {
@@ -847,7 +849,10 @@ pub fn stock_reason(row: &Row) -> Option<&'static str> {
         }
         Os::Linux => {
             let canon_cmd = row.canon.split_once('|').map(|x| x.1).unwrap_or("");
-            if LINUX_STOCK_CANON_SUBSTRINGS.iter().any(|s| canon_cmd.contains(s)) {
+            // A stock line is found as a line starts, not inside a longer word:
+            // `sysadmin ALL=(ALL) NOPASSWD:ALL` is not `admin ALL=(ALL) NOPASSWD:ALL`.
+            let at_a_start = |s: &str| canon_cmd.match_indices(s).any(|(i, _)| i == 0 || canon_cmd[..i].ends_with(|c: char| c.is_whitespace() || c == ':'));
+            if LINUX_STOCK_CANON_SUBSTRINGS.iter().any(|s| at_a_start(s)) {
                 return Some("stock Linux entry");
             }
             let name = row.image_name.as_str();

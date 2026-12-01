@@ -23,8 +23,10 @@ pub fn is_linux_target(target: &Path) -> bool {
         return false;
     }
 
-    let target_str = target.to_string_lossy().to_lowercase();
-    if target_str.contains("uac") || target_str.contains("linux") {
+    // the folder's own name (not the whole path: `D:\cases\uac-bypass\WIN10` is
+    // not a Linux collection, nor a profile called `juacarlos`)
+    let leaf = target.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if leaf.starts_with("uac-") || leaf.starts_with("uac_") || leaf.contains("linux") {
         return true;
     }
 
@@ -250,119 +252,127 @@ thread_local! {
     static BROWSER_TREE_PASS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// The lines of a file, each read as text whatever its bytes: one byte that is
+/// not UTF-8 (a Latin-1 comment, a byte put there on purpose) must not hide the
+/// rest of the file.
+pub(crate) fn lossy_lines<R: std::io::BufRead>(reader: R) -> impl Iterator<Item = std::io::Result<String>> {
+    reader.split(b'\n').map(|line| {
+        line.map(|mut bytes| {
+            if bytes.last() == Some(&b'\r') {
+                bytes.pop();
+            }
+            String::from_utf8_lossy(&bytes).into_owned()
+        })
+    })
+}
+
+/// What a parser made of a file: its rows, or why it gave up on it. A file that
+/// is not there, is empty or simply has nothing to run is no news; anything
+/// else is said, so a file the parser could not read is not taken for clean.
+fn take(result: Result<Vec<Event>, error::LinuxPersistenceError>, path: &Path, events: &mut Vec<Event>) {
+    use crate::errors::FaramirError as F;
+    use error::LinuxPersistenceError as L;
+    let e = match result {
+        Ok(rows) => return events.extend(rows),
+        Err(e) => e,
+    };
+    let what = format!("{}: {e}", evidence_path(path));
+    let said = match e {
+        L::FileNotFound(_) | L::EmptyFile(_) | L::ShellProfileEmpty(_) | L::LdPreloadEmpty(_) | L::SystemdMissingExec(_) | L::SystemdMissingUnitSection(_) => return,
+        L::InvalidCronSyntax(_) | L::MissingCronUser(_) | L::MissingCronCommand(_) => F::CronSyntax(what),
+        L::InvalidAnacronEntry(_) => F::AnacronSyntax(what),
+        L::SystemdSyntaxError(_) => F::SystemdSyntax(what),
+        L::SystemdGeneratorInvalid(_) => F::SystemdGeneratorError(what),
+        L::ShellProfileSyntax(_) => F::ShellProfileSyntax(what),
+        L::LdPreloadInvalidEntry(_) => F::LdPreloadInvalid(what),
+        L::SshKeyInvalid(_) => F::SshKeyInvalid(what),
+        L::SshConfigSyntax(_) => F::SshConfigSyntax(what),
+        L::SudoersSyntax(_) | L::SudoersIncomplete(_) => F::SudoersSyntax(what),
+        L::PamSyntax(_) | L::PamMissingFlag(_) => F::PamSyntax(what),
+        L::UdevSyntax(_) => F::UdevSyntax(what),
+        _ => F::LinuxExtractError(what),
+    };
+    crate::windows::diag::record(said);
+}
+
 fn process_single_file(path: &Path, computer_name: &str, events: &mut Vec<Event>) {
     let fname = path.file_name().unwrap_or_default().to_string_lossy().to_string();
     let path_str = path.to_string_lossy().to_string();
 
     // 1. Systemd units
     if fname.ends_with(".service") {
-        if let Ok(ev) = systemd::parse_systemd_service(path, computer_name) {
-            events.extend(ev);
-        }
+        take(systemd::parse_systemd_service(path, computer_name), path, events);
     } else if fname.ends_with(".timer") {
-        if let Ok(ev) = systemd::parse_systemd_timer(path, computer_name) {
-            events.extend(ev);
-        }
+        take(systemd::parse_systemd_timer(path, computer_name), path, events);
     } else if fname.ends_with(".socket") || fname.ends_with(".path") {
-        if let Ok(ev) = systemd::parse_systemd_socket_or_path(path, computer_name) {
-            events.extend(ev);
-        }
+        take(systemd::parse_systemd_socket_or_path(path, computer_name), path, events);
     } else if path_str.contains("system-generators") {
-        if let Ok(ev) = systemd::parse_systemd_generator(path, computer_name) {
-            events.extend(ev);
-        }
+        take(systemd::parse_systemd_generator(path, computer_name), path, events);
     }
 
     // 2. Cron
     else if fname == "crontab" || path_str.contains("/cron.d/") || path_str.contains("\\cron.d\\") {
-        if let Ok(ev) = cron::parse_cron_system_file(path, computer_name) {
-            events.extend(ev);
-        }
+        take(cron::parse_cron_system_file(path, computer_name), path, events);
     } else if path_str.contains("spool/cron") || path_str.contains("spool\\cron") {
-        if let Ok(ev) = cron::parse_cron_spool_file(path, computer_name) {
-            events.extend(ev);
-        }
+        take(cron::parse_cron_spool_file(path, computer_name), path, events);
     } else if fname == "anacrontab" {
-        if let Ok(ev) = cron::parse_anacrontab_file(path, computer_name) {
-            events.extend(ev);
-        }
+        take(cron::parse_anacrontab_file(path, computer_name), path, events);
     } else if path_str.contains("cron.hourly") || path_str.contains("cron.daily")
         || path_str.contains("cron.weekly") || path_str.contains("cron.monthly")
     {
-        if let Ok(ev) = cron::parse_cron_periodic_script(path, computer_name) {
-            events.extend(ev);
-        }
+        take(cron::parse_cron_periodic_script(path, computer_name), path, events);
     }
 
     // 3. Shell profiles & rc.local
     else if fname == "rc.local" || fname.ends_with(".bashrc") || fname.ends_with(".profile")
-        || fname == "profile" || fname == "bash.bashrc" || fname.ends_with(".zshrc")
+        || fname == "profile" || fname == "bash.bashrc" || fname == "bashrc" || fname.ends_with(".zshrc")
+        || fname == ".bash_profile" || fname == ".bash_login" || fname == ".bash_logout" || fname == ".zshenv" || fname == ".zlogin" || fname == "zshenv"
         || fname.ends_with(".zprofile") || fname == "environment" || path_str.contains("/profile.d/")
         || path_str.contains("\\profile.d\\")
     {
-        if let Ok(ev) = profiles::parse_shell_script(path, computer_name) {
-            events.extend(ev);
-        }
+        take(profiles::parse_shell_script(path, computer_name), path, events);
     }
 
     // 4. Dynamic Linker Preload
     else if fname == "ld.so.preload" {
-        if let Ok(ev) = ld_preload::parse_ld_so_preload(path, computer_name) {
-            events.extend(ev);
-        }
+        take(ld_preload::parse_ld_so_preload(path, computer_name), path, events);
     }
 
     // 5. SSH
     else if fname == "authorized_keys" || fname == "authorized_keys2" {
-        if let Ok(ev) = ssh::parse_ssh_authorized_keys(path, computer_name) {
-            events.extend(ev);
-        }
+        take(ssh::parse_ssh_authorized_keys(path, computer_name), path, events);
     } else if fname == "sshd_config" {
-        if let Ok(ev) = ssh::parse_sshd_config(path, computer_name) {
-            events.extend(ev);
-        }
+        take(ssh::parse_sshd_config(path, computer_name), path, events);
     }
 
     // 6. Sudoers
     else if fname == "sudoers" || path_str.contains("/sudoers.d/") || path_str.contains("\\sudoers.d\\") {
-        if let Ok(ev) = sudoers::parse_sudoers_file(path, computer_name) {
-            events.extend(ev);
-        }
+        take(sudoers::parse_sudoers_file(path, computer_name), path, events);
     }
 
     // 7. PAM
     else if path_str.contains("/pam.d/") || path_str.contains("\\pam.d\\") {
-        if let Ok(ev) = pam::parse_pam_file(path, computer_name) {
-            events.extend(ev);
-        }
+        take(pam::parse_pam_file(path, computer_name), path, events);
     }
 
     // 8. Udev
     else if fname.ends_with(".rules") && (path_str.contains("udev") || path_str.contains("rules.d")) {
-        if let Ok(ev) = udev::parse_udev_rule_file(path, computer_name) {
-            events.extend(ev);
-        }
+        take(udev::parse_udev_rule_file(path, computer_name), path, events);
     }
 
     // 9. Kernel modules
     else if fname == "modules" || path_str.contains("modules-load.d") || path_str.contains("modprobe.d") {
-        if let Ok(ev) = modules::parse_kernel_modules_config(path, computer_name) {
-            events.extend(ev);
-        }
+        take(modules::parse_kernel_modules_config(path, computer_name), path, events);
     }
 
     // 10. Package manager hooks
     else if path_str.contains("apt.conf.d") {
-        if let Ok(ev) = package_manager::parse_apt_hook_file(path, computer_name) {
-            events.extend(ev);
-        }
+        take(package_manager::parse_apt_hook_file(path, computer_name), path, events);
     }
 
     // 11. XDG Autostart
     else if fname.ends_with(".desktop") && (path_str.contains("autostart") || path_str.contains("xdg")) {
-        if let Ok(ev) = autostart::parse_xdg_desktop_file(path, computer_name) {
-            events.extend(ev);
-        }
+        take(autostart::parse_xdg_desktop_file(path, computer_name), path, events);
     }
 
     // 11b. Browser extensions (Chromium profiles, Firefox, policy files). A
@@ -374,8 +384,6 @@ fn process_single_file(path: &Path, computer_name: &str, events: &mut Vec<Event>
 
     // 12. Running processes & deleted binaries
     else if fname == "running_processes_full_paths.txt" || fname == "ps.txt" {
-        if let Ok(ev) = proc::parse_running_processes_file(path, computer_name) {
-            events.extend(ev);
-        }
+        take(proc::parse_running_processes_file(path, computer_name), path, events);
     }
 }

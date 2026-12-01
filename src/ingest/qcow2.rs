@@ -167,7 +167,7 @@ fn parse_header(file: &mut File, file_len: u64) -> Result<Header, String> {
     if l1_size > MAX_L1_ENTRIES || l1_size < needed {
         return Err(format!("QCOW2 header: an L1 table of {l1_size} entries for a disk that needs {needed}"));
     }
-    if l1_size > 0 && (l1_offset == 0 || l1_offset % cluster_size != 0 || l1_offset.saturating_add(l1_size * 8) > file_len) {
+    if l1_size > 0 && (l1_offset == 0 || !l1_offset.is_multiple_of(cluster_size) || l1_offset.saturating_add(l1_size * 8) > file_len) {
         return Err("QCOW2 header: the L1 table lies outside the file (a truncated image?)".to_string());
     }
 
@@ -189,10 +189,11 @@ fn parse_header(file: &mut File, file_len: u64) -> Result<Header, String> {
         at += len.div_ceil(8) * 8;
     }
     let backing = if backing_offset != 0 && backing_len != 0 {
-        let (a, b) = (backing_offset as usize, (backing_offset + backing_len) as usize);
-        if backing_len > 1023 || b > first.len() {
-            return Err("QCOW2 header: the backing file's name lies outside the first cluster".to_string());
-        }
+        let end = backing_offset.checked_add(backing_len).filter(|&e| e <= first.len() as u64);
+        let (a, b) = match end {
+            Some(e) if backing_len <= 1023 => (backing_offset as usize, e as usize),
+            _ => return Err("QCOW2 header: the backing file's name lies outside the first cluster".to_string()),
+        };
         Some(String::from_utf8_lossy(&first[a..b]).to_string())
     } else {
         None

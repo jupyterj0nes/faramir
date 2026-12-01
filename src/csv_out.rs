@@ -168,6 +168,8 @@ pub fn export_timeline(events: &[Event], verdicts: &[Verdict], marks: &Marks, ou
         line.push('\n');
         writer.write_all(line.as_bytes())?;
     }
+    // (dropping the writer would lose a failed last write: a full disk, a share gone)
+    writer.flush()?;
 
     if !silent {
         println!("✅ Timeline successfully saved to: {}", output_file.display());

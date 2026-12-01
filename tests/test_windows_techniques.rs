@@ -384,6 +384,33 @@ fn windows_services_image_paths_exclude_dll_hosted() {
     assert_eq!(p[0].path, r"Services\SvcC (Evil C)");
 }
 
+/// A `ServiceDll` value on a service that runs its own image does not hide the image.
+#[test]
+fn a_service_dll_value_does_not_hide_an_own_process_image() {
+    let d = TempDir::new("t_svc_hide");
+    let mut sys = system_with_cs(1);
+    sys.sz(r"ControlSet001\Services\SvcX", "ServiceDll", r"C:\Windows\System32\dummy.dll").sz(r"ControlSet001\Services\SvcX", "ImagePath", r"C:\ProgramData\x\evil.exe");
+    let mut set = set_with(&d, &[("SYSTEM", &sys)]);
+    let p = run(TechniqueId::WindowsServices, &mut set);
+    assert_eq!(p.iter().map(|p| p.value.as_str()).collect::<Vec<_>>(), vec![r"C:\ProgramData\x\evil.exe"]);
+}
+
+/// RunOnceEx runs what its numbered subkeys hold, not values of the key itself.
+#[test]
+fn runonceex_is_read_in_its_subkeys() {
+    let d = TempDir::new("t_runonceex");
+    let mut sw = HiveBuilder::software();
+    sw.sz(r"Microsoft\Windows\CurrentVersion\RunOnceEx", "Title", "Setup")
+        .sz(r"Microsoft\Windows\CurrentVersion\RunOnceEx\0001", "1", r"||C:\Users\Public\evil.exe")
+        .sz(r"Microsoft\Windows\CurrentVersion\RunOnceEx\0001\Depend", "1", r"C:\Users\Public\dep.dll");
+    let mut set = set_with(&d, &[("SOFTWARE", &sw)]);
+    let p = run(TechniqueId::RunOnceEx, &mut set);
+    let values: Vec<&str> = p.iter().map(|p| p.value.as_str()).collect();
+    assert!(values.contains(&r"||C:\Users\Public\evil.exe"), "{p:?}");
+    assert!(values.contains(&r"C:\Users\Public\dep.dll"), "{p:?}");
+    assert!(p.iter().any(|p| p.path.ends_with(r"RunOnceEx\0001\1")), "{p:?}");
+}
+
 #[test]
 fn gp_extension_dlls() {
     let d = TempDir::new("t_gpe");

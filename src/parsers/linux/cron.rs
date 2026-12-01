@@ -2,7 +2,7 @@ use crate::event::Event;
 use crate::parsers::linux::error::LinuxPersistenceError;
 use chrono::{DateTime, Utc};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::io::BufReader;
 use std::path::Path;
 
 /// `SHELL=/bin/sh`, `MAILTO=root`, `LANG=C.UTF-8`: a cron environment line, not a job.
@@ -37,7 +37,7 @@ pub fn parse_cron_system_file(file_path: &Path, computer_name: &str) -> Result<V
     let reader = BufReader::new(file);
     let mut events = Vec::new();
 
-    for (line_idx, line_res) in reader.lines().enumerate() {
+    for (line_idx, line_res) in super::lossy_lines(reader).enumerate() {
         let line = line_res.map_err(|e| LinuxPersistenceError::IoError(e.to_string()))?;
         let trimmed = line.trim();
 
@@ -108,25 +108,21 @@ pub fn parse_cron_spool_file(file_path: &Path, computer_name: &str) -> Result<Ve
     let reader = BufReader::new(file);
     let mut events = Vec::new();
 
-    for (line_idx, line_res) in reader.lines().enumerate() {
+    for (line_idx, line_res) in super::lossy_lines(reader).enumerate() {
         let line = line_res.map_err(|e| LinuxPersistenceError::IoError(e.to_string()))?;
         let trimmed = line.trim();
 
-        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("SHELL=")
-            || trimmed.starts_with("PATH=") || trimmed.starts_with("MAILTO=") || trimmed.starts_with("HOME=")
-        {
+        // (any variable: CRON_TZ=, MAILFROM=, LANG=… not only the four usual ones)
+        if trimmed.is_empty() || trimmed.starts_with('#') || is_env_assignment(trimmed) {
             continue;
         }
 
         let tokens: Vec<&str> = trimmed.split_whitespace().collect();
         if tokens[0].starts_with('@') {
             if tokens.len() < 2 {
-                return Err(LinuxPersistenceError::MissingCronCommand(format!(
-                    "{}:{}: special interval {} without command",
-                    user,
-                    line_idx + 1,
-                    tokens[0]
-                )));
+                // one bad line must not hide the rest of the crontab
+                crate::windows::diag::record(crate::errors::FaramirError::CronNoCommand(format!("{}:{}: special interval {} without command", user, line_idx + 1, tokens[0])));
+                continue;
             }
             let command = tokens[1..].join(" ");
             let proc_name = tokens.get(1).unwrap_or(&"cron").to_string();
@@ -145,12 +141,8 @@ pub fn parse_cron_spool_file(file_path: &Path, computer_name: &str) -> Result<Ve
         } else {
             // min hour dom mon dow command
             if tokens.len() < 6 {
-                return Err(LinuxPersistenceError::InvalidCronSyntax(format!(
-                    "{}:{}: expected at least 6 fields, got {}",
-                    user,
-                    line_idx + 1,
-                    tokens.len()
-                )));
+                crate::windows::diag::record(crate::errors::FaramirError::CronSyntax(format!("{}:{}: expected at least 6 fields, got {}: {}", user, line_idx + 1, tokens.len(), trimmed)));
+                continue;
             }
             let command = tokens[5..].join(" ");
             let proc_name = tokens.get(5).unwrap_or(&"cron").to_string();
@@ -196,7 +188,7 @@ pub fn parse_anacrontab_file(file_path: &Path, computer_name: &str) -> Result<Ve
     let reader = BufReader::new(file);
     let mut events = Vec::new();
 
-    for (line_idx, line_res) in reader.lines().enumerate() {
+    for (line_idx, line_res) in super::lossy_lines(reader).enumerate() {
         let line = line_res.map_err(|e| LinuxPersistenceError::IoError(e.to_string()))?;
         let trimmed = line.trim();
 

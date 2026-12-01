@@ -19,7 +19,7 @@ const GPT_BASIC_DATA_GUID: [u8; 16] = [
     0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7,
 ];
 
-/// Logs a message with Caarea branding and a human-readable timestamp
+/// Prints a message with the time, unless the run is silent
 fn log_message(silent: bool, message: &str) {
     if !silent {
         let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
@@ -75,7 +75,7 @@ pub fn is_primary_image_segment(path: &Path) -> bool {
         }
         if let Some(pos) = stem.rfind("-0") {
             let a = &stem[pos + 1..];
-            if a.len() >= 6 && a[..6].chars().all(|c| c.is_ascii_digit()) {
+            if a.as_bytes().get(..6).is_some_and(|d| d.iter().all(u8::is_ascii_digit)) {
                 return false;
             }
         }
@@ -154,14 +154,19 @@ pub fn image_kind_from_bytes(head: &[u8], tail: &[u8]) -> Option<ImageKind> {
             let sectors = u32::from_le_bytes([e[12], e[13], e[14], e[15]]);
             (e[0] == 0x00 || e[0] == 0x80) && e[4] != 0 && start != 0 && sectors != 0
         });
-        if valid_entry {
+        // every entry of a real table has a boot flag of 0x00 or 0x80
+        let sane = (0..4).all(|i| matches!(head[446 + 16 * i], 0x00 | 0x80));
+        if valid_entry && sane {
             return Some(ImageKind::Raw);
         }
     }
     if &head[3..11] == NTFS_SIGNATURE {
         return Some(ImageKind::Raw);
     }
-    if head[1080] == 0x53 && head[1081] == 0xEF {
+    // an ext2/3/4 superblock: the magic, and counts and a block size that can be
+    // (two bytes alone are in one file of every 65536)
+    let le32 = |o: usize| u32::from_le_bytes([head[o], head[o + 1], head[o + 2], head[o + 3]]);
+    if head[1080] == 0x53 && head[1081] == 0xEF && le32(1024) != 0 && le32(1028) != 0 && le32(1024 + 24) <= 6 && le32(1024 + 32) != 0 && le32(1024 + 40) != 0 {
         return Some(ImageKind::Raw);
     }
     if head.starts_with(b"XFSB") || &head[512..520] == b"LABELONE" {
@@ -297,7 +302,9 @@ fn find_ntfs_partitions<R: Read + Seek>(reader: &mut R, image_size: u64) -> Resu
                     let num_parts = u32::from_le_bytes(gpt_header[80..84].try_into().unwrap_or([0; 4]));
                     let part_size = u32::from_le_bytes(gpt_header[84..88].try_into().unwrap_or([0; 4])) as usize;
 
-                    let part_table_offset = part_entry_lba * 512;
+                    let part_table_offset = part_entry_lba.saturating_mul(512);
+                    // an entry is 128 bytes (the format allows more, in sectors at most)
+                    let num_parts = if (128..=4096).contains(&part_size) { num_parts } else { 0 };
                     if reader.seek(SeekFrom::Start(part_table_offset)).is_ok() {
                         for i in 0..num_parts.min(128) {
                             let entry_offset = part_table_offset + (i as u64 * part_size as u64);
@@ -307,7 +314,7 @@ fn find_ntfs_partitions<R: Read + Seek>(reader: &mut R, image_size: u64) -> Resu
                                     let type_guid: [u8; 16] = entry_buf[0..16].try_into().unwrap_or([0; 16]);
                                     if type_guid == GPT_BASIC_DATA_GUID {
                                         let first_lba = u64::from_le_bytes(entry_buf[32..40].try_into().unwrap_or([0; 8]));
-                                        let part_offset = first_lba * 512;
+                                        let part_offset = first_lba.saturating_mul(512);
                                         if part_offset < image_size && verify_ntfs_signature(reader, part_offset) {
                                             partitions.push(part_offset);
                                         }
@@ -489,6 +496,7 @@ fn dump_files_matching<R: Read + Seek>(
     while let Some(Ok(entry)) = entries.next(reader) {
         if let Some(Ok(key)) = entry.key() {
             let name = key.name().to_string_lossy().to_string();
+            let Some(name) = super::safe_name(&name) else { continue };
             if name.to_lowercase().ends_with(ext_suffix) {
                 if let Ok(file) = entry.file_reference().to_file(ntfs, reader) {
                     if dump_ntfs_file_data(&file, reader, &dest.join(&name)).is_ok() {
@@ -523,6 +531,7 @@ fn dump_profile_recursive<R: Read + Seek>(
             if name == "." || name == ".." || name.starts_with('$') {
                 continue;
             }
+            let Some(name) = super::safe_name(&name) else { continue };
             if key.is_directory() {
                 if crate::browser_ext::is_profile_dir_skipped(&name) {
                     continue;
@@ -564,12 +573,24 @@ fn dump_user_profile_dirs<R: Read + Seek>(ntfs: &ntfs::Ntfs, user_dir: &ntfs::Nt
 }
 
 /// Dumps all files recursively from an NTFS directory
-fn dump_all_files_recursive<R: Read + Seek>(
+fn dump_all_files_recursive<R: Read + Seek>(ntfs: &ntfs::Ntfs, dir: &ntfs::NtfsFile, reader: &mut R, dest: &Path) -> Result<usize, String> {
+    dump_all_files_below(ntfs, dir, reader, dest, 0)
+}
+
+/// How deep a folder taken whole is followed (the Tasks tree, a Startup
+/// folder): a damaged or crafted index can name an ancestor as a child.
+const MAX_DUMP_DEPTH: usize = 16;
+
+fn dump_all_files_below<R: Read + Seek>(
     ntfs: &ntfs::Ntfs,
     dir: &ntfs::NtfsFile,
     reader: &mut R,
     dest: &Path,
+    depth: usize,
 ) -> Result<usize, String> {
+    if depth > MAX_DUMP_DEPTH {
+        return Ok(0);
+    }
     let _ = fs::create_dir_all(dest);
     let index = dir.directory_index(reader).map_err(|e| e.to_string())?;
     let mut count = 0;
@@ -581,9 +602,10 @@ fn dump_all_files_recursive<R: Read + Seek>(
             if name == "." || name == ".." || name.starts_with('$') {
                 continue;
             }
+            let Some(name) = super::safe_name(&name) else { continue };
             if let Ok(file) = entry.file_reference().to_file(ntfs, reader) {
                 if key.is_directory() {
-                    if let Ok(c) = dump_all_files_recursive(ntfs, &file, reader, &dest.join(&name)) {
+                    if let Ok(c) = dump_all_files_below(ntfs, &file, reader, &dest.join(&name), depth + 1) {
                         count += c;
                     }
                 } else {
@@ -654,7 +676,9 @@ fn dump_user_hives<R: Read + Seek>(
         if let Some(Ok(key)) = entry.key() {
             let name = key.name().to_string_lossy().to_string();
             if name != "." && name != ".." && !name.starts_with('$') && key.is_directory() {
-                user_dirs.push((name, entry.file_reference()));
+                if let Some(name) = super::safe_name(&name) {
+                    user_dirs.push((name, entry.file_reference()));
+                }
             }
         }
     }
@@ -667,13 +691,37 @@ fn dump_user_hives<R: Read + Seek>(
                 while let Some(Ok(entry)) = u_entries.next(reader) {
                     if let Some(Ok(key)) = entry.key() {
                         let fname = key.name().to_string_lossy().to_string();
+                        let Some(fname) = super::safe_name(&fname) else { continue };
                         let upper = fname.to_uppercase();
 
-                        if upper.starts_with("NTUSER.DAT") {
+                        // the hive and its logs, not the .blf / .regtrans-ms beside them
+                        if upper == "NTUSER.DAT" || upper.starts_with("NTUSER.DAT.LOG") {
                             let out_name = format!("{}_{}", username, fname);
                             if let Ok(file) = entry.file_reference().to_file(ntfs, reader) {
                                 if dump_ntfs_file_data(&file, reader, &dest.join(&out_name)).is_ok() {
                                     count += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // The user's classes hive (per-user COM hijacks, file associations):
+            // AppData\Local\Microsoft\Windows\UsrClass.dat and its logs.
+            if let Ok(classes_dir) = navigate_to_path(ntfs, &user_dir, reader, &["AppData", "Local", "Microsoft", "Windows"]) {
+                if let Ok(c_index) = classes_dir.directory_index(reader) {
+                    let mut c_entries = c_index.entries();
+                    while let Some(Ok(entry)) = c_entries.next(reader) {
+                        if let Some(Ok(key)) = entry.key() {
+                            let fname = key.name().to_string_lossy().to_string();
+                            let Some(fname) = super::safe_name(&fname) else { continue };
+                            let upper = fname.to_uppercase();
+                            if upper == "USRCLASS.DAT" || upper.starts_with("USRCLASS.DAT.LOG") {
+                                let out_name = format!("{}_{}", username, fname);
+                                if let Ok(file) = entry.file_reference().to_file(ntfs, reader) {
+                                    if dump_ntfs_file_data(&file, reader, &dest.join(&out_name)).is_ok() {
+                                        count += 1;
+                                    }
                                 }
                             }
                         }
@@ -699,11 +747,23 @@ fn dump_ntfs_file_data<R: Read + Seek>(file: &ntfs::NtfsFile, reader: &mut R, ou
 
     let mut out_file = File::create(out_path)?;
     let mut buf = [0u8; 65536];
+    // No hive, event log or task is this large; a sparse stream that declares
+    // terabytes would otherwise fill the temp drive with zeros.
+    const MAX_FILE_BYTES: u64 = 8 << 30;
+    let mut written: u64 = 0;
 
     loop {
         match attached.read(&mut buf) {
             Ok(0) => break,
-            Ok(n) => out_file.write_all(&buf[..n])?,
+            Ok(n) => {
+                written += n as u64;
+                if written > MAX_FILE_BYTES {
+                    drop(out_file);
+                    let _ = fs::remove_file(out_path);
+                    return Err(io::Error::other(format!("larger than {} GiB: not copied", MAX_FILE_BYTES >> 30)));
+                }
+                out_file.write_all(&buf[..n])?
+            }
             Err(e) => return Err(e),
         }
     }

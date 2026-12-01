@@ -103,8 +103,14 @@ const DOUBLE_EXT_LAST: &[&str] = &[".exe", ".dll", ".scr", ".com", ".pif", ".bat
 /// Windows techniques that load a DLL into a privileged or ubiquitous process.
 const DLL_TECHNIQUES: &[&str] = &[
     "appinit_dlls",
+    "appinit_dlls__wow6432node_",
     "appcertdlls_properties_",
     "lsa_packages",
+    // (the names the LSA rows carry: one per value)
+    "lsa_authentication_packages",
+    "lsa_security_packages",
+    "lsa_notification_packages",
+    "lsa_security_packages__osconfig_",
     "security_support_provider",
     "winlogon_notify_dll",
     "network_provider_dll",
@@ -420,7 +426,7 @@ pub static RULES: &[Rule] = &[
         attack: "T1564.004",
         level: Level::High,
         title: "Alternate data stream",
-        check: |r| is_windows(r) && r.image.len() > 2 && r.image[2..].contains(':') && !r.image.starts_with("\\\\"),
+        check: |r| is_windows(r) && r.image.get(2..).is_some_and(|rest| rest.contains(':')) && !r.image.starts_with("\\\\") && !r.image.contains("://"),
     },
     Rule {
         id: "H1012",

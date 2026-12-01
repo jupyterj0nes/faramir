@@ -2,7 +2,7 @@ use crate::event::Event;
 use crate::parsers::linux::error::LinuxPersistenceError;
 use chrono::{DateTime, Utc};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::io::BufReader;
 use std::path::Path;
 
 /// Parses /etc/ld.so.preload
@@ -29,25 +29,22 @@ pub fn parse_ld_so_preload(file_path: &Path, computer_name: &str) -> Result<Vec<
     let reader = BufReader::new(file);
     let mut events = Vec::new();
 
-    for (line_idx, line_res) in reader.lines().enumerate() {
+    for (line_idx, line_res) in super::lossy_lines(reader).enumerate() {
         let line = line_res.map_err(|e| LinuxPersistenceError::IoError(e.to_string()))?;
         let trimmed = line.trim();
 
-        if trimmed.is_empty() || trimmed.starts_with('#') {
+        // a comment runs from `#` to the end of the line
+        let trimmed = trimmed.split('#').next().unwrap_or("").trim();
+        if trimmed.is_empty() {
             continue;
         }
+        let _ = line_idx;
 
-        // Each token or line is a shared library path
-        for lib in trimmed.split_whitespace() {
+        // Libraries separated by spaces or colons. The loader takes a bare name too
+        // (it looks for it in its usual folders): every entry is a finding.
+        for lib in trimmed.split(|c: char| c.is_whitespace() || c == ':') {
             if lib.is_empty() {
                 continue;
-            }
-            if !lib.starts_with('/') {
-                return Err(LinuxPersistenceError::LdPreloadInvalidEntry(format!(
-                    "line {}: relative path '{}' in ld.so.preload",
-                    line_idx + 1,
-                    lib
-                )));
             }
 
             let proc_name = lib.rsplit('/').next().unwrap_or(lib).to_string();

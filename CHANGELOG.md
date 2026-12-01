@@ -1,5 +1,44 @@
 # Changelog
 
+## Unreleased
+
+A review of the whole code. What follows was wrong and is corrected; each point has its test.
+
+### Evidence that is hostile
+
+- **A name inside the evidence could write outside the staging folder.** An entry of a zip or a tar named `/ProgramData/…/Startup/x.bat`, `C:\…` or `..\..\x`, a file name with a separator in an NTFS index, and a Linux file name with a backslash (on Windows) were joined to the staging folder as they came, and a rooted path replaces the folder it is joined to. Every name that comes from an image or an archive is now made one harmless component first (`ingest::safe_name`, `safe_relative`, `safe_linux_relative`). A tar's links, devices and pipes are never created.
+- **Staging folders are new, private and always removed.** They had predictable names in the shared temp directory, an existing folder was taken as it was, and a target that panicked left its extracted hives behind. `ingest::Staging` creates the folder (never takes one that is there), with mode 0700 where the system has modes, and removes it when the target ends, however it ends.
+- **Sizes the evidence declares are no longer believed**: a GPT entry size (up to 4 GiB read per entry), the VHDX block count (sized by the virtual size, not by the table on disk), a zip entry's declared size, a QCOW2 backing-file name whose offset overflows, an NTFS stream larger than 8 GiB, a task file over 16 MiB, a transaction log entry that declares more bins data than a hive can have (the replay would have allocated it), ext geometries whose inode or descriptor size does not divide a block (a division by zero and a slice past the block).
+- **A damaged LVM label no longer loses the image**: the label and the metadata size are checked before the LVM parser reads them (it indexed past the label sector and read as much as the header said), and a panic of that parser is an error of that volume, not of the image.
+- A folder taken whole from an image (`Tasks`, a Startup folder) is followed sixteen levels at most: an index that names an ancestor as a child no longer ends the process.
+
+### Findings that were missing
+
+- **`UsrClass.dat` was never extracted from a disk image** (E01, VMDK, VHD/VHDX, QCOW2): per-user COM hijacks and file associations could only be found in a triage. It is taken from `AppData\Local\Microsoft\Windows` with its logs.
+- **RunOnceEx** is read where it runs from: the values of its numbered subkeys (and their `Depend` key), not only values of the key itself.
+- **Scheduled tasks**: every `Exec` action of a task is a row, each with its own arguments (only the first was read, and its arguments could be another action's).
+- **A service that runs its own image is not hidden by a `ServiceDll` value** put on its key: only a service hosted by svchost is left to the ServiceDll technique.
+- **NLDP DLL override**: one row per override that is set, with the key it is in (the two values were mixed into one row with an empty or wrong path).
+- **A value of type FILETIME** under a key that is read whole (Winlogon, AppCertDlls, IFEO…) made the registry library panic, and the whole technique gave nothing for that hive.
+- **A folder given with `-d` was dropped whole when anything in it looked like a package** (a stray zip, a `.001`, an `.img`): its loose hives and Linux files were never read. It is now analysed too. The content check for a raw image no longer fires on the two bytes of the ext magic alone, nor on an MBR whose entries have no valid boot flags.
+- **A Windows volume that looked like Linux was not analysed for Windows** (a path with `uac` or `linux` in it, a cygwin tree): the Linux pass no longer ends the target when it holds hives, and the name test reads the folder's own name.
+- **Linux files hidden by one line**: a user crontab with any variable but the four usual ones (`CRON_TZ=`, `MAILFROM=`…), an `authorized_keys` with a key type not in the list (security keys, certificates) or a junk line, an `ld.so.preload` with a bare library name, a colon or a comment, and any file with one byte that is not UTF-8 gave no rows at all. A bad line is now said (a diagnostic) and passed over; a bare name in `ld.so.preload` is a finding; lines are read whatever their bytes. An error of a parser is no longer discarded: it is recorded under its code.
+- `.bash_profile`, `.bash_login`, `.bash_logout`, `.zshenv`, `.zlogin` and `/etc/bashrc` are read (and unpacked from archives).
+- **The JBD2 tag size with checksums v2** was 8 or 12 bytes where the kernel writes 10 or 14: every tag after the first of a descriptor block was read from the wrong place.
+- A zip with a password that is none of the known ones said nothing and gave an empty timeline: it is an error now. Files of a zip keep their own time (the Linux parsers date a finding by it), and a file that could not be unpacked whole is reported.
+- A VMDK that is a snapshot delta is refused with the reason (read alone it is mostly zeros); a compressed grain is read whole or is an error (one short read gave silent zeros).
+- A deleted key under `Session Manager\Environment` is a CorProfiler finding, not Boot Execute: the longest location names it.
+
+### The hunt and the output
+
+- **Two panics on ordinary names ended the run before the CSV was written**: a profile or file name whose lowercase has another length in bytes (`İbrahim`, the Kelvin sign) in a command line, and a bare image name with a multi-byte character at its second byte (H1011). Both are fixed, a file name of an image set that is not ASCII no longer panics during discovery, and the hunt as a whole can no longer cost the timeline: if it fails, the CSV is written without hunt columns and the failure is a diagnostic.
+- **The LSA rows never met their rules or their stock list**: they are `lsa_authentication_packages`, `lsa_security_packages`, `lsa_notification_packages`, and the hunt looked for `lsa_packages`. The 32-bit AppInit_DLLs row is now a DLL technique as well.
+- **A path that climbs is in no family**: `C:\Windows\System32\..\..\ProgramData\x.exe` was System32, `/usr/bin/../../tmp/x` was `/usr/bin`, and both passed as stock.
+- A stock sudoers or cron line is matched where a line starts, not inside a longer word: `sysadmin ALL=(ALL) NOPASSWD:ALL` is not `admin ALL=(ALL) NOPASSWD:ALL`.
+- H1011 (alternate data stream) no longer fires on a URL.
+- The CSV is flushed before it is called written (a full disk left a truncated file and exit code 0), and rows of the same instant are always in the same order.
+- `--csv-output` is described as what it is: the file to write.
+
 ## 0.5.5 (2026-11-25)
 
 - **QCOW2 disk images are read.** The disks of KVM / libvirt, Proxmox, OpenStack and Nutanix AHV were not known as images. They are now read in place like any other virtual disk, by their content (a cloud image with no extension too): versions 2 and 3, any cluster size, clusters compressed with deflate or zstd, zero clusters, extended L2 entries. An overlay, as a snapshot leaves, holds only the changes: it is read together with its backing file, the whole chain, when the backing file is in the same folder (the path it had on the hypervisor does not matter); without it the image is reported as incomplete. Encrypted images (AES, LUKS), images with an external data file and QCOW version 1 are reported with the reason. Internal snapshots are not read: the disk is its current state.

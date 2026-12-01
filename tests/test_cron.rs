@@ -162,10 +162,12 @@ fn test_cron_spool_not_found_err() {
 }
 
 #[test]
-fn test_cron_spool_syntax_error() {
-    let (p, _g) = create_temp_cron("1 2 3 4\n", "carol");
-    let err = parse_cron_spool_file(&p, "HOST").unwrap_err();
-    assert_eq!(err.code(), "ERR_LNX_CRON_SYNTAX");
+fn test_cron_spool_a_bad_line_does_not_hide_the_rest() {
+    // a short line and any variable line are passed over; the job after them stays
+    let (p, _g) = create_temp_cron("1 2 3 4\nCRON_TZ=UTC\nMAILFROM=x@y\n* * * * * /tmp/x.sh\n", "carol");
+    let evs = parse_cron_spool_file(&p, "HOST").unwrap();
+    assert_eq!(evs.len(), 1);
+    assert!(evs[0].commandline.as_deref().unwrap_or("").contains("/tmp/x.sh"));
 }
 
 #[test]
@@ -219,11 +221,10 @@ fn test_cron_spool_special_annually() {
 }
 
 #[test]
-fn test_cron_spool_special_missing_command_err() {
-    let (p, _g) = create_temp_cron("@reboot\n", "mallory");
-    let err = parse_cron_spool_file(&p, "HOST").unwrap_err();
-    assert_eq!(err.code(), "ERR_LNX_CRON_NO_CMD");
-    assert_eq!(err.error_number(), 2003);
+fn test_cron_spool_special_missing_command_is_passed_over() {
+    let (p, _g) = create_temp_cron("@reboot\n@reboot /tmp/y.sh\n", "mallory");
+    let evs = parse_cron_spool_file(&p, "HOST").unwrap();
+    assert_eq!(evs.len(), 1);
 }
 
 #[test]

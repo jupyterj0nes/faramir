@@ -112,7 +112,7 @@ pub fn filetime_to_string(ft: u64) -> String {
     if ft == 0 {
         return String::new();
     }
-    let unix_100ns = ft as i64 - 116_444_736_000_000_000;
+    let Some(unix_100ns) = i64::try_from(ft).ok().and_then(|t| t.checked_sub(116_444_736_000_000_000)) else { return String::new() };
     let secs = unix_100ns.div_euclid(10_000_000);
     let nanos = (unix_100ns.rem_euclid(10_000_000) * 100) as u32;
     chrono::DateTime::<chrono::Utc>::from_timestamp(secs, nanos)

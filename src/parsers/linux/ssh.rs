@@ -2,7 +2,7 @@ use crate::event::Event;
 use crate::parsers::linux::error::LinuxPersistenceError;
 use chrono::{DateTime, Utc};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::io::BufReader;
 use std::path::Path;
 
 /// Parses SSH authorized_keys file
@@ -42,7 +42,7 @@ pub fn parse_ssh_authorized_keys(file_path: &Path, computer_name: &str) -> Resul
         "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "sk-ssh-ed25519@openssh.com",
     ];
 
-    for (line_idx, line_res) in reader.lines().enumerate() {
+    for (line_idx, line_res) in super::lossy_lines(reader).enumerate() {
         let line = line_res.map_err(|e| LinuxPersistenceError::IoError(e.to_string()))?;
         let trimmed = line.trim();
 
@@ -56,7 +56,10 @@ pub fn parse_ssh_authorized_keys(file_path: &Path, computer_name: &str) -> Resul
         }
 
         // Line might start with options, e.g. command="dump.sh",from="1.2.3.4" ssh-rsa AAA... comment
-        let key_type_idx = tokens.iter().position(|t| valid_types.contains(t));
+        // a key type OpenSSH knows, or any later one of the same shape followed by
+        // its blob (security keys, certificates: `sk-ecdsa-…@openssh.com`, `…-cert-v01@openssh.com`)
+        let looks_like_type = |t: &str| t.starts_with("ssh-") || t.starts_with("ecdsa-") || t.starts_with("sk-") || t.starts_with("rsa-sha2-");
+        let key_type_idx = tokens.iter().position(|t| valid_types.contains(t)).or_else(|| tokens.windows(2).position(|w| looks_like_type(w[0]) && w[1].starts_with("AAAA")));
 
         if let Some(idx) = key_type_idx {
             let key_type = tokens[idx];
@@ -81,10 +84,8 @@ pub fn parse_ssh_authorized_keys(file_path: &Path, computer_name: &str) -> Resul
                 source_file: super::evidence_path(file_path),
             });
         } else {
-            return Err(LinuxPersistenceError::SshKeyInvalid(format!(
-                "line {}: unknown or malformed key type",
-                line_idx + 1
-            )));
+            // one line that is not a key must not hide the keys of the file
+            crate::windows::diag::record(crate::errors::FaramirError::SshKeyInvalid(format!("{}:{}: unknown or malformed key type", super::evidence_path(file_path), line_idx + 1)));
         }
     }
 
@@ -115,7 +116,7 @@ pub fn parse_sshd_config(file_path: &Path, computer_name: &str) -> Result<Vec<Ev
     let reader = BufReader::new(file);
     let mut events = Vec::new();
 
-    for (line_idx, line_res) in reader.lines().enumerate() {
+    for (line_idx, line_res) in super::lossy_lines(reader).enumerate() {
         let line = line_res.map_err(|e| LinuxPersistenceError::IoError(e.to_string()))?;
         let trimmed = line.trim();
 

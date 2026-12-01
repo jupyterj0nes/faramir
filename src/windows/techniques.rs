@@ -731,7 +731,14 @@ pub(crate) fn find_default_value(key: &KeyNode) -> Option<&KeyValue> {
 }
 
 pub(crate) fn display_value(v: &KeyValue) -> String {
-    string_value(v).unwrap_or_else(|| v.value().to_string())
+    if let Some(s) = string_value(v) {
+        return s;
+    }
+    match v.value() {
+        // (nt_hive2 has no text for this type: asking for it panics)
+        RegistryValue::RegFileTime => "(FILETIME value)".to_string(),
+        other => other.to_string(),
+    }
 }
 
 // ─── Visiting helpers ───────────────────────────────────────────────────────
@@ -994,7 +1001,35 @@ pub fn get_runex(set: &mut HiveSet) -> Vec<Persistence> {
 
 pub fn get_runonceex(set: &mut HiveSet) -> Vec<Persistence> {
     out!("+ Getting RunOnceEx Persistence");
-    string_values_of_key(set, RUNONCEEX_ROOTS, TechniqueId::RunOnceEx.label())
+    let technique = TechniqueId::RunOnceEx.label();
+    let mut out = string_values_of_key(set, RUNONCEEX_ROOTS, technique);
+    // What RunOnceEx runs is in its subkeys: `RunOnceEx\0001\<name> = "dll|function"`
+    // or `"||command"` (and `RunOnceEx\0001\Depend\<n> = dll`).
+    out.extend(visit_roots(set, RUNONCEEX_ROOTS, technique, |root, _info, key, hive| {
+        let mut rows = Vec::new();
+        let Ok(sections) = key.subkeys(hive) else { return rows };
+        for section_rc in sections.iter() {
+            let section = section_rc.borrow();
+            let mut keys = vec![(section.name().to_string(), fmt_ts(section.timestamp()), section.values().iter().filter_map(|v| string_value(v).map(|s| (v.name().to_string(), s))).collect::<Vec<_>>())];
+            if let Ok(inner) = section.subkeys(hive) {
+                for dep_rc in inner.iter() {
+                    let dep = dep_rc.borrow();
+                    keys.push((format!(r"{}\{}", section.name(), dep.name()), fmt_ts(dep.timestamp()), dep.values().iter().filter_map(|v| string_value(v).map(|s| (v.name().to_string(), s))).collect()));
+                }
+            }
+            for (name, ts, values) in keys {
+                for (value_name, data) in values {
+                    if data.trim().is_empty() {
+                        continue;
+                    }
+                    out!("\t{data}");
+                    rows.push(persist(ts.clone(), technique, format!(r"{}\{}\{}", root.path, name, value_name), data, root.access));
+                }
+            }
+        }
+        rows
+    }));
+    out
 }
 
 pub fn get_image_file_execution_options(set: &mut HiveSet) -> Vec<Persistence> {
@@ -1029,12 +1064,12 @@ pub fn get_nldp_dll_override_path(set: &mut HiveSet) -> Vec<Persistence> {
             for lang_rc in subkeys.iter() {
                 let lang = lang_rc.borrow();
                 let ts = fmt_ts(lang.timestamp());
-                let stemmer = find_value(&lang, "StemmerDLLPathOverride").and_then(string_value);
-                let wb = find_value(&lang, "WBDLLPathOverride").and_then(string_value);
-                if stemmer.is_some() || wb.is_some() {
-                    let val = wb.clone().or_else(|| stemmer.clone()).unwrap_or_default();
-                    out!("\t{val}");
-                    out.push(persist(ts, technique, stemmer.unwrap_or_default(), val, "System"));
+                // one row per override that is set: where it is, and the DLL it names
+                for name in ["StemmerDLLPathOverride", "WBDLLPathOverride"] {
+                    if let Some(val) = find_value(&lang, name).and_then(string_value).filter(|v| !v.trim().is_empty()) {
+                        out!("\t{val}");
+                        out.push(persist(ts.clone(), technique, format!(r"Control\ContentIndex\Language\{}\{name}", lang.name()), val, "System"));
+                    }
                 }
             }
         }
@@ -1259,6 +1294,10 @@ pub fn get_scheduled_tasks(set: &mut HiveSet, source_evidence: Option<&Path>) ->
             if !path.is_file() || !in_tasks {
                 continue;
             }
+            // a task is a few KiB of XML: what is far larger is not one
+            if entry.metadata().map(|m| m.len() > 16 << 20).unwrap_or(false) {
+                continue;
+            }
             let Ok(bytes) = std::fs::read(path) else { continue };
             let content = task_xml_text(&bytes);
             let doc = match roxmltree::Document::parse(&content) {
@@ -1271,22 +1310,22 @@ pub fn get_scheduled_tasks(set: &mut HiveSet, source_evidence: Option<&Path>) ->
                 }
             };
             let ns = "http://schemas.microsoft.com/windows/2004/02/mit/task";
-            let command = doc
+            // Every action the task runs, each with its own arguments: a second
+            // action added to a task that was already there is the one that matters.
+            let child_text = |node: roxmltree::Node, tag: &str| node.children().find(|n| n.has_tag_name((ns, tag))).and_then(|n| n.text()).map(|s| s.trim().to_string()).unwrap_or_default();
+            let actions: Vec<String> = doc
                 .descendants()
-                .find(|n| n.has_tag_name((ns, "Command")))
-                .and_then(|n| n.text())
-                .map(|s| s.trim().to_string())
-                .unwrap_or_default();
-            if command.is_empty() {
+                .filter(|n| n.has_tag_name((ns, "Exec")))
+                .filter_map(|n| {
+                    let (command, args) = (child_text(n, "Command"), child_text(n, "Arguments"));
+                    (!command.is_empty()).then(|| if args.is_empty() { command } else { format!("{command} {args}") })
+                })
+                .collect();
+            if actions.is_empty() {
                 continue;
             }
-            let args = doc
-                .descendants()
-                .find(|n| n.has_tag_name((ns, "Arguments")))
-                .and_then(|n| n.text())
-                .map(|s| s.trim().to_string())
-                .unwrap_or_default();
-            let full_cmd = if args.is_empty() { command.clone() } else { format!("{command} {args}") };
+            let all_actions = actions.join(" ; ");
+            for full_cmd in actions {
             out!("\t{full_cmd}");
             // `...\Tasks\Microsoft\Windows\X\Y` is the task `\Microsoft\Windows\X\Y`
             let shown = path.to_string_lossy().replace('/', "\\");
@@ -1294,7 +1333,7 @@ pub fn get_scheduled_tasks(set: &mut HiveSet, source_evidence: Option<&Path>) ->
             // the task's path is what follows the Tasks folder (the system one when it is there)
             let at = ["\\system32\\tasks\\", "\\syswow64\\tasks\\"].iter().find_map(|m| lower.find(m).map(|i| i + m.len() - 1)).or_else(|| lower.find("\\tasks\\").map(|i| i + 6));
             if let Some(i) = at {
-                commands.insert(lower[i..].to_string(), full_cmd.clone());
+                commands.insert(lower[i..].to_string(), all_actions.clone());
             }
             let mut p = persist(
                 file_mtime_string(path, false),
@@ -1305,6 +1344,7 @@ pub fn get_scheduled_tasks(set: &mut HiveSet, source_evidence: Option<&Path>) ->
             );
             p.origin = path.to_string_lossy().to_string();
             xml_rows.push(p);
+            }
         }
     }
     let mut result = visit_roots(set, TASKCACHE_ROOTS, technique, |root, _info, key, hive| {
@@ -1337,8 +1377,12 @@ pub fn get_windows_services(set: &mut HiveSet) -> Vec<Persistence> {
                 let ts = fmt_ts(svc.timestamp());
                 let has_service_dll = find_value(&svc, "ServiceDll").is_some();
                 let display_name = find_value(&svc, "DisplayName").and_then(string_value).unwrap_or_default();
-                if !has_service_dll {
-                    if let Some(img) = find_value(&svc, "ImagePath").and_then(string_value) {
+                {
+                    // A service hosted by svchost is reported by its DLL (ServiceDll
+                    // Hijacking). Only then: a `ServiceDll` value put on a service that
+                    // runs its own image must not hide that image.
+                    let image = find_value(&svc, "ImagePath").and_then(string_value).filter(|img| !(has_service_dll && img.to_ascii_lowercase().contains("svchost")));
+                    if let Some(img) = image {
                         out!("\t{img}");
                         let key = if display_name.is_empty() {
                             format!(r"Services\{}", svc.name())

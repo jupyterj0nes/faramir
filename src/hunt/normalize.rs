@@ -315,7 +315,9 @@ fn first_token_windows(cmd: &str) -> (String, String) {
         }
         return (stripped.to_string(), String::new());
     }
-    let lower = v.to_lowercase();
+    // ASCII lowercase keeps every byte where it was: offsets found in `lower` are
+    // used on `v` and the other way round (a full lowercase moves them: `İ` grows)
+    let lower = v.to_ascii_lowercase();
     let mut best: Option<usize> = None;
     for ext in EXECUTABLE_EXTENSIONS {
         let mut from = 0;
@@ -411,6 +413,11 @@ pub fn windows_family(path: &str) -> DirFamily {
     let p = path;
     if p.is_empty() {
         return DirFamily::Bare;
+    }
+    // `C:\Windows\System32\..\..\ProgramData\x.exe` is not in System32: a path that
+    // climbs is in no family (nothing stock is written that way)
+    if p.split(['\\', '/']).any(|c| c == "..") {
+        return DirFamily::Other;
     }
     if p.starts_with("\\\\") {
         return DirFamily::Unc;
@@ -785,6 +792,10 @@ pub fn linux_family(path: &str) -> DirFamily {
     if p.is_empty() {
         return DirFamily::Bare;
     }
+    // `/usr/bin/../../tmp/x` is not in /usr/bin: a path that climbs is in no family
+    if p.split('/').any(|c| c == "..") {
+        return DirFamily::Other;
+    }
     if !p.starts_with('/') {
         return if p.contains('/') { DirFamily::Other } else { DirFamily::Bare };
     }
@@ -1123,7 +1134,15 @@ mod tests {
         assert_eq!(linux_family("/usr/local/bin/x"), DirFamily::UsrLocal);
         assert_eq!(linux_family("run-parts"), DirFamily::Bare);
         assert_eq!(linux_family("./x"), DirFamily::Other);
-        assert_eq!(linux_family("/usr/bin/../x"), DirFamily::UsrBin);
+        assert_eq!(linux_family("/usr/bin/../x"), DirFamily::Other);
+        assert_eq!(linux_family("/usr/bin/../../tmp/x"), DirFamily::Other);
+        assert_eq!(windows_family("c:\\windows\\system32\\..\\..\\programdata\\x.exe"), DirFamily::Other);
+        // a profile name whose lowercase is longer or shorter in bytes does not panic
+        for cmd in ["C:\\Users\\\u{130}brahim\\app.exe -x", "C:\\\u{212A}.exe", "\u{130}\u{130}\u{130}.exe a b", "C:\\Users\\\u{1E9E}\\x.dll,Entry"] {
+            let (first, rest) = first_token_windows(cmd);
+            assert!(cmd.starts_with(&first), "{cmd}: {first}");
+            assert_eq!(format!("{first}{rest}"), cmd.trim_start());
+        }
     }
 
     #[test]

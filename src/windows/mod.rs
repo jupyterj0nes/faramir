@@ -37,7 +37,9 @@ pub fn process_name_of(command: &str) -> String {
     if v.is_empty() {
         return String::new();
     }
-    let lower = v.to_lowercase();
+    // ASCII lowercase keeps every byte where it was: the offsets found in `lower`
+    // are used on `v` (a full lowercase moves them: `İ` grows, the Kelvin sign shrinks)
+    let lower = v.to_ascii_lowercase();
     let mut best: Option<usize> = None;
     for ext in EXECUTABLE_EXTENSIONS {
         if let Some(pos) = lower.find(ext) {
@@ -137,5 +139,20 @@ pub fn persistence_to_event_in(p: &Persistence, computer_name: &str, root: Optio
         processname,
         commandline: Some(p.value.clone()),
         source_file: source_file_of(p, root),
+    }
+}
+
+#[cfg(test)]
+mod name_offset_tests {
+    use super::process_name_of;
+
+    /// A name whose lowercase has another length in bytes (`İ`, the Kelvin sign)
+    /// is cut where the extension ends, not where it would end in the lowercase.
+    #[test]
+    fn a_process_name_with_letters_that_change_length_in_lowercase() {
+        assert_eq!(process_name_of("C:\\Users\\\u{130}brahim\\a.exe -x"), "a.exe");
+        assert_eq!(process_name_of("C:\\\u{212A}\u{212A}\u{212A}\\tool.EXE /q"), "tool.EXE");
+        assert_eq!(process_name_of("\"C:\\Program Files\\\u{1E9E}\\b.dll\",Entry"), "b.dll");
+        assert_eq!(process_name_of("\u{130}\u{130}\u{130}"), "\u{130}\u{130}\u{130}");
     }
 }

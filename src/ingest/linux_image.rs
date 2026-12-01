@@ -241,18 +241,20 @@ pub fn list_volumes<R: Read + Seek>(r: &SharedReader<R>, image_size: u64) -> Vec
                     let entry_lba = u64::from_le_bytes(h[72..80].try_into().unwrap_or([0; 8]));
                     let count = u32::from_le_bytes(h[80..84].try_into().unwrap_or([0; 4]));
                     let esize = u32::from_le_bytes(h[84..88].try_into().unwrap_or([0; 4])) as u64;
+                    // an entry is 128 bytes (the format allows more, in sectors at most)
+                    let count = if (128..=4096).contains(&esize) { count } else { 0 };
                     for i in 0..count.min(128) as u64 {
-                        let Some(e) = bytes_at(r, entry_lba * 512 + i * esize, esize.max(128) as usize) else { break };
+                        let Some(e) = bytes_at(r, entry_lba.saturating_mul(512).saturating_add(i * esize), esize as usize) else { break };
                         if e[..16].iter().all(|&b| b == 0) {
                             continue;
                         }
                         let first = u64::from_le_bytes(e[32..40].try_into().unwrap_or([0; 8]));
                         let last = u64::from_le_bytes(e[40..48].try_into().unwrap_or([0; 8]));
-                        let offset = first * 512;
+                        let offset = first.saturating_mul(512);
                         if offset == 0 || offset >= image_size || last < first {
                             continue;
                         }
-                        out.push(Volume { offset, size: (last - first + 1) * 512, kind: sniff(r, offset), table: "gpt" });
+                        out.push(Volume { offset, size: (last - first).saturating_add(1).saturating_mul(512), kind: sniff(r, offset), table: "gpt" });
                     }
                 }
             }
@@ -374,7 +376,11 @@ struct Copier<'a> {
 
 impl Copier<'_> {
     fn dest(&self, linux_path: &str) -> PathBuf {
-        self.out.join(linux_path.trim_start_matches('/').replace('/', std::path::MAIN_SEPARATOR_STR))
+        // (a name of the volume is the image's word: nothing in it leaves `out`)
+        match super::safe_linux_relative(linux_path) {
+            Some(rel) => self.out.join(rel),
+            None => self.out.to_path_buf(),
+        }
     }
 
     fn copy_file(&mut self, linux_path: &str) {
@@ -555,10 +561,66 @@ pub struct LogicalVolume {
     pub kind: VolumeKind,
 }
 
+/// What the LVM parser takes on trust, checked: the label's offset to the
+/// physical volume header lies inside the label sector, the first metadata
+/// area lies inside the image, and the metadata text it points at is of a size
+/// LVM writes (a few KiB to a few MiB), not whatever the header says.
+fn lvm_label_is_sane<R: Read + Seek>(reader: &SharedReader<R>, pv_offset: u64) -> Result<(), String> {
+    const MAX_METADATA: u64 = 64 << 20;
+    let le32 = |b: &[u8], o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) as usize;
+    let le64 = |b: &[u8], o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap_or([0; 8]));
+    let label = bytes_at(reader, pv_offset + 512, 512).ok_or("the label sector cannot be read")?;
+    if &label[..8] != b"LABELONE" {
+        return Err("no LVM label".to_string());
+    }
+    // label header: id[8] sector[8] crc[4] offset[4] type[8]; then the PV header:
+    // uuid[32] size[8], data areas (offset, size)… ended by a zero pair, metadata
+    // areas (offset, size)… ended by a zero pair
+    let pvh = le32(&label, 20);
+    if !(32..=512 - 40 - 16).contains(&pvh) {
+        return Err(format!("the label points {pvh} bytes into its sector for the volume header"));
+    }
+    let mut at = pvh + 40;
+    while at + 16 <= 512 && (le64(&label, at) != 0 || le64(&label, at + 8) != 0) {
+        at += 16;
+    }
+    at += 16;
+    if at + 16 > 512 {
+        return Err("the volume header names no metadata area".to_string());
+    }
+    let (mda_offset, mda_size) = (le64(&label, at), le64(&label, at + 8));
+    if mda_offset == 0 || mda_size == 0 {
+        return Err("the volume header names no metadata area".to_string());
+    }
+    let Some(mda_at) = pv_offset.checked_add(mda_offset) else { return Err("the metadata area lies outside the image".to_string()) };
+    let mda = bytes_at(reader, mda_at, 512).ok_or("the metadata area lies outside the image")?;
+    // metadata area header: crc[4] magic[16] version[4] start[8] size[8], then
+    // locations (offset[8] size[8] crc[4] flags[4])… ended by a zero one
+    let mut loc = 40;
+    while loc + 24 <= 512 {
+        let (o, s) = (le64(&mda, loc), le64(&mda, loc + 8));
+        if o == 0 && s == 0 {
+            break;
+        }
+        if s > MAX_METADATA {
+            return Err(format!("the metadata is said to be {s} bytes long"));
+        }
+        loc += 24;
+    }
+    Ok(())
+}
+
 /// Open the LVM physical volume at `offset` and describe its logical volumes.
 pub fn list_logical_volumes<R: Read + Seek + 'static>(reader: &SharedReader<R>, offset: u64, label: &str) -> Result<(Arc<lvm2::Lvm2>, Vec<LogicalVolume>), FaramirError> {
     let pv = reader.at(offset);
-    let lvm = lvm2::Lvm2::open(pv.clone()).map_err(|e| FaramirError::LvmParseError(format!("{label}: {e:?}")))?;
+    // The parser trusts the label: an offset past its sector makes it panic, and
+    // it reads as much metadata as the header claims. Both are checked first.
+    lvm_label_is_sane(reader, offset).map_err(|e| FaramirError::LvmParseError(format!("{label}: {e}")))?;
+    let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lvm2::Lvm2::open(pv.clone())));
+    let lvm = match opened {
+        Ok(r) => r.map_err(|e| FaramirError::LvmParseError(format!("{label}: {e:?}")))?,
+        Err(_) => return Err(FaramirError::LvmParseError(format!("{label}: the LVM metadata is damaged (its parser gave up)"))),
+    };
     let lvm = Arc::new(lvm);
     let mut out = Vec::new();
     for lv in lvm.lvs() {
