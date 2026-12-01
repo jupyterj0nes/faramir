@@ -691,7 +691,8 @@ dependencies = [
 [[package]]
 name = "dirtyhive"
 version = "0.2.0"
-source = "git+https://github.com/jupyterj0nes/dirtyhive?tag=v0.2.0#75fac816bf25ab98a75ce5cb836e64e025f85401"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ab809c4dba03bfaf7940310062b3ea5ed6b805581c9a565988891e048cef60a"
 dependencies = [
  "blockcarve",
  "chrono",
@@ -832,7 +833,8 @@ dependencies = [
 [[package]]
 name = "evidencefs"
 version = "0.2.1"
-source = "git+https://github.com/jupyterj0nes/evidencefs?tag=v0.2.1#649e1ba6c3514cd8a004e2c694d5f79e9f858d62"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c6b050623308a42fbbb6e87c4d2d616ff57bd9eb72c62a08eb0d8d0d4b3998a"
 dependencies = [
  "blockcarve",
  "bzip2 0.6.1",
@@ -1093,7 +1095,8 @@ dependencies = [
 [[package]]
 name = "huntscale"
 version = "0.1.0"
-source = "git+https://github.com/jupyterj0nes/huntscale?tag=v0.1.0#a333f7397ce39f48c2404bbfeafcbe617436f509"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "787d079d3eca10ba2d507bcce380088c81ce17f37c1cce82f85f20445fe11617"
 
 [[package]]
 name = "hybrid-array"
