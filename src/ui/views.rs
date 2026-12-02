@@ -110,7 +110,10 @@ pub(super) fn header(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                     }
                     let (r, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
                     fx::spinner(ui.painter(), r.center(), 9.0, app.time, theme::ACCENT);
-                    ui.label(RichText::new(&app.run_phase).color(theme::DIM));
+                    match &app.run_waiting {
+                        Some(why) => ui.label(RichText::new(why).color(theme::AMBER)).on_hover_text("The run goes on by itself when the machine has room again. Nothing is lost by waiting."),
+                        None => ui.label(RichText::new(&app.run_phase).color(theme::DIM)),
+                    };
                 } else if app.case_path.is_some() {
                     if !app.queued.is_empty() && primary(ui, &format!("Analyse {} new", app.queued.len()), app.time, app.effects) {
                         actions.push(if app.case.is_none() { Action::OpenOptions } else { Action::Analyse });

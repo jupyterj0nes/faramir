@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### A run looks after the machine it runs on
+
+- **The temporary disk keeps a reserve.** What faramir copies out of the evidence goes to the system's temporary folder, to `--temp <DIR>` / `FARAMIR_TEMP`, or, when the system's disk has less than 20 GB free and the timeline's has twice as much, to a `faramir-temp` folder beside the timeline. Whatever the folder, its disk keeps 2 GB free (an eighth of a small disk; `FARAMIR_TEMP_RESERVE_MB`): a target that would not leave them waits, and after 10 minutes (`FARAMIR_SPACE_WAIT_MIN`) is left out and said so. In a case it is kept as failed and read by the next run.
+- **Memory.** While targets are running, another one starts only with 1 GB of memory free (an eighth of a small machine; `FARAMIR_MEMORY_FLOOR_MB`); otherwise it waits for them. One target always runs, and the timeline is the same whatever waited.
+- **What a killed run leaves.** Every run starts by deleting the temporary folders of runs that are no longer there (an hour old at least, of a process that does not exist). The window deletes those of a run it stops.
+- The window says when a run is waiting for room or for memory, and when it has been slow to draw for a few seconds it stops what moves by itself and says so.
+- New codes `ERR_SYS_RESOURCE_WAIT` (1005), `ERR_SYS_STALE_RUNS_CLEANED` (1006).
+
 ### A window: `faramir --ui`
 
 - Evidence is dropped on the window, a case is made of it, and its timeline is read as an overview of charts and as a table. On Windows a double click on faramir opens it. Everything the window does to a case it does by running faramir with `--case` in a process of its own, so evidence that breaks the reader ends that process and not the window, and every button has its command line.

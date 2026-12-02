@@ -14,7 +14,6 @@ pub mod image;
 pub mod linux_image;
 pub mod triage;
 
-use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
@@ -153,7 +152,12 @@ pub struct Staging {
 impl Staging {
     pub fn new(prefix: &str) -> std::io::Result<Staging> {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let base = env::temp_dir();
+        // where this run keeps its temporary files, and only with room to spare there
+        let base = crate::resources::temp_root();
+        let _ = fs::create_dir_all(&base);
+        if crate::resources::RUN_PREFIXES.iter().any(|p| p.trim_end_matches('_') == prefix) {
+            crate::resources::wait_for_room(&base).map_err(std::io::Error::other)?;
+        }
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
         let mut last = None;
         for _ in 0..64 {

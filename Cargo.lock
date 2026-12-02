@@ -1400,6 +1400,7 @@ dependencies = [
  "huntscale",
  "image",
  "indicatif",
+ "libc",
  "nt_hive2",
  "rfd",
  "roxmltree",

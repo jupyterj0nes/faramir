@@ -139,6 +139,13 @@ pub struct App {
     pub(crate) live: HashMap<String, Live>,
     pub(crate) run_said: Vec<String>,
     pub(crate) run_phase: String,
+    /// The run is held back by the machine (no room, no memory): why.
+    pub(crate) run_waiting: Option<String>,
+    /// The frames lately, to notice a window that has become slow to draw.
+    slow_since: Option<f64>,
+    last_frame: Option<std::time::Instant>,
+    /// The window stopped what moves on its own, because drawing was slow.
+    pub(crate) calmed: bool,
     pub(crate) options_open: bool,
     pub(crate) opt: Settings,
     pub(crate) opt_baseline: String,
@@ -192,6 +199,10 @@ impl App {
             live: HashMap::new(),
             run_said: Vec::new(),
             run_phase: String::new(),
+            run_waiting: None,
+            slow_since: None,
+            last_frame: None,
+            calmed: false,
             options_open: start.options,
             opt: Settings::default(),
             opt_baseline: String::new(),
@@ -510,6 +521,10 @@ impl App {
                             let state = if s("status") == "failed" { Live::Failed } else { Live::Done(n("rows")) };
                             self.live.insert(s("evidence"), state);
                         }
+                        "waiting" => {
+                            self.run_waiting = Some(format!("waiting for {}: {}", if s("for") == "disk" { "room on the temporary disk" } else { "memory" }, s("detail")));
+                        }
+                        "target_done" => self.run_waiting = None,
                         "hunt" => self.run_phase = format!("hunting {} row(s)", charts::thousands(n("rows"))),
                         "written" => self.run_phase = "writing the timeline".into(),
                         "end" if v.get("ok").and_then(|x| x.as_bool()) == Some(false) => {
@@ -525,6 +540,14 @@ impl App {
         }
         if let Some(code) = ended {
             let stopped = self.run.as_ref().is_some_and(|r| r.stopped);
+            self.run_waiting = None;
+            if let Some(r) = self.run.as_ref().filter(|r| r.stopped || code != Some(0)) {
+                // killed, or ended badly: it could not delete what it had copied out
+                let pid = r.pid;
+                std::thread::spawn(move || {
+                    crate::resources::clean_run(pid);
+                });
+            }
             let seconds = self.run.as_ref().map(|r| r.started.elapsed().as_secs_f64()).unwrap_or(0.0);
             self.run = None;
             self.run_phase.clear();
@@ -753,11 +776,38 @@ impl App {
         }
     }
 
+    /// The safeguard: when the window takes long to draw for long enough (a
+    /// remote desktop, a machine busy reading images), what moves goes off on
+    /// its own and the window says so; the switch at the bottom brings it back.
+    fn safeguard(&mut self) {
+        let now = std::time::Instant::now();
+        let took = self.last_frame.replace(now).map(|t| now.duration_since(t).as_secs_f64());
+        if !self.effects || self.shot.is_some() {
+            self.slow_since = None;
+            return;
+        }
+        // with motion on a frame is asked for every 33 ms: one that comes after 120 is late
+        match took {
+            Some(t) if t > 0.12 && t < 2.0 => {
+                let since = *self.slow_since.get_or_insert(self.time);
+                if self.time - since > 4.0 {
+                    self.effects = false;
+                    self.calmed = true;
+                    self.slow_since = None;
+                    self.say("the window was slow to draw: what moves is off. \"motion off\", bottom right, brings it back", theme::AMBER);
+                }
+            }
+            Some(t) if t < 0.06 => self.slow_since = None,
+            _ => {}
+        }
+    }
+
     /// One frame.
     pub fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.time = ctx.input(|i| i.time);
         self.poll_run();
+        self.safeguard();
         let mut actions: Vec<Action> = Vec::new();
 
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());

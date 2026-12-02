@@ -206,6 +206,10 @@ struct Args {
     #[arg(long = "jobs", value_name = "N")]
     jobs: Option<usize>,
 
+    /// Folder for the temporary files of the run (what is copied out of the evidence to be read: hives, task and unit files, carved hives). Default: the system's temporary folder, or a `faramir-temp` folder beside the timeline when the system's disk has less than 20 GB free and the timeline's has twice as much. The same as the FARAMIR_TEMP variable. Whatever the folder, its disk always keeps a reserve free (2 GB, or an eighth of a small disk; FARAMIR_TEMP_RESERVE_MB): a target that would not leave it waits, and after 10 minutes (FARAMIR_SPACE_WAIT_MIN) is left out and said so. Memory is looked after the same way: while targets are running, another one starts only with 1 GB free (FARAMIR_MEMORY_FLOOR_MB), else it waits for them
+    #[arg(long = "temp", value_name = "DIR")]
+    temp: Option<PathBuf>,
+
     /// Work on a case: a file `<CASE>.faramir` that remembers the evidence given so far, the rows each piece gave and how the timeline is hunted, and writes the timeline `<CASE>.csv` beside it (or where -o says). The file is created the first time. Evidence given with -f / -d is ADDED to the case: only the pieces not read yet are read, then the hunt runs again over the rows of every piece (one more host changes what is said of the others) and the timeline is written anew, keeping the verdict and notes already in it. With no -f / -d the case is hunted and written again, which is how a new --baseline, --alpha or --known-good is applied without reading any evidence. --baseline, --alpha, --known-good, --carve and --no-hunt are remembered in the case: give them once
     #[arg(long = "case", value_name = "CASE", help_heading = "Cases")]
     case: Option<PathBuf>,
@@ -599,6 +603,19 @@ fn process_target(target: &Target, args: &Args, counts: Counts) -> TargetResult 
     TargetResult { events, diagnostics: diag::drain(), carved_file }
 }
 
+/// Before a run reads anything: where its temporary files go, and the folders
+/// that runs no longer there left behind are deleted.
+fn prepare_machine(args: &Args, output: Option<&Path>) {
+    let (root, why) = faramir::resources::choose(args.temp.as_deref(), output);
+    if !args.silent && why != "the system's" {
+        println!("🧰 Temporary files in {} ({why})", root.display());
+    }
+    let freed = faramir::resources::clean_stale();
+    if freed > 0 {
+        diag::record(faramir::errors::FaramirError::StaleRunsCleaned(format!("{} freed in {}", faramir::resources::human(freed), root.display())));
+    }
+}
+
 /// By time, and rows of the same instant always in the same order (the order
 /// the evidence was walked in depends on the file system it sits on).
 fn sort_events(events: &mut [event::Event]) {
@@ -649,6 +666,10 @@ fn run_case(mut args: Args, alpha_given: bool) -> Result<()> {
     let silent = args.silent;
     let started = std::time::Instant::now();
     let case_path = Case::file_for(args.case.as_ref().expect("run_case is called with --case"));
+    prepare_machine(&args, Some(&case_path));
+    if json {
+        faramir::resources::on_wait(|what, detail| progress(true, serde_json::json!({"event": "waiting", "for": what, "detail": detail})));
+    }
     let (mut case, new) = match Case::open_or_new(&case_path) {
         Ok(c) => c,
         Err(e) => case_fatal(json, e),
@@ -781,6 +802,7 @@ fn run_case(mut args: Args, alpha_given: bool) -> Result<()> {
     args.carve = case.settings.carve;
     let counts = Counts { images: n_images, archives: n_archives };
     let outcomes = faramir::jobs::run_all(&targets, jobs, |n, t| {
+        let _admitted = faramir::resources::admit();
         let evidence = &case.evidence[owner[n]].path;
         progress(json, serde_json::json!({"event": "target_start", "evidence": evidence, "target": t.label()}));
         let clock = std::time::Instant::now();
@@ -1063,6 +1085,7 @@ fn main() -> Result<()> {
         println!("==================================================");
     }
 
+    prepare_machine(&args, Some(&out_file));
     let (direct_dirs, direct_files, archives, images) = ingest::discover_evidence_targets(
         if raw_dirs.is_empty() { None } else { Some(&raw_dirs) },
         if raw_files.is_empty() { None } else { Some(&raw_files) },
@@ -1099,7 +1122,10 @@ fn main() -> Result<()> {
     }
 
     let counts = Counts { images: images.len(), archives: archives.len() };
-    let outcomes = faramir::jobs::run_all(&targets, jobs, |_, t| process_target(t, &args, counts));
+    let outcomes = faramir::jobs::run_all(&targets, jobs, |_, t| {
+        let _admitted = faramir::resources::admit();
+        process_target(t, &args, counts)
+    });
 
     let mut all_events: Vec<event::Event> = Vec::new();
     let mut carved_any_file = false;

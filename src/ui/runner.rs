@@ -25,6 +25,8 @@ pub struct Run {
     child: Arc<Mutex<Option<Child>>>,
     pub started: Instant,
     pub stopped: bool,
+    /// The process of the run: its temporary folders are named after it.
+    pub pid: u32,
 }
 
 /// The arguments of a run of `case` with `extra` after them.
@@ -47,6 +49,7 @@ impl Run {
             cmd.creation_flags(0x0800_0000);
         }
         let mut child = cmd.spawn()?;
+        let pid = child.id();
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let child = Arc::new(Mutex::new(Some(child)));
@@ -83,7 +86,7 @@ impl Run {
             let _ = tx.send(Msg::Ended(code));
             wake();
         });
-        Ok(Run { rx, child, started: Instant::now(), stopped: false })
+        Ok(Run { rx, child, started: Instant::now(), stopped: false, pid })
     }
 
     /// What the run has said since the last time.

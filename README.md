@@ -3,7 +3,7 @@
 <p align="center">
 <img src="https://img.shields.io/badge/Rust-stable-orange?logo=rust" alt="Rust">
 <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-blue" alt="Platform">
-<img src="https://img.shields.io/badge/tests-1121%20passing-brightgreen" alt="Tests">
+<img src="https://img.shields.io/badge/tests-1128%20passing-brightgreen" alt="Tests">
 <img src="https://img.shields.io/badge/license-GPL--3.0-lightgrey" alt="License">
 </p>
 
@@ -20,6 +20,7 @@ It is the Rust successor of [Boromir](https://github.com/Alexgpsec/Persistence_B
 - [Examples](#examples)
 - [Cases](#cases)
 - [The window](#the-window)
+- [What a run takes from the machine](#what-a-run-takes-from-the-machine)
 - [Supported evidence](#supported-evidence)
 - [Detected techniques](#detected-techniques)
 - [Output](#output)
@@ -200,6 +201,19 @@ A filter can be kept as a view under a name, next to the usual questions (what t
 The window does nothing the command line cannot: each run is `faramir --case …` in a process of its own, so evidence that exhausts the memory ends that run and not the window, and Stop ends it. The case's CSV is the same 19 columns the other tools open.
 
 It is drawn by OpenGL, and by wgpu in a remote desktop session or where OpenGL cannot open a window (`--ui-renderer glow|wgpu|wgpu-cpu`). `--ui-still`, or the switch at the bottom right, stops everything that moves. From source the window needs the `ui` feature: `cargo build --release --features ui`.
+
+## What a run takes from the machine
+
+A run over many images should never be why a machine stops answering, so faramir is fast when there is plenty and patient when there is not.
+
+| | What it does | To change it |
+|---|---|---|
+| Temporary disk | What is copied out of the evidence to be read goes to the system's temporary folder; beside the timeline (`faramir-temp`) when the system's disk has less than 20 GB free and the timeline's has twice as much. | `--temp <DIR>`, `FARAMIR_TEMP` |
+| Its reserve | The disk keeps 2 GB free, or an eighth of a small disk. A target that would not leave them waits; after 10 minutes it is left out, said so, and in a case read by the next run. | `FARAMIR_TEMP_RESERVE_MB`, `FARAMIR_SPACE_WAIT_MIN` |
+| Memory | While targets are running, another starts only with 1 GB free (an eighth of a small machine); otherwise it waits for them. One target always runs. | `FARAMIR_MEMORY_FLOOR_MB`, `FARAMIR_MEMORY_WAIT_MIN`, `--jobs` |
+| Killed runs | Each run deletes the temporary folders of runs that are no longer there. | |
+
+The timeline is the same whatever waited.
 
 ## Supported evidence
 

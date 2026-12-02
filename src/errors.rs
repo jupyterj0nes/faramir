@@ -35,6 +35,10 @@ pub enum FaramirError {
     PermissionDenied(String),
     /// Empty or 0-byte file (1004)
     EmptyFile(String),
+    /// A target waits for room on the temporary disk, or for memory, before it starts (1005)
+    ResourceWait(String),
+    /// Temporary folders left by runs that are no longer running were deleted (1006)
+    StaleRunsCleaned(String),
 
     // ─── 2000..2999: Ingest & Disk Images ───────────────────────────────────
     /// Failed to open forensic disk image (2001)
@@ -346,6 +350,8 @@ impl FaramirError {
             Self::NotFound(_) => "ERR_SYS_NOT_FOUND",
             Self::PermissionDenied(_) => "ERR_SYS_PERMISSION",
             Self::EmptyFile(_) => "ERR_SYS_EMPTY_FILE",
+            Self::ResourceWait(_) => "ERR_SYS_RESOURCE_WAIT",
+            Self::StaleRunsCleaned(_) => "ERR_SYS_STALE_RUNS_CLEANED",
 
             Self::ImageOpenFailed(_) => "ERR_ING_IMAGE_OPEN",
             Self::EwfInitFailed(_) => "ERR_ING_EWF_OPEN",
@@ -505,6 +511,8 @@ impl FaramirError {
             Self::NotFound(_) => 1002,
             Self::PermissionDenied(_) => 1003,
             Self::EmptyFile(_) => 1004,
+            Self::ResourceWait(_) => 1005,
+            Self::StaleRunsCleaned(_) => 1006,
 
             Self::ImageOpenFailed(_) => 2001,
             Self::EwfInitFailed(_) => 2002,
@@ -660,7 +668,8 @@ impl FaramirError {
     /// Severity of the condition. Everything is an `Error` unless listed here.
     pub fn severity(&self) -> Severity {
         match self {
-            Self::CaseEvidenceMissing(_) => Severity::Warning,
+            Self::CaseEvidenceMissing(_) | Self::ResourceWait(_) => Severity::Warning,
+            Self::StaleRunsCleaned(_) => Severity::Info,
             Self::HiveDirtyNoLogs(_)
             | Self::TxLogReplayFailed(_)
             | Self::HiveChecksumInvalid(_)
@@ -746,6 +755,8 @@ impl FaramirError {
             | Self::NotFound(s)
             | Self::PermissionDenied(s)
             | Self::EmptyFile(s)
+            | Self::ResourceWait(s)
+            | Self::StaleRunsCleaned(s)
             | Self::ImageOpenFailed(s)
             | Self::EwfInitFailed(s)
             | Self::NoNtfsPartition(s)
@@ -901,6 +912,8 @@ impl FaramirError {
             Self::NotFound(e()),
             Self::PermissionDenied(e()),
             Self::EmptyFile(e()),
+            Self::ResourceWait(e()),
+            Self::StaleRunsCleaned(e()),
             Self::ImageOpenFailed(e()),
             Self::EwfInitFailed(e()),
             Self::NoNtfsPartition(e()),
@@ -1056,6 +1069,8 @@ impl fmt::Display for FaramirError {
             Self::NotFound(p) => write!(f, "Path not found: {}", p),
             Self::PermissionDenied(p) => write!(f, "Permission denied accessing: {}", p),
             Self::EmptyFile(p) => write!(f, "File is zero bytes or empty: {}", p),
+            Self::ResourceWait(s) => write!(f, "The run is waiting for the machine: {}", s),
+            Self::StaleRunsCleaned(s) => write!(f, "Temporary folders of runs that are gone were deleted: {}", s),
 
             Self::ImageOpenFailed(e) => write!(f, "Failed to open forensic image: {}", e),
             Self::EwfInitFailed(e) => write!(f, "EWF/E01 reader failure: {}", e),
