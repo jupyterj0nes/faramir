@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### The window: the land it is named after
+
+- **The backdrop is a wooded land under the moon.** A night sky with stars, a crescent with its halo, ridge behind ridge with firs on the nearer ones and mist between them, a far watchtower with its lamp, fireflies. With motion on, the stars twinkle, the mist drifts, the firs sway, a light crosses the sky now and then, and what is near leans away from the pointer more than what is far. Worn gold marks the names of the cards and the rule under the bar; a compass turns around the mark on the first screen and while evidence is read; an arrow of light runs along the bar when a timeline has been read.
+- **With a GPU the window is drawn at the rate of the screen** (60 frames a second measured, 300,000 rows, everything moving), not 30. Drawn by the CPU nothing changes: 30 a second still, motion off to begin with.
+- **A search keeps nothing per row.** The lower-case copy of each row is gone: the text is read as it stands, by every core. With 300,000 rows the window takes 372 MB where it took 432, a search answers in 22 ms where it took 31, and the timeline opens in 1.4 s.
+
 ### A run looks after the machine it runs on
 
 - **The temporary disk keeps a reserve.** What faramir copies out of the evidence goes to the system's temporary folder, to `--temp <DIR>` / `FARAMIR_TEMP`, or, when the system's disk has less than 20 GB free and the timeline's has twice as much, to a `faramir-temp` folder beside the timeline. Whatever the folder, its disk keeps 2 GB free (an eighth of a small disk; `FARAMIR_TEMP_RESERVE_MB`): a target that would not leave them waits, and after 10 minutes (`FARAMIR_SPACE_WAIT_MIN`) is left out and said so. In a case it is kept as failed and read by the next run.

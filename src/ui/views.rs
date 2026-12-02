@@ -87,6 +87,7 @@ pub(super) fn header(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
         // a line of light under the bar
         let line = Rect::from_min_max(pos2(bar.left(), bar.bottom() - 1.0), bar.right_bottom());
         ui.painter().rect_filled(line, 0, tint(theme::BORDER, 0.9));
+        fx::flourish(&ui.painter().with_clip_rect(bar.expand(8.0)), line.center(), 150.0, theme::GOLD);
         if app.effects || app.busy() {
             fx::sweep(ui.painter(), line.expand2(vec2(0.0, 0.5)), app.time, if app.busy() { 1.6 } else { 7.0 }, if app.busy() { theme::ACCENT } else { tint(theme::ACCENT, 0.7) });
         }
@@ -99,7 +100,7 @@ pub(super) fn header(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.add_space(2.0);
-                ui.label(RichText::new("F A R A M I R").font(theme::font(16.0)).color(theme::TEXT).strong());
+                ui.label(RichText::new("F A R A M I R").font(theme::font(16.0)).color(theme::MOON).strong());
                 let sub = match (&app.case_path, &app.case) {
                     (Some(p), _) => p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
                     _ => "persistence hunting".to_string(),
@@ -385,17 +386,21 @@ pub(super) fn evidence(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
 
 pub(super) fn welcome(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
     let area = ui.available_rect_before_wrap();
-    let zone = Rect::from_center_size(area.center(), vec2(area.width().min(760.0), area.height().min(430.0)));
+    let zone = Rect::from_center_size(area.center(), vec2(area.width().min(760.0), area.height().min(480.0)));
     let hovering = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
     let p = ui.painter();
     fx::halo(p, zone, 18, theme::ACCENT, 0.25 + 0.35 * fx::pulse(app.time, 4.0) + if hovering { 0.5 } else { 0.0 });
     p.rect_filled(zone, 18, tint(theme::CARD, 0.82));
     fx::marching_border(p, zone.shrink(10.0), app.time, tint(theme::ACCENT, if hovering { 1.0 } else { 0.5 }), 1.6);
-    mark(app, p, zone.center_top() + vec2(0.0, 98.0), 150.0, 1.0);
-    label(ui, zone.center_top() + vec2(0.0, 190.0), Align2::CENTER_CENTER, "Drop evidence to start a case", 25.0, theme::TEXT);
-    label(ui, zone.center_top() + vec2(0.0, 224.0), Align2::CENTER_CENTER, "Disk images (E01, VMDK, VHDX, QCOW2, raw), triage packages (zip, tar), mounted volumes and folders.", 13.0, theme::DIM);
-    label(ui, zone.center_top() + vec2(0.0, 246.0), Align2::CENTER_CENTER, "Faramir reads what persists on each host and tells you which entries are worth your time.", 13.0, theme::DIM);
-    let row = Rect::from_center_size(zone.center_bottom() - vec2(0.0, 76.0), vec2(470.0, 36.0));
+    let emblem = zone.center_top() + vec2(0.0, 104.0);
+    fx::compass(p, emblem, 72.0, app.time, app.effects, theme::GOLD);
+    mark(app, p, emblem, 138.0, 1.0);
+    label(ui, zone.center_top() + vec2(0.0, 216.0), Align2::CENTER_CENTER, "R A N G E R   O F   T H E   M O O N L I T   L A N D", 10.5, tint(theme::GOLD, 0.85));
+    fx::flourish(p, zone.center_top() + vec2(0.0, 234.0), 170.0, theme::GOLD);
+    label(ui, zone.center_top() + vec2(0.0, 262.0), Align2::CENTER_CENTER, "Drop evidence to start a case", 25.0, theme::TEXT);
+    label(ui, zone.center_top() + vec2(0.0, 294.0), Align2::CENTER_CENTER, "Disk images (E01, VMDK, VHDX, QCOW2, raw), triage packages (zip, tar), mounted volumes and folders.", 13.0, theme::DIM);
+    label(ui, zone.center_top() + vec2(0.0, 314.0), Align2::CENTER_CENTER, "Faramir reads what persists on each host and tells you which entries are worth your time.", 13.0, theme::DIM);
+    let row = Rect::from_center_size(zone.center_bottom() - vec2(0.0, 70.0), vec2(470.0, 36.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)), |ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
         if primary(ui, "Add files…", app.time, app.effects) {
@@ -420,6 +425,7 @@ pub(super) fn waiting(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
         let total = app.live.len().max(1);
         let p = ui.painter();
         fx::glow_disc(p, c, 190.0, tint(theme::ACCENT, 0.08 + 0.05 * fx::pulse(app.time, 2.0)));
+        fx::compass(p, c, 96.0, app.time * 4.0, true, theme::GOLD);
         p.circle_stroke(c, 70.0, Stroke::new(6.0, tint(theme::BORDER, 0.8)));
         fx::arc(p, c, 70.0, 0.0, std::f32::consts::TAU * done as f32 / total as f32, Stroke::new(6.0, theme::ACCENT));
         fx::spinner(p, c, 84.0, app.time, tint(theme::ACCENT, 0.7));
@@ -1167,6 +1173,15 @@ pub(super) fn about(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action
 
 pub(super) fn overlays(app: &mut App, ctx: &egui::Context) {
     let screen = ctx.content_rect();
+    let since = (app.time - app.grown_from) as f32;
+    if app.effects && !app.timeline.rows.is_empty() && (0.0..1.0).contains(&since) {
+        let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("loosed")));
+        let u = fx::ease(since);
+        let head = pos2(screen.left() + (screen.width() + 320.0) * u, screen.top() + 61.5);
+        let fade = ((1.0 - since) * 3.0).min(1.0);
+        fx::glow_disc(&p, head, 26.0, tint(theme::ACCENT, 0.35 * fade));
+        fx::streak(&p, head - vec2(320.0, 0.0), head, 3.0, tint(theme::MOON, 0.95 * fade));
+    }
     // evidence held over the window
     let hovering = ctx.input(|i| i.raw.hovered_files.len());
     if hovering > 0 {

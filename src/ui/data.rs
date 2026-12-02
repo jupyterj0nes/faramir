@@ -55,8 +55,6 @@ pub struct Row {
     pub os: &'static str,
     /// The technique in words: `registry run key`.
     pub technique: String,
-    /// Everything a search looks in, lower case.
-    haystack: String,
     /// Its host and its technique, as their place in [`Timeline::hosts`] and
     /// [`Timeline::techniques`]: the charts count by number, not by name.
     host_id: u32,
@@ -65,22 +63,60 @@ pub struct Row {
     week_hour: u8,
 }
 
+/// The columns a search looks in.
+const SEARCHED: [usize; 10] = [col::HOST, col::ARTIFACT, col::TARGET_USER, col::PROCESS, col::USER, col::COMMAND, col::SOURCE, col::WHY, col::VERDICT, col::NOTES];
+
+/// Whether `hay` holds `word` whatever the case of `hay`; `word` is lower
+/// case already. Nothing is kept per row for it: the text of the row is read
+/// as it stands.
+fn holds(hay: &str, word: &str) -> bool {
+    let (h, w) = (hay.as_bytes(), word.as_bytes());
+    if w.is_empty() {
+        return true;
+    }
+    if !word.is_ascii() {
+        return hay.to_lowercase().contains(word);
+    }
+    if w.len() > h.len() {
+        return false;
+    }
+    // the letter of the word a row is least likely to have is looked for, in
+    // either case, and the whole word compared where it is found
+    let at = (0..w.len()).min_by_key(|&i| commonness(w[i])).unwrap_or(0);
+    let last = h.len() - w.len();
+    let span = &h[at..=last + at];
+    let fits = |i: usize| h[i..i + w.len()].eq_ignore_ascii_case(w);
+    if w[at].is_ascii_lowercase() {
+        memchr::memchr2_iter(w[at], w[at].to_ascii_uppercase(), span).any(fits)
+    } else {
+        memchr::memchr_iter(w[at], span).any(fits)
+    }
+}
+
+/// How often a byte is met in the rows of a timeline, roughly: paths and
+/// command lines are full of vowels, separators and `s`, `t`, `r`.
+fn commonness(b: u8) -> u8 {
+    match b {
+        b'q' | b'z' | b'j' | b'x' | b'k' => 1,
+        b'0'..=b'9' => 2,
+        b'v' | b'w' | b'y' | b'b' | b'g' | b'h' | b'f' | b'u' | b'p' | b'l' | b'c' | b'd' | b'm' => 3,
+        b'a'..=b'z' => 5,
+        b' ' | b'\\' | b'/' | b'.' | b':' | b'-' | b'_' => 4,
+        _ => 0,
+    }
+}
+
 impl Row {
     fn new(cols: [String; COLUMNS]) -> Row {
         let time = parse_time(&cols[col::TIME]);
         let hunt = Hunt::parse(&cols[col::HUNT]).unwrap_or(Hunt::None);
         let score = cols[col::SCORE].trim().parse::<u32>().unwrap_or(0).min(100) as u8;
         let (os, technique) = technique_of(&cols[col::ARTIFACT]);
-        let haystack = [col::HOST, col::ARTIFACT, col::TARGET_USER, col::PROCESS, col::USER, col::COMMAND, col::SOURCE, col::WHY, col::VERDICT, col::NOTES]
-            .iter()
-            .map(|&c| cols[c].to_lowercase())
-            .collect::<Vec<_>>()
-            .join("\u{1}");
         let week_hour = time
             .and_then(|s| chrono::DateTime::from_timestamp(s, 0))
             .map(|d| (d.weekday().num_days_from_monday() * 24 + d.hour()) as u8)
             .unwrap_or(255);
-        Row { cols, time, hunt, score, os, technique, haystack, host_id: 0, technique_id: 0, week_hour }
+        Row { cols, time, hunt, score, os, technique, host_id: 0, technique_id: 0, week_hour }
     }
 
     pub fn is_marked(&self) -> bool {
@@ -326,13 +362,15 @@ impl Filter {
         if self.gone && r.cols[col::STATE] == "live" {
             return false;
         }
-        words.iter().all(|w| r.haystack.contains(w.as_str()))
+        words.iter().all(|w| SEARCHED.iter().any(|&c| holds(&r.cols[c], w)))
     }
 
     /// The rows of `t` it lets through, in the order of the timeline.
     pub fn apply(&self, t: &Timeline) -> Vec<u32> {
         let words = self.words();
-        t.rows.iter().enumerate().filter(|(_, r)| self.accepts_words(r, &words)).map(|(i, _)| i as u32).collect()
+        use rayon::prelude::*;
+        // every core reads its share of the rows; they come back in their order
+        t.rows.par_iter().enumerate().filter(|(_, r)| self.accepts_words(r, &words)).map(|(i, _)| i as u32).collect()
     }
 }
 
@@ -509,6 +547,20 @@ pub fn top(t: &Timeline, shown: &[u32], n: usize) -> Vec<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_word_is_found_whatever_the_case_of_the_row() {
+        assert!(holds(r"C:\Windows\Temp\SVC0492.EXE -k Group", "svc0492.exe"));
+        assert!(holds("PowerShell", "powershell"));
+        assert!(holds("abc", "c"));
+        assert!(holds("abc", ""));
+        assert!(!holds("abc", "abcd"));
+        assert!(!holds("", "a"));
+        assert!(!holds("svc049", "svc0492"));
+        // a word that is not ASCII, and a row that is not
+        assert!(holds("Programación ÑANDÚ", "ñandú"));
+        assert!(holds("Programación svc.EXE", "svc.exe"));
+    }
 
     fn row(time: &str, host: &str, artifact: &str, cmd: &str, hunt: &str, score: &str) -> Row {
         let mut cols: [String; COLUMNS] = Default::default();

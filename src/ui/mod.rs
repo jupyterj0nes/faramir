@@ -996,7 +996,7 @@ impl App {
             }
         }
 
-        fx::backdrop(ui.painter(), ui.max_rect(), self.time, self.effects);
+        fx::backdrop(ui.painter(), ui.max_rect(), self.time, self.effects, ctx.pointer_hover_pos());
         views::header(self, ui, &mut actions);
         views::status(self, ui, &mut actions);
         if self.case_path.is_some() {
@@ -1068,7 +1068,12 @@ impl App {
 
         // things move thirty times a second; nothing moving, the window sleeps
         if self.effects || self.time - self.grown_from < 1.5 {
-            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+            // a GPU draws every frame the screen shows; the CPU, thirty a second
+            if matches!(self.renderer.as_str(), "OpenGL" | "wgpu") {
+                ctx.request_repaint();
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(33));
+            }
         } else if self.busy() {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }

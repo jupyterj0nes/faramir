@@ -6,6 +6,12 @@ use egui::{Color32, CornerRadius, FontFamily, FontId, Margin, Stroke, TextStyle,
 use crate::hunt::Hunt;
 
 pub const BG: Color32 = Color32::from_rgb(7, 12, 10);
+/// The top of the sky: night, a little blue.
+pub const NIGHT: Color32 = Color32::from_rgb(9, 16, 25);
+/// The moon, and what it lights.
+pub const MOON: Color32 = Color32::from_rgb(232, 240, 234);
+/// Worn gold: the ornaments, the names of things.
+pub const GOLD: Color32 = Color32::from_rgb(212, 182, 118);
 pub const BG_DEEP: Color32 = Color32::from_rgb(4, 8, 7);
 pub const PANEL: Color32 = Color32::from_rgb(12, 20, 17);
 pub const CARD: Color32 = Color32::from_rgb(17, 28, 23);
