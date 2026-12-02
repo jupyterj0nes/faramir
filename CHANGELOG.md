@@ -8,6 +8,8 @@
 - The overview: what the hunt found in figures, persistence over time (click a bar or drag to keep a span), the states as a ring, techniques and hosts as bars, host by technique for what was flagged, the hours and days persistence is written, the scores, and the rows to read first. Every chart is a filter.
 - The timeline: the rows with their state and score, a search over every column, the detail of a row with why it was flagged, and the analyst's verdict and notes, written into the CSV and carried onto the next timeline.
 - A new case is asked how it is hunted, each option said in full: the date the investigation starts from, carving, clean hosts, alpha.
+- Views: the usual questions (what the hunt flagged, significant only, no longer on the live system, what I marked) and the analyst's own, kept in the case. Notes of the case, kept there too. The case remembers how the window was left: its filter, its order, its view.
+- The case file keeps what it does not know: a key written by the window, by another tool or by a later faramir is written back as it was by every run. `case::set_key` writes one key and leaves the others.
 - Built with the `ui` feature (`cargo build --release --features ui`); the released binaries have it. Drawn by OpenGL, and by wgpu in a remote desktop session or where OpenGL cannot open a window. `--ui-still` and the switch at the bottom right stop what moves.
 - `--ui-view`, `--ui-search`, `--ui-flagged`, `--ui-select`, `--ui-options`, `--ui-analyse`, `--ui-renderer`, `--ui-shot` and `--ui-shot-after` open the window in a given state; the last two write a picture of it, which is how it is checked on a machine nobody sits at.
 

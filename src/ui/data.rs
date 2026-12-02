@@ -213,7 +213,8 @@ impl Timeline {
 }
 
 /// What the rows shown are narrowed by. Every chart sets a part of it.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Filter {
     /// Words that must all be in the row (any column), any case.
     pub text: String,
@@ -226,6 +227,9 @@ pub struct Filter {
     pub to: Option<i64>,
     /// Only the rows the analyst marked.
     pub marked: bool,
+    /// Only what is no longer on the live system: deleted, carved, only in a
+    /// shadow copy, recovered from a journal.
+    pub gone: bool,
 }
 
 impl Filter {
@@ -268,6 +272,9 @@ impl Filter {
         if self.marked && !r.is_marked() {
             return false;
         }
+        if self.gone && r.cols[col::STATE] == "live" {
+            return false;
+        }
         let text = self.text.trim().to_lowercase();
         text.split_whitespace().all(|w| r.haystack.contains(w))
     }
@@ -276,6 +283,35 @@ impl Filter {
     pub fn apply(&self, t: &Timeline) -> Vec<u32> {
         t.rows.iter().enumerate().filter(|(_, r)| self.accepts(r)).map(|(i, _)| i as u32).collect()
     }
+}
+
+/// A view: a filter under a name, and the order of the rows. The analyst's
+/// own are kept in the case, under its `views` key.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SavedView {
+    pub name: String,
+    pub filter: Filter,
+    /// The rows by score, highest first, not by time.
+    pub by_score: bool,
+}
+
+/// The views every case has: the usual questions.
+pub fn builtin_views() -> Vec<SavedView> {
+    let states = |slots: &[usize]| {
+        let mut s = [false; 5];
+        for &i in slots {
+            s[i] = true;
+        }
+        s
+    };
+    vec![
+        SavedView { name: "Everything".into(), ..Default::default() },
+        SavedView { name: "What the hunt flagged".into(), filter: Filter::flagged(), by_score: true },
+        SavedView { name: "Significant only".into(), filter: Filter { states: states(&[4]), ..Default::default() }, by_score: true },
+        SavedView { name: "No longer on the live system".into(), filter: Filter { gone: true, ..Default::default() }, by_score: false },
+        SavedView { name: "What I marked".into(), filter: Filter { marked: true, ..Default::default() }, by_score: false },
+    ]
 }
 
 /// Rows over time: `buckets` equal spans between the first and the last date,
@@ -481,6 +517,22 @@ mod tests {
         let f = Filter { from: parse_time("2026-10-27 00:00:00"), ..Default::default() };
         assert_eq!(f.apply(&t), vec![3]);
         assert!(!f.is_empty());
+        // kept in the case and read back; a view of a later faramir with a part this one lacks still opens
+        let kept = Filter { text: "temp".into(), host: Some("SRV01".into()), states: Filter::flagged().states, from: Some(5), ..Default::default() };
+        let json = serde_json::to_string(&SavedView { name: "mine".into(), filter: kept.clone(), by_score: true }).unwrap();
+        let back: SavedView = serde_json::from_str(&json).unwrap();
+        assert_eq!((back.name.as_str(), &back.filter, back.by_score), ("mine", &kept, true));
+        let sparse: SavedView = serde_json::from_str(r#"{"name": "x", "filter": {"host": "DC01", "later": 1}, "colour": "red"}"#).unwrap();
+        assert_eq!(sparse.filter.apply(&t), vec![2, 5]);
+        // the views every case has
+        let built = builtin_views();
+        assert_eq!(built[0].filter.apply(&t).len(), 6);
+        assert_eq!(built[1].filter.apply(&t), vec![1, 2, 3]);
+        assert_eq!(built[2].filter.apply(&t), vec![1, 3]);
+        assert!(built[3].filter.apply(&t).is_empty(), "every row of the sample is live");
+        let mut names: Vec<&str> = built.iter().map(|v| v.name.as_str()).collect();
+        names.dedup();
+        assert_eq!(names.len(), built.len());
     }
 
     #[test]

@@ -3,7 +3,7 @@
 <p align="center">
 <img src="https://img.shields.io/badge/Rust-stable-orange?logo=rust" alt="Rust">
 <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-blue" alt="Platform">
-<img src="https://img.shields.io/badge/tests-1119%20passing-brightgreen" alt="Tests">
+<img src="https://img.shields.io/badge/tests-1121%20passing-brightgreen" alt="Tests">
 <img src="https://img.shields.io/badge/license-GPL--3.0-lightgrey" alt="License">
 </p>
 
@@ -194,6 +194,8 @@ Drop disk images, triage packages or folders on the window: a case is made of th
 
 - **Overview.** What the hunt found, in figures; persistence over time, with the baseline date marked; the states as a ring; techniques and hosts; host by technique for what was flagged; the days and hours persistence is written; the scores; and the rows to read first. Every chart is a filter: click a bar, a host, a cell, or drag over a span of time.
 - **Timeline.** The rows with their state and score, a search over every column, the highest scores first if you ask, and the detail of a row: its command, where it was read from, why it was flagged. Your verdict (`suspicious`, `confirmed`, `benign`) and notes are written into the CSV and carried onto the next timeline.
+
+A filter can be kept as a view under a name, next to the usual questions (what the hunt flagged, significant only, no longer on the live system, what you marked), and the case has its notes. Views, notes and how the window was left live in the case file; a run leaves them, and any key it does not know, as they were.
 
 The window does nothing the command line cannot: each run is `faramir --case …` in a process of its own, so evidence that exhausts the memory ends that run and not the window, and Stop ends it. The case's CSV is the same 19 columns the other tools open.
 

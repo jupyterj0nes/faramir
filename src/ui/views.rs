@@ -118,6 +118,13 @@ pub(super) fn header(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                     if ghost(ui, "Options").on_hover_text("The date the investigation starts from, carving, clean hosts, the rate of false alarms.").clicked() {
                         actions.push(Action::OpenOptions);
                     }
+                    if app.case.is_some() {
+                        let has = !app.case_notes.is_empty();
+                        let b = ui.add(egui::Button::new(RichText::new("Notes").color(if has { theme::ACCENT } else { theme::SILVER })).fill(tint(theme::CARD_HI, 0.85)).stroke(Stroke::new(1.0, if has { tint(theme::ACCENT, 0.6) } else { theme::BORDER })).corner_radius(8));
+                        if b.on_hover_text("What you know of the case, kept in its file.").clicked() {
+                            actions.push(Action::OpenNotes);
+                        }
+                    }
                     if app.case.is_some() && ghost(ui, "Show timeline file").on_hover_text("The CSV of the case, in its folder. It is the file agentc00pr and the other tools open.").clicked() {
                         actions.push(Action::Reveal);
                     }
@@ -449,10 +456,57 @@ fn filter_bar(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
             if app.view == View::Timeline && chip(ui, "highest score first", app.by_score, theme::EMBER) {
                 actions.push(Action::ToggleOrder);
             }
+            views_menu(app, ui, actions);
             ui.label(RichText::new(format!("{} of {} row(s)", thousands(app.shown.len() as u64), thousands(app.timeline.rows.len() as u64))).font(theme::font(12.0)).color(theme::DIM));
         });
     });
     ui.add_space(6.0);
+}
+
+/// The views: the usual questions, the analyst's own, and keeping the one shown.
+fn views_menu(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
+    let current = data::builtin_views().into_iter().chain(app.views.iter().cloned()).find(|v| v.filter == app.filter && v.by_score == app.by_score);
+    let title = current.as_ref().map(|v| format!("View: {}", v.name)).unwrap_or_else(|| "Views".to_string());
+    ui.menu_button(RichText::new(title).color(theme::SILVER), |ui| {
+        ui.set_min_width(280.0);
+        ui.label(RichText::new("THE USUAL QUESTIONS").font(theme::font(10.5)).color(theme::FAINT));
+        for v in data::builtin_views() {
+            let on = current.as_ref() == Some(&v);
+            if ui.selectable_label(on, &v.name).clicked() {
+                actions.push(Action::ApplyView(v));
+                ui.close();
+            }
+        }
+        ui.separator();
+        ui.label(RichText::new("YOURS, KEPT IN THE CASE").font(theme::font(10.5)).color(theme::FAINT));
+        if app.views.is_empty() {
+            ui.label(RichText::new("none yet").font(theme::font(12.0)).color(theme::FAINT));
+        }
+        for v in app.views.clone() {
+            ui.horizontal(|ui| {
+                let on = current.as_ref() == Some(&v);
+                if ui.selectable_label(on, &v.name).clicked() {
+                    actions.push(Action::ApplyView(v.clone()));
+                    ui.close();
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add(egui::Label::new(RichText::new("delete").font(theme::font(11.0)).color(theme::FAINT)).sense(Sense::click())).clicked() {
+                        actions.push(Action::DeleteView(v.name.clone()));
+                    }
+                });
+            });
+        }
+        ui.separator();
+        ui.label(RichText::new("KEEP WHAT IS SHOWN NOW").font(theme::font(10.5)).color(theme::FAINT));
+        ui.horizontal(|ui| {
+            let edit = ui.add(egui::TextEdit::singleline(&mut app.view_name).hint_text("a name for this view").desired_width(180.0));
+            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if (ui.button("Save").clicked() || enter) && app.case.is_some() {
+                actions.push(Action::SaveView(app.view_name.clone()));
+                ui.close();
+            }
+        });
+    });
 }
 
 // ───────────────────────────── the overview ─────────────────────────────
@@ -877,6 +931,33 @@ pub(super) fn options(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Acti
     });
     if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         app.options_open = false;
+    }
+}
+
+/// The notes of the case: what the analyst knows of it, kept in its file.
+pub(super) fn notes(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action>) {
+    let mut close = false;
+    let frame = egui::Frame::new().fill(theme::CARD).corner_radius(16).inner_margin(egui::Margin::symmetric(26, 22)).stroke(Stroke::new(1.0, tint(theme::ACCENT, 0.45)));
+    egui::Modal::new(egui::Id::unique("case_notes")).backdrop_color(Color32::from_black_alpha(150)).frame(frame).show(ctx, |ui| {
+        ui.set_width(680.0);
+        ui.label(RichText::new("Notes of the case").font(theme::font(20.0)).color(theme::TEXT).strong());
+        ui.label(RichText::new("What you know so far: the alert that started it, what each host turned out to be, what is left to check. Kept in the case file, next to its evidence and its views.").font(theme::font(12.0)).color(theme::DIM));
+        ui.add_space(10.0);
+        egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+            ui.add(egui::TextEdit::multiline(&mut app.case_notes_edit).desired_rows(16).desired_width(f32::INFINITY).hint_text("2026-10-26 10:43 UTC: first entries written on DEV-SRV01 …"));
+        });
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            if primary(ui, "Save the notes", app.time, app.effects) {
+                actions.push(Action::SaveNotes);
+            }
+            if ghost(ui, "Cancel").clicked() {
+                close = true;
+            }
+        });
+    });
+    if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.notes_open = false;
     }
 }
 

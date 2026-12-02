@@ -263,6 +263,10 @@ struct Args {
     #[arg(long = "ui-options", help_heading = "Window")]
     ui_options: bool,
 
+    /// With --ui: open with the notes of the case shown
+    #[arg(long = "ui-notes", help_heading = "Window")]
+    ui_notes: bool,
+
     /// With --ui and evidence (-f / -d): start reading it as the window opens, without waiting for the Analyse button. A new case is then hunted with what the command line says (--baseline, --alpha, --carve, --known-good, --no-hunt), without asking
     #[arg(long = "ui-analyse", help_heading = "Window")]
     ui_analyse: bool,
@@ -977,6 +981,7 @@ fn main() -> Result<()> {
                 flagged: args.ui_flagged,
                 select: args.ui_select,
                 options: args.ui_options,
+                notes: args.ui_notes,
                 add: args.directory.iter().map(|d| (d.clone(), true)).chain(args.file.iter().map(|f| (f.clone(), false))).collect(),
                 analyse: args.ui_analyse,
                 settings: Some(faramir::case::Settings {

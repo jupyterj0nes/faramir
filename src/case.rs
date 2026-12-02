@@ -12,6 +12,11 @@
 //! The timeline is the product, the case is its source: the CSV can be opened,
 //! marked and moved on its own, and the analyst's verdict and notes in it are
 //! carried onto the next one written.
+//!
+//! One file, and each writer keeps to its own keys: whatever faramir finds in
+//! a case and does not know (a key the window wrote, or another tool, or a
+//! later faramir) it writes back as it was. [`set_key`] writes one key and
+//! leaves every other as it is.
 
 use std::path::{Path, PathBuf};
 
@@ -224,12 +229,49 @@ pub struct Case {
     pub settings: Settings,
     pub evidence: Vec<Evidence>,
     pub last_run: Option<RunSummary>,
+    /// Every other key of the file, kept as it was read: what the window keeps
+    /// there (`views`, `notes`, `window`), what another tool does.
+    #[serde(flatten)]
+    pub other: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Default for Case {
     fn default() -> Self {
-        Case { faramir_case: CASE_FORMAT, name: String::new(), created: String::new(), timeline: String::new(), settings: Settings::default(), evidence: Vec::new(), last_run: None }
+        Case {
+            faramir_case: CASE_FORMAT,
+            name: String::new(),
+            created: String::new(),
+            timeline: String::new(),
+            settings: Settings::default(),
+            evidence: Vec::new(),
+            last_run: None,
+            other: serde_json::Map::new(),
+        }
     }
+}
+
+/// The keys of a case that are faramir's own: [`set_key`] does not write them.
+pub const OWN_KEYS: [&str; 7] = ["faramir_case", "name", "created", "timeline", "settings", "evidence", "last_run"];
+
+/// One key of the case at `path` that is not faramir's own.
+pub fn get_key(path: &Path, key: &str) -> Option<serde_json::Value> {
+    Case::load(path).ok()?.other.remove(key).filter(|v| !v.is_null())
+}
+
+/// Writes one key of the case at `path`, leaving every other key as it is. A
+/// null takes the key out. The case must be there, and the key not one of
+/// faramir's own.
+pub fn set_key(path: &Path, key: &str, value: serde_json::Value) -> Result<(), FaramirError> {
+    if OWN_KEYS.contains(&key) {
+        return Err(FaramirError::CaseWriteFailed(format!("{}: '{key}' is a key faramir itself keeps", path.display())));
+    }
+    let mut case = Case::load(path)?;
+    if value.is_null() {
+        case.other.remove(key);
+    } else {
+        case.other.insert(key.to_string(), value);
+    }
+    case.save(path)
 }
 
 /// Now, UTC, as the case writes its dates.
@@ -466,6 +508,42 @@ mod tests {
         assert_eq!(events.len(), 3);
         assert_eq!(events[2].commandline.as_deref(), Some("c:\\c \"quoted\" ñ.exe"));
         assert_eq!(back.rows(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_the_case_does_not_know_is_written_back() {
+        let dir = temp("other_keys");
+        let path = dir.join("lab.faramir");
+        std::fs::write(
+            &path,
+            r#"{"faramir_case": 1, "name": "lab", "timeline": "lab.csv", "agentc00pr": {"case": "D:/cases/x"}, "views": [1, 2], "evidence": [{"path": "/e/a.zip"}]}"#,
+        )
+        .unwrap();
+        // read, changed and saved as a run does
+        let mut c = Case::load(&path).unwrap();
+        assert_eq!(c.other.len(), 2);
+        c.add("/e/b.zip", false);
+        c.settings.baseline = Some("2026-10-20".into());
+        c.save(&path).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(v["agentc00pr"]["case"], "D:/cases/x");
+        assert_eq!(v["views"], serde_json::json!([1, 2]));
+        assert_eq!(v["evidence"].as_array().unwrap().len(), 2);
+
+        // one key written, the others as they were
+        set_key(&path, "notes", serde_json::json!("seen on the 26th")).unwrap();
+        set_key(&path, "views", serde_json::json!({"saved": []})).unwrap();
+        assert_eq!(get_key(&path, "notes"), Some(serde_json::json!("seen on the 26th")));
+        assert_eq!(get_key(&path, "agentc00pr"), Some(serde_json::json!({"case": "D:/cases/x"})));
+        let c = Case::load(&path).unwrap();
+        assert_eq!((c.evidence.len(), c.settings.baseline.as_deref(), c.other.len()), (2, Some("2026-10-20"), 3));
+        // a null takes it out; faramir's own keys are not written this way
+        set_key(&path, "notes", serde_json::Value::Null).unwrap();
+        assert_eq!(get_key(&path, "notes"), None);
+        assert_eq!(set_key(&path, "evidence", serde_json::json!([])).unwrap_err().code(), "ERR_CASE_WRITE_FAILED");
+        assert_eq!(Case::load(&path).unwrap().evidence.len(), 2);
+        assert_eq!(set_key(&dir.join("none.faramir"), "notes", serde_json::json!("x")).unwrap_err().code(), "ERR_CASE_UNREADABLE");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

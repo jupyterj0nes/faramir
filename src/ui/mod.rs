@@ -18,7 +18,13 @@ use std::sync::Arc;
 use egui::Color32;
 
 use crate::case::{Case, Settings};
-use data::{Filter, Timeline};
+use data::{Filter, SavedView, Timeline};
+
+/// The keys of the case file the window keeps: the analyst's views, the notes
+/// of the case, and how the window was left.
+const KEY_VIEWS: &str = "views";
+const KEY_NOTES: &str = "notes";
+const KEY_WINDOW: &str = "window";
 
 /// How the window is started.
 #[derive(Debug, Clone, Default)]
@@ -41,6 +47,8 @@ pub struct StartOptions {
     pub select: Option<usize>,
     /// Open the options of the case.
     pub options: bool,
+    /// Open the notes of the case.
+    pub notes: bool,
     /// Evidence put on the list as the window opens (path, given as a folder).
     pub add: Vec<(String, bool)>,
     /// Start the analysis as the window opens, with the options it was given.
@@ -108,6 +116,11 @@ pub(crate) enum Action {
     Reveal,
     ToggleEffects,
     ToggleOrder,
+    ApplyView(SavedView),
+    SaveView(String),
+    DeleteView(String),
+    OpenNotes,
+    SaveNotes,
 }
 
 pub struct App {
@@ -141,6 +154,17 @@ pub struct App {
     pub(crate) scroll_to: Option<usize>,
     /// The rows of the table by score, highest first, not by time.
     pub(crate) by_score: bool,
+    /// The analyst's views of this case.
+    pub(crate) views: Vec<SavedView>,
+    pub(crate) view_name: String,
+    /// The notes of the case, as kept and as being written.
+    pub(crate) case_notes: String,
+    pub(crate) case_notes_edit: String,
+    pub(crate) notes_open: bool,
+    /// How the window was when the case was opened: written back only when it changed.
+    left_as: Option<serde_json::Value>,
+    /// The command line asked for a view: the one the case was left in is not put back.
+    asked_view: bool,
     shot: Option<PathBuf>,
     shot_after: Option<f64>,
     start_analyse: bool,
@@ -181,6 +205,13 @@ impl App {
             toast: None,
             scroll_to: None,
             by_score: false,
+            views: Vec::new(),
+            view_name: String::new(),
+            case_notes: String::new(),
+            case_notes_edit: String::new(),
+            notes_open: start.notes,
+            left_as: None,
+            asked_view: start.view.is_some() || start.flagged || start.search.is_some() || start.select.is_some(),
             shot: start.shot,
             shot_after: start.shot_after,
             start_analyse: start.analyse,
@@ -225,9 +256,68 @@ impl App {
         self.toast = Some((text.into(), self.time, color));
     }
 
+    /// How the window is now, as the case keeps it.
+    fn window_state(&self) -> serde_json::Value {
+        serde_json::json!({ "filter": self.filter, "by_score": self.by_score, "view": if self.view == View::Timeline { "timeline" } else { "overview" } })
+    }
+
+    /// The case remembers how the window was left: its filter, its order, its
+    /// view. Written when it changed, and never while a run is writing the case.
+    pub(crate) fn remember(&mut self) {
+        let (Some(path), Some(_)) = (self.case_path.clone(), self.case.as_ref()) else { return };
+        let now = self.window_state();
+        if self.busy() || self.left_as.as_ref() == Some(&now) {
+            return;
+        }
+        if crate::case::set_key(&path, KEY_WINDOW, now.clone()).is_ok() {
+            self.left_as = Some(now);
+        }
+    }
+
+    /// What the window keeps in the case, read from it.
+    fn window_from_case(&mut self) {
+        let Some(c) = self.case.as_ref() else { return };
+        self.views = c.other.get(KEY_VIEWS).and_then(|v| v.get("saved")).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        self.case_notes = c.other.get(KEY_NOTES).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        self.case_notes_edit = self.case_notes.clone();
+        let left = c.other.get(KEY_WINDOW).cloned();
+        if let (Some(w), false) = (&left, self.asked_view) {
+            if let Some(f) = w.get("filter").and_then(|f| serde_json::from_value::<Filter>(f.clone()).ok()) {
+                self.filter = f;
+            }
+            self.by_score = w.get("by_score").and_then(|b| b.as_bool()).unwrap_or(false);
+            self.view = if w.get("view").and_then(|v| v.as_str()) == Some("timeline") { View::Timeline } else { View::Overview };
+        }
+        self.left_as = left;
+    }
+
+    fn write_key(&mut self, key: &str, value: serde_json::Value) -> bool {
+        let Some(path) = self.case_path.clone() else { return false };
+        if self.busy() {
+            self.say("a run is writing the case: do this when it ends", theme::AMBER);
+            return false;
+        }
+        match crate::case::set_key(&path, key, value.clone()) {
+            Ok(()) => {
+                if let Some(c) = self.case.as_mut() {
+                    c.other.insert(key.to_string(), value);
+                }
+                true
+            }
+            Err(e) => {
+                self.say(e.to_string(), theme::EMBER);
+                false
+            }
+        }
+    }
+
     /// Opens the case at `path`, or takes the path for a case to be made.
     pub(crate) fn open_case(&mut self, path: &Path) {
         self.case_path = Some(path.to_path_buf());
+        self.views.clear();
+        self.case_notes.clear();
+        self.case_notes_edit.clear();
+        self.left_as = None;
         self.queued.clear();
         self.live.clear();
         self.selected = None;
@@ -236,6 +326,7 @@ impl App {
                 Ok(c) => {
                     self.case = Some(c);
                     self.options_from_case();
+                    self.window_from_case();
                     self.load_timeline();
                 }
                 Err(e) => {
@@ -443,9 +534,9 @@ impl App {
                 if !stopped && code != Some(1) {
                     self.queued.clear();
                 }
-                let keep = (self.filter.clone(), self.view);
+                let keep = (self.filter.clone(), self.view, self.by_score);
                 self.open_case(&p);
-                (self.filter, self.view) = keep;
+                (self.filter, self.view, self.by_score) = keep;
                 self.refilter();
             }
             self.live.clear();
@@ -499,6 +590,8 @@ impl App {
                     return;
                 }
                 if let Some(p) = rfd::FileDialog::new().set_title("Open a case").add_filter("faramir case", &[crate::case::CASE_EXTENSION]).pick_file() {
+                    self.remember();
+                    self.asked_view = false;
                     self.open_case(&p);
                 }
             }
@@ -597,6 +690,52 @@ impl App {
                 }
             }
             Action::ToggleEffects => self.effects = !self.effects,
+            Action::ApplyView(v) => {
+                self.filter = v.filter;
+                self.by_score = v.by_score;
+                self.refilter();
+                self.scroll_to = Some(0);
+            }
+            Action::SaveView(name) => {
+                let name = name.trim().to_string();
+                if name.is_empty() {
+                    self.say("give the view a name", theme::AMBER);
+                    return;
+                }
+                let mut views = self.views.clone();
+                views.retain(|v| v.name != name);
+                views.push(SavedView { name: name.clone(), filter: self.filter.clone(), by_score: self.by_score });
+                if self.write_key(KEY_VIEWS, serde_json::json!({ "saved": views })) {
+                    self.views = views;
+                    self.view_name.clear();
+                    self.say(format!("view \"{name}\" kept in the case"), theme::ACCENT);
+                }
+            }
+            Action::DeleteView(name) => {
+                let mut views = self.views.clone();
+                views.retain(|v| v.name != name);
+                if self.write_key(KEY_VIEWS, serde_json::json!({ "saved": views })) {
+                    self.views = views;
+                }
+            }
+            Action::OpenNotes => {
+                self.case_notes_edit = self.case_notes.clone();
+                self.notes_open = true;
+            }
+            Action::SaveNotes => {
+                let text = self.case_notes_edit.trim_end().to_string();
+                let value = if text.is_empty() { serde_json::Value::Null } else { serde_json::Value::String(text.clone()) };
+                if self.write_key(KEY_NOTES, value) {
+                    if text.is_empty() {
+                        if let Some(c) = self.case.as_mut() {
+                            c.other.remove(KEY_NOTES);
+                        }
+                    }
+                    self.case_notes = text;
+                    self.notes_open = false;
+                    self.say("notes kept in the case", theme::ACCENT);
+                }
+            }
             Action::ToggleOrder => {
                 self.by_score = !self.by_score;
                 let grown = self.grown_from;
@@ -655,6 +794,13 @@ impl App {
         });
         if self.options_open {
             views::options(self, &ctx, &mut actions);
+        }
+        if self.notes_open {
+            views::notes(self, &ctx, &mut actions);
+        }
+        // closing the window: the case remembers how it was left
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.remember();
         }
         views::overlays(self, &ctx);
 
