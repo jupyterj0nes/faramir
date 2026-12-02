@@ -1,0 +1,239 @@
+//! `--case`: evidence added to a case is read once, the hunt runs over the
+//! rows of the whole case, and the timeline is the one a single run over all
+//! the evidence gives.
+mod common;
+use common::*;
+use std::path::{Path, PathBuf};
+
+use faramir::case::{Case, Status};
+
+const RUN: &str = r"Microsoft\Windows\CurrentVersion\Run";
+
+fn run(args: &[&str]) -> (i32, String, String) {
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_faramir")).args(args).output().expect("run faramir");
+    (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).to_string(), String::from_utf8_lossy(&o.stderr).to_string())
+}
+
+/// A Windows host: a folder with a SOFTWARE hive and two Run values.
+fn host(d: &TempDir, name: &str, exe: &str) -> PathBuf {
+    let dir = d.mkdir(name);
+    let mut b = HiveBuilder::software();
+    b.sz(RUN, "Updater", exe).sz(RUN, "Shared", r"C:\Program Files\Common Files\svc.exe");
+    b.write(&dir.join("SOFTWARE"));
+    dir
+}
+
+fn s(p: &Path) -> String {
+    p.display().to_string()
+}
+
+fn rows(csv: &Path) -> Vec<Vec<String>> {
+    let mut r = csv::ReaderBuilder::new().has_headers(true).from_path(csv).unwrap();
+    r.records().map(|x| x.unwrap().iter().map(|f| f.to_string()).collect()).collect()
+}
+
+fn events(out: &str) -> Vec<serde_json::Value> {
+    out.lines().map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("not JSON ({e}): {l}"))).collect()
+}
+
+#[test]
+fn evidence_added_later_gives_the_timeline_of_one_run_over_all_of_it() {
+    let d = TempDir::new("case_add");
+    let a = host(&d, "WS01", r"C:\Users\Public\a.exe");
+    let b = host(&d, "WS02", r"C:\Program Files\Vendor\tray.exe");
+    let c = host(&d, "WS03", r"C:\Windows\Temp\x.exe");
+    let case = d.join("lab");
+
+    // the case is made with one host, then the two others are added one at a time
+    let (code, out, err) = run(&["--case", &s(&case), "-d", &s(&a), "--silent"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let file = d.join("lab.faramir");
+    let timeline = d.join("lab.csv");
+    assert!(file.is_file() && timeline.is_file());
+    let one = rows(&timeline);
+    assert_eq!(one.len(), 2);
+    assert!(one.iter().all(|r| r[1] == "WS01"));
+
+    for more in [&b, &c] {
+        let (code, out, err) = run(&["--case", &s(&file), "-d", &s(more), "--silent"]);
+        assert_eq!(code, 0, "{out}{err}");
+    }
+    let saved = Case::load(&file).unwrap();
+    assert_eq!(saved.evidence.len(), 3);
+    assert!(saved.evidence.iter().all(|e| e.status == Status::Done && e.rows.len() == 2 && e.is_dir));
+    assert_eq!(saved.evidence[2].hosts, vec!["WS03"]);
+    let last = saved.last_run.as_ref().unwrap();
+    assert_eq!((last.rows, last.hosts, last.read), (6, 3, 1), "the last run read only the piece added");
+
+    // the same three hosts in one ordinary run
+    let whole = d.join("whole.csv");
+    let (code, _, _) = run(&["-d", &s(&a), "-d", &s(&b), "-d", &s(&c), "-o", &s(&whole), "--silent"]);
+    assert_eq!(code, 0);
+    assert_eq!(std::fs::read(&timeline).unwrap(), std::fs::read(&whole).unwrap(), "the case's timeline is the single run's, byte for byte");
+
+    // what is on the three hosts is habitual; with one host nothing could say so
+    let shared: Vec<&Vec<String>> = rows(&timeline).leak().iter().filter(|r| r[12].contains("svc.exe")).collect();
+    assert_eq!(shared.len(), 3);
+    assert!(shared.iter().all(|r| r[14] == "habitual"), "{shared:?}");
+    assert!(one.iter().all(|r| r[14] != "habitual"), "{one:?}");
+}
+
+#[test]
+fn a_piece_already_in_the_case_is_not_read_again() {
+    let d = TempDir::new("case_once");
+    let a = host(&d, "WS01", r"C:\Users\Public\a.exe");
+    let b = host(&d, "WS02", r"C:\Users\Public\b.exe");
+    let case = s(&d.join("lab.faramir"));
+    assert_eq!(run(&["--case", &case, "-d", &s(&a), "--progress-json"]).0, 0);
+
+    // given again with a new one: one piece to read
+    let (code, out, _) = run(&["--case", &case, "-d", &s(&a), "-d", &s(&b), "--progress-json"]);
+    assert_eq!(code, 0, "{out}");
+    let ev = events(&out);
+    let names: Vec<&str> = ev.iter().map(|e| e["event"].as_str().unwrap()).collect();
+    assert_eq!(names, vec!["start", "target_start", "target_done", "evidence_done", "hunt", "written", "end"], "{out}");
+    assert_eq!((ev[0]["evidence"].as_u64(), ev[0]["added"].as_u64(), ev[0]["to_read"].as_array().map(|a| a.len())), (Some(2), Some(1), Some(1)));
+    assert!(ev[0]["to_read"][0].as_str().unwrap().ends_with("WS02"));
+    assert_eq!((ev[3]["rows"].as_u64(), ev[3]["status"].as_str()), (Some(2), Some("done")));
+    assert_eq!((ev[4]["rows"].as_u64(), ev[4]["hosts"].as_u64()), (Some(4), Some(2)));
+    assert_eq!(ev[6]["ok"].as_bool(), Some(true));
+
+    // nothing new: nothing is read, the timeline is hunted and written again
+    let (code, out, _) = run(&["--case", &case, "--progress-json"]);
+    assert_eq!(code, 0);
+    let names: Vec<String> = events(&out).iter().map(|e| e["event"].as_str().unwrap().to_string()).collect();
+    assert_eq!(names, vec!["start", "hunt", "written", "end"], "{out}");
+
+    // --reanalyse reads them all
+    let (_, out, _) = run(&["--case", &case, "--reanalyse", "--progress-json"]);
+    assert_eq!(events(&out)[0]["to_read"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn the_case_remembers_how_it_is_hunted() {
+    let d = TempDir::new("case_settings");
+    let a = host(&d, "WS01", r"C:\Users\Public\a.exe");
+    let case = s(&d.join("lab.faramir"));
+    let file = d.join("lab.faramir");
+    assert_eq!(run(&["--case", &case, "-d", &s(&a), "--baseline", "2026-10-20", "--alpha", "0.01", "--silent"]).0, 0);
+    let c = Case::load(&file).unwrap();
+    assert_eq!((c.settings.baseline.as_deref(), c.settings.alpha, c.settings.no_hunt, c.settings.carve), (Some("2026-10-20"), 0.01, false, false));
+
+    // a run that says nothing of them keeps them
+    assert_eq!(run(&["--case", &case, "--silent"]).0, 0);
+    let c = Case::load(&file).unwrap();
+    assert_eq!((c.settings.baseline.as_deref(), c.settings.alpha), (Some("2026-10-20"), 0.01));
+
+    // --no-hunt empties the three columns, --hunt fills them again
+    assert_eq!(run(&["--case", &case, "--no-hunt", "--silent"]).0, 0);
+    assert!(Case::load(&file).unwrap().settings.no_hunt);
+    assert!(rows(&d.join("lab.csv")).iter().all(|r| r[14].is_empty() && r[15].is_empty()));
+    assert_eq!(run(&["--case", &case, "--hunt", "--baseline", "none", "--carve", "--silent"]).0, 0);
+    let c = Case::load(&file).unwrap();
+    assert_eq!((c.settings.no_hunt, c.settings.baseline.as_deref(), c.settings.carve), (false, None, true));
+    assert!(rows(&d.join("lab.csv")).iter().all(|r| !r[14].is_empty()));
+    assert!(c.evidence[0].carved, "read again with the carving asked for");
+    assert_eq!(run(&["--case", &case, "--no-carve", "--silent"]).0, 0);
+    assert!(!Case::load(&file).unwrap().settings.carve);
+
+    // a date or an alpha that cannot be: said, and the case is left as it was
+    let before = std::fs::read(&file).unwrap();
+    let (code, _, err) = run(&["--case", &case, "--baseline", "yesterday"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("ERR_HUNT_BASELINE_INVALID") || err.contains("Baseline date not understood"), "{err}");
+    let (code, _, _) = run(&["--case", &case, "--alpha", "3"]);
+    assert_eq!(code, 1);
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+}
+
+#[test]
+fn the_verdict_and_notes_of_the_timeline_survive_a_new_piece() {
+    let d = TempDir::new("case_marks");
+    let a = host(&d, "WS01", r"C:\Users\Public\a.exe");
+    let b = host(&d, "WS02", r"C:\Users\Public\b.exe");
+    let case = s(&d.join("lab.faramir"));
+    let timeline = d.join("lab.csv");
+    assert_eq!(run(&["--case", &case, "-d", &s(&a), "--silent"]).0, 0);
+
+    // the analyst marks a row in the timeline (as the window or agentc00pr does)
+    let text = std::fs::read_to_string(&timeline).unwrap();
+    let mut lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
+    let i = lines.iter().position(|l| l.contains("a.exe")).unwrap();
+    let cut = lines[i].rfind(",,").unwrap();
+    lines[i] = format!("{},malicious,\"seen in the alert, see ticket\"", &lines[i][..cut]);
+    std::fs::write(&timeline, lines.join("\n") + "\n").unwrap();
+
+    assert_eq!(run(&["--case", &case, "-d", &s(&b), "--silent"]).0, 0);
+    let after = rows(&timeline);
+    assert_eq!(after.len(), 4);
+    let marked: Vec<&Vec<String>> = after.iter().filter(|r| !r[17].is_empty()).collect();
+    assert_eq!(marked.len(), 1);
+    assert!(marked[0][12].contains("a.exe"));
+    assert_eq!((marked[0][17].as_str(), marked[0][18].as_str()), ("malicious", "seen in the alert, see ticket"));
+}
+
+#[test]
+fn evidence_is_taken_out_and_what_cannot_be_read_is_said() {
+    let d = TempDir::new("case_remove");
+    let a = host(&d, "WS01", r"C:\Users\Public\a.exe");
+    let b = host(&d, "WS02", r"C:\Users\Public\b.exe");
+    let case = s(&d.join("lab.faramir"));
+    let file = d.join("lab.faramir");
+    assert_eq!(run(&["--case", &case, "-d", &s(&a), "-d", &s(&b), "--silent"]).0, 0);
+
+    // out by name: its rows leave the timeline, the folder stays where it is
+    assert_eq!(run(&["--case", &case, "--remove", "WS01", "--silent"]).0, 0);
+    let c = Case::load(&file).unwrap();
+    assert_eq!(c.evidence.len(), 1);
+    assert!(rows(&d.join("lab.csv")).iter().all(|r| r[1] == "WS02"));
+    assert!(a.join("SOFTWARE").is_file());
+    let (code, _, err) = run(&["--case", &case, "--remove", "WS01"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("No such evidence"), "{err}");
+
+    // a piece that is not there: the run says so, keeps it as failed and ends with 2
+    let (code, out, _) = run(&["--case", &case, "-f", &s(&d.join("gone.E01")), "--progress-json"]);
+    assert_eq!(code, 2, "{out}");
+    let c = Case::load(&file).unwrap();
+    assert_eq!((c.evidence.len(), c.evidence[1].status), (2, Status::Failed));
+    assert_eq!(c.evidence[1].diagnostics[0].code, "ERR_CLI_PATH_NOT_FOUND");
+    assert_eq!(events(&out).last().unwrap()["failed"].as_u64(), Some(1));
+    assert_eq!(rows(&d.join("lab.csv")).len(), 2, "the timeline of what could be read is written all the same");
+
+    // evidence read once and moved away since: its rows are kept
+    std::fs::rename(&b, d.join("moved")).unwrap();
+    assert_eq!(run(&["--case", &case, "--remove", "gone.E01", "--reanalyse", "--silent"]).0, 0);
+    let c = Case::load(&file).unwrap();
+    assert_eq!((c.evidence.len(), c.evidence[0].status, c.evidence[0].rows.len()), (1, Status::Done, 2));
+    assert!(c.last_run.unwrap().diagnostics.iter().any(|x| x.code == "ERR_CASE_EVIDENCE_MISSING"));
+}
+
+#[test]
+fn what_only_a_case_understands_asks_for_one() {
+    let d = TempDir::new("case_flags");
+    for flag in [vec!["--remove", "x"], vec!["--reanalyse"], vec!["--no-carve"], vec!["--hunt"], vec!["--progress-json"]] {
+        let mut args = vec!["-d", "."];
+        args.extend(flag.iter().copied());
+        let (code, _, err) = run(&args);
+        assert_eq!(code, 1, "{flag:?}");
+        assert!(err.contains("ERR_CASE_FLAG_NEEDS_CASE") || err.contains("Only with --case"), "{flag:?}: {err}");
+    }
+    // a new case with nothing in it, and a file that is not a case
+    let (code, _, err) = run(&["--case", &s(&d.join("empty"))]);
+    assert_eq!(code, 1);
+    assert!(err.contains("needs evidence"), "{err}");
+    assert!(!d.join("empty.faramir").exists());
+    d.write("notes.faramir", b"not a case");
+    let (code, out, err) = run(&["--case", &s(&d.join("notes.faramir")), "-d", ".", "--progress-json"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("Case could not be opened"), "{err}");
+    let last = events(&out).pop().unwrap();
+    assert_eq!((last["event"].as_str(), last["ok"].as_bool(), last["code"].as_str()), (Some("end"), Some(false), Some("ERR_CASE_UNREADABLE")));
+    // -o says where the timeline goes, and the case remembers it
+    let a = host(&d, "WS01", r"C:\Users\Public\a.exe");
+    let out = d.join("elsewhere.csv");
+    assert_eq!(run(&["--case", &s(&d.join("o")), "-d", &s(&a), "-o", &s(&out), "--silent"]).0, 0);
+    assert!(out.is_file() && !d.join("o.csv").exists());
+    assert_eq!(run(&["--case", &s(&d.join("o")), "--silent"]).0, 0);
+    assert!(!d.join("o.csv").exists());
+}

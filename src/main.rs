@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use clap::{Parser, ValueEnum};
+use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum};
 
 use faramir::windows::{self, diag, HiveSet, TechniqueId};
 use faramir::{carve, csv_out, event, ingest, parsers};
@@ -205,6 +205,30 @@ struct Args {
     /// the same whatever the number.
     #[arg(long = "jobs", value_name = "N")]
     jobs: Option<usize>,
+
+    /// Work on a case: a file `<CASE>.faramir` that remembers the evidence given so far, the rows each piece gave and how the timeline is hunted, and writes the timeline `<CASE>.csv` beside it (or where -o says). The file is created the first time. Evidence given with -f / -d is ADDED to the case: only the pieces not read yet are read, then the hunt runs again over the rows of every piece (one more host changes what is said of the others) and the timeline is written anew, keeping the verdict and notes already in it. With no -f / -d the case is hunted and written again, which is how a new --baseline, --alpha or --known-good is applied without reading any evidence. --baseline, --alpha, --known-good, --carve and --no-hunt are remembered in the case: give them once
+    #[arg(long = "case", value_name = "CASE", help_heading = "Cases")]
+    case: Option<PathBuf>,
+
+    /// With --case: take a piece of evidence, and its rows, out of the case. Named by its path, or by its file name when only one piece has it. Repeatable. The evidence itself is not touched
+    #[arg(long = "remove", value_name = "EVIDENCE", help_heading = "Cases")]
+    remove: Vec<String>,
+
+    /// With --case: read every piece of evidence of the case again, not only the new ones (after a faramir update that reads more, or when the evidence changed)
+    #[arg(long = "reanalyse", help_heading = "Cases")]
+    reanalyse: bool,
+
+    /// With --case: stop carving (undoes a --carve the case remembers). The rows already carved stay until the evidence is read again with --reanalyse
+    #[arg(long = "no-carve", conflicts_with = "carve", help_heading = "Cases")]
+    no_carve: bool,
+
+    /// With --case: hunt again (undoes a --no-hunt the case remembers)
+    #[arg(long = "hunt", conflicts_with = "no_hunt", help_heading = "Cases")]
+    hunt: bool,
+
+    /// With --case: print what the run is doing as one JSON object per line on standard output (`start`, `target_start`, `target_done`, `evidence_done`, `hunt`, `written`, `end`), and nothing else. It is what the window (--ui) reads; a script can read it too
+    #[arg(long = "progress-json", help_heading = "Cases")]
+    progress_json: bool,
 
     /// Action to perform
     #[arg(default_value = "all")]
@@ -527,6 +551,323 @@ fn process_target(target: &Target, args: &Args, counts: Counts) -> TargetResult 
     TargetResult { events, diagnostics: diag::drain(), carved_file }
 }
 
+/// By time, and rows of the same instant always in the same order (the order
+/// the evidence was walked in depends on the file system it sits on).
+fn sort_events(events: &mut [event::Event]) {
+    events.sort_by(|a, b| {
+        (&a.timestamp, &a.computer, &a.artifact, &a.source_file, &a.commandline, &a.processname).cmp(&(&b.timestamp, &b.computer, &b.artifact, &b.source_file, &b.commandline, &b.processname))
+    });
+}
+
+/// The hunt reads every row: one it cannot take must not cost the timeline.
+fn hunt_rows(events: &[event::Event], settings: &faramir::hunt::HuntSettings) -> (Vec<faramir::hunt::Verdict>, faramir::hunt::HuntReport) {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| faramir::hunt::evaluate(events, settings))) {
+        Ok(r) => r,
+        Err(payload) => {
+            diag::record(faramir::errors::FaramirError::WorkerPanicked(format!("the hunt: {}; the timeline is written without hunt columns", diag::panic_message(&payload))));
+            (Vec::new(), Default::default())
+        }
+    }
+}
+
+/// One line of `--progress-json`.
+fn progress(on: bool, value: serde_json::Value) {
+    if on {
+        use std::io::Write;
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{value}");
+        let _ = out.flush();
+    }
+}
+
+/// A fatal mistake in how the case was asked for: said, and the run ends.
+fn case_fatal(json: bool, e: faramir::errors::FaramirError) -> ! {
+    eprintln!("{e}");
+    progress(json, serde_json::json!({"event": "end", "ok": false, "code": e.code(), "error": e.to_string()}));
+    std::process::exit(1);
+}
+
+/// `--case`: the evidence given is added to the case, what has not been read
+/// is read, the rows of the whole case are hunted and the timeline written.
+fn run_case(mut args: Args, alpha_given: bool) -> Result<()> {
+    use faramir::case::{absolute, Case, RunSummary, Status};
+    use faramir::errors::{FaramirError, Severity};
+
+    let json = args.progress_json;
+    if json {
+        args.silent = true;
+        diag::set_quiet(true);
+    }
+    let silent = args.silent;
+    let started = std::time::Instant::now();
+    let case_path = Case::file_for(args.case.as_ref().expect("run_case is called with --case"));
+    let (mut case, new) = match Case::open_or_new(&case_path) {
+        Ok(c) => c,
+        Err(e) => case_fatal(json, e),
+    };
+
+    // ── what the command line changes in the case ──
+    if let Some(b) = args.baseline.as_deref() {
+        if b.trim().eq_ignore_ascii_case("none") {
+            case.settings.baseline = None;
+        } else if let Err(e) = faramir::hunt::parse_baseline(b) {
+            case_fatal(json, e);
+        } else {
+            case.settings.baseline = Some(b.trim().to_string());
+        }
+    }
+    if alpha_given {
+        match faramir::hunt::validate_alpha(args.alpha) {
+            Ok(a) => case.settings.alpha = a,
+            Err(e) => case_fatal(json, e),
+        }
+    }
+    if args.carve {
+        case.settings.carve = true;
+    }
+    if args.no_carve {
+        case.settings.carve = false;
+    }
+    if args.no_hunt {
+        case.settings.no_hunt = true;
+    }
+    if args.hunt {
+        case.settings.no_hunt = false;
+    }
+    if !args.known_good.is_empty() {
+        let none = args.known_good.len() == 1 && args.known_good[0].to_string_lossy().eq_ignore_ascii_case("none");
+        case.settings.known_good = if none { Vec::new() } else { args.known_good.iter().map(|p| absolute(&p.to_string_lossy())).collect() };
+    }
+    if let Some(o) = args.output.as_ref().or(args.csv_output.as_ref()) {
+        let o = if o.is_dir() { o.join(format!("{}.csv", case.name)) } else { o.clone() };
+        case.timeline = absolute(&o.to_string_lossy());
+    }
+    for r in &args.remove {
+        if let Err(e) = case.remove(r) {
+            case_fatal(json, e);
+        }
+    }
+    let mut added = 0usize;
+    let mut dirs = args.directory.clone();
+    if let Some(se) = &args.source_evidence {
+        dirs.push(se.to_string_lossy().to_string());
+    }
+    for d in &dirs {
+        added += case.add(d, true) as usize;
+    }
+    for f in &args.file {
+        added += case.add(f, false) as usize;
+    }
+    if new && case.evidence.is_empty() {
+        case_fatal(json, FaramirError::CliNoTarget(format!("{}: a new case needs evidence (-f / -d)", case_path.display())));
+    }
+
+    // ── what has to be read ──
+    let mut todo: Vec<usize> = Vec::new();
+    let mut run_diagnostics: Vec<FaramirError> = Vec::new();
+    for (i, e) in case.evidence.iter_mut().enumerate() {
+        if !(args.reanalyse || e.needs_reading(&case.settings)) {
+            continue;
+        }
+        if Path::new(&e.path).exists() {
+            todo.push(i);
+        } else if e.status == Status::Done {
+            // read once and no longer there: its rows are what the case has
+            run_diagnostics.push(diag::record(FaramirError::CaseEvidenceMissing(format!("{}: not read again, the rows it gave on {} are kept", e.path, e.analysed))));
+        } else {
+            let missing = FaramirError::CliPathNotFound(e.path.clone());
+            if !silent {
+                eprintln!("{missing}");
+            }
+            e.set_result(&[], &[missing], true, false, 0.0);
+        }
+    }
+
+    // every target of every piece to read, numbered across the whole run (the
+    // number names the staging folder of the target)
+    let mut targets: Vec<Target> = Vec::new();
+    let mut owner: Vec<usize> = Vec::new();
+    let (mut n_images, mut n_archives, mut n_files) = (0usize, 0usize, 0usize);
+    for &i in &todo {
+        let e = &case.evidence[i];
+        let one = [e.path.clone()];
+        let (d_dirs, d_files, archives, images) = if e.is_dir { ingest::discover_evidence_targets(Some(&one), None) } else { ingest::discover_evidence_targets(None, Some(&one)) };
+        let before = targets.len();
+        for p in images {
+            targets.push(Target::Image(n_images, p));
+            n_images += 1;
+        }
+        for p in archives {
+            targets.push(Target::Archive(n_archives, p));
+            n_archives += 1;
+        }
+        targets.extend(d_dirs.into_iter().map(Target::Dir));
+        for p in d_files {
+            targets.push(Target::File(n_files, p));
+            n_files += 1;
+        }
+        owner.extend(std::iter::repeat_n(i, targets.len() - before));
+    }
+    let jobs = match args.jobs {
+        Some(0) | None => faramir::jobs::default_jobs(),
+        Some(n) => n,
+    };
+    if !silent {
+        println!("⚔️  Faramir v{} - case {}", env!("CARGO_PKG_VERSION"), case_path.display());
+        println!("==================================================");
+        println!(
+            "🗂️  {} piece(s) of evidence in the case ({} added now), {} to read ({} target(s), {} worker(s))",
+            case.evidence.len(),
+            added,
+            todo.len(),
+            targets.len(),
+            jobs.min(targets.len().max(1))
+        );
+    }
+    progress(
+        json,
+        serde_json::json!({"event": "start", "case": case_path.to_string_lossy(), "evidence": case.evidence.len(), "added": added,
+            "to_read": todo.iter().map(|&i| case.evidence[i].path.clone()).collect::<Vec<_>>(), "targets": targets.len()}),
+    );
+
+    args.carve = case.settings.carve;
+    let counts = Counts { images: n_images, archives: n_archives };
+    let outcomes = faramir::jobs::run_all(&targets, jobs, |n, t| {
+        let evidence = &case.evidence[owner[n]].path;
+        progress(json, serde_json::json!({"event": "target_start", "evidence": evidence, "target": t.label()}));
+        let clock = std::time::Instant::now();
+        let r = process_target(t, &args, counts);
+        let seconds = clock.elapsed().as_secs_f64();
+        progress(json, serde_json::json!({"event": "target_done", "evidence": evidence, "target": t.label(), "rows": r.events.len(), "seconds": (seconds * 10.0).round() / 10.0}));
+        (r, seconds)
+    });
+
+    // what each piece gave, put in place of what the case had of it
+    struct Read {
+        events: Vec<event::Event>,
+        diagnostics: Vec<FaramirError>,
+        panicked: bool,
+        seconds: f64,
+    }
+    let mut read: std::collections::BTreeMap<usize, Read> = todo.iter().map(|&i| (i, Read { events: Vec::new(), diagnostics: Vec::new(), panicked: false, seconds: 0.0 })).collect();
+    for ((target, outcome), &i) in targets.iter().zip(outcomes).zip(&owner) {
+        let r = read.get_mut(&i).expect("every owner is a piece to read");
+        match outcome {
+            faramir::jobs::Outcome::Done((t, seconds)) => {
+                r.events.extend(t.events);
+                r.diagnostics.extend(t.diagnostics);
+                r.seconds += seconds;
+            }
+            faramir::jobs::Outcome::Panicked(msg, diagnostics) => {
+                r.diagnostics.extend(diagnostics);
+                r.diagnostics.push(FaramirError::WorkerPanicked(format!("{}: {msg}", target.label())));
+                r.panicked = true;
+            }
+        }
+    }
+    // pieces that could not be read in this run (the ones not found count too)
+    let mut failed = case.evidence.iter().enumerate().filter(|(i, e)| e.status == Status::Failed && !todo.contains(i)).count();
+    for (i, r) in read {
+        // nothing came out and an error says why: the piece was not read
+        let is_failed = r.panicked || (r.events.is_empty() && r.diagnostics.iter().any(|d| d.severity() == Severity::Error));
+        failed += is_failed as usize;
+        let e = &mut case.evidence[i];
+        e.set_result(&r.events, &r.diagnostics, is_failed, args.carve, r.seconds);
+        if !silent {
+            println!("  {} {}: {} row(s), {} error(s), {} warning(s), {:.1} s", if is_failed { "✖" } else { "✔" }, e.name(), e.rows.len(), e.errors(), e.warnings(), e.seconds);
+        }
+        progress(
+            json,
+            serde_json::json!({"event": "evidence_done", "evidence": e.path, "status": e.status.label(), "rows": e.rows.len(), "hosts": e.hosts,
+                "errors": e.errors(), "warnings": e.warnings(), "seconds": e.seconds}),
+        );
+    }
+
+    // ── the hunt over the rows of the whole case, and the timeline ──
+    let mut all_events = case.events();
+    sort_events(&mut all_events);
+    let baseline = case.settings.baseline.as_deref().and_then(|b| faramir::hunt::parse_baseline(b).ok());
+    let hunt_settings = faramir::hunt::HuntSettings {
+        enabled: !case.settings.no_hunt,
+        baseline,
+        alpha: case.settings.alpha,
+        known_good: case.settings.known_good.iter().map(PathBuf::from).collect(),
+    };
+    let (verdicts, report) = hunt_rows(&all_events, &hunt_settings);
+    progress(
+        json,
+        serde_json::json!({"event": "hunt", "rows": all_events.len(), "hosts": report.hosts, "significant": report.significant, "candidate": report.candidate,
+            "habitual": report.habitual, "baseline": report.baseline, "not_evaluated": report.not_evaluated}),
+    );
+    if !silent && hunt_settings.enabled {
+        println!(
+            "🎯 Hunt over the case: {} significant, {} candidate, {} habitual, {} not evaluated ({} host(s), alpha {}{})",
+            report.significant,
+            report.candidate,
+            report.habitual,
+            report.not_evaluated,
+            report.hosts,
+            hunt_settings.alpha,
+            hunt_settings.baseline.map(|b| format!(", baseline {}", b.format("%Y-%m-%d %H:%M:%S"))).unwrap_or_default()
+        );
+    }
+    let verdicts: &[faramir::hunt::Verdict] = if hunt_settings.enabled { &verdicts } else { &[] };
+
+    // the verdict and notes of the timeline being replaced go onto the new one
+    let timeline = case.timeline_path(&case_path);
+    let mut carry = args.carry_marks.clone();
+    if timeline.is_file() {
+        carry.push(timeline.clone());
+    }
+    let (marks, marks_errors) = faramir::hunt::Marks::load(&carry);
+    for e in marks_errors {
+        diag::record(e);
+    }
+    if let Some(dir) = timeline.parent().filter(|d| !d.as_os_str().is_empty()) {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let written = csv_out::export_timeline(&all_events, verdicts, &marks, &timeline, silent);
+    if let Err(e) = &written {
+        diag::record(FaramirError::OutCsvWriteError(format!("{}: {e}", timeline.display())));
+    }
+
+    run_diagnostics.extend(diag::drain());
+    let mut hosts: Vec<&str> = all_events.iter().map(|e| e.computer.as_str()).collect();
+    hosts.sort();
+    hosts.dedup();
+    case.last_run = Some(RunSummary {
+        when: faramir::case::now(),
+        faramir: env!("CARGO_PKG_VERSION").to_string(),
+        seconds: (started.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+        read: todo.len(),
+        rows: all_events.len(),
+        hosts: hosts.len(),
+        significant: report.significant,
+        candidate: report.candidate,
+        habitual: report.habitual,
+        baseline: report.baseline,
+        not_evaluated: report.not_evaluated,
+        diagnostics: run_diagnostics.iter().map(faramir::case::Diagnostic::of).collect(),
+    });
+    if let Err(e) = case.save(&case_path) {
+        case_fatal(json, e);
+    }
+    progress(json, serde_json::json!({"event": "written", "timeline": timeline.to_string_lossy(), "rows": all_events.len(), "marks": marks.len()}));
+    if !silent {
+        println!("📊 {} row(s) of {} piece(s) of evidence, {} host(s)", all_events.len(), case.evidence.len(), hosts.len());
+        println!("🗂️  Case: {}", case_path.display());
+    }
+    let ok = failed == 0 && written.is_ok();
+    progress(json, serde_json::json!({"event": "end", "ok": ok, "failed": failed, "seconds": (started.elapsed().as_secs_f64() * 10.0).round() / 10.0}));
+    if !ok {
+        if failed > 0 {
+            eprintln!("{failed} piece(s) of evidence could not be read; the case keeps them as failed and the next run tries them again");
+        }
+        std::process::exit(2);
+    }
+    Ok(())
+}
+
 fn install_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
         let msg = info
@@ -544,10 +885,22 @@ fn install_panic_hook() {
 }
 
 fn main() -> Result<()> {
-    let args = Args::parse();
+    let matches = Args::command().get_matches();
+    let args = Args::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     install_panic_hook();
     diag::set_quiet(args.silent);
     diag::set_verbose(args.verbose);
+
+    if args.case.is_some() {
+        let alpha_given = matches.value_source("alpha") == Some(clap::parser::ValueSource::CommandLine);
+        return run_case(args, alpha_given);
+    }
+    for (given, flag) in [(!args.remove.is_empty(), "--remove"), (args.reanalyse, "--reanalyse"), (args.no_carve, "--no-carve"), (args.hunt, "--hunt"), (args.progress_json, "--progress-json")] {
+        if given {
+            eprintln!("{}", faramir::errors::FaramirError::CaseFlagNeedsCase(format!("{flag} works on a case; give the case with --case <CASE>")));
+            std::process::exit(1);
+        }
+    }
 
     let mut raw_dirs = args.directory.clone();
     if let Some(ref se) = args.source_evidence {
@@ -659,19 +1012,10 @@ fn main() -> Result<()> {
 
     // By time, and rows of the same instant always in the same order (the order
     // the evidence was walked in depends on the file system it sits on).
-    all_events.sort_by(|a, b| {
-        (&a.timestamp, &a.computer, &a.artifact, &a.source_file, &a.commandline, &a.processname).cmp(&(&b.timestamp, &b.computer, &b.artifact, &b.source_file, &b.commandline, &b.processname))
-    });
+    sort_events(&mut all_events);
 
     // The hunt reads every row: one it cannot take must not cost the timeline.
-    let hunted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| faramir::hunt::evaluate(&all_events, &hunt_settings)));
-    let (verdicts, hunt_report) = match hunted {
-        Ok(r) => r,
-        Err(payload) => {
-            diag::record(faramir::errors::FaramirError::WorkerPanicked(format!("the hunt: {}; the timeline is written without hunt columns", diag::panic_message(&payload))));
-            (Vec::new(), Default::default())
-        }
-    };
+    let (verdicts, hunt_report) = hunt_rows(&all_events, &hunt_settings);
     if !args.silent && hunt_settings.enabled {
         println!(
             "🎯 Hunt: {} significant ({} by a high rule), {} candidate ({} by a medium rule), {} habitual, {} not evaluated ({} host(s), {} row(s) tested, alpha {}{})",

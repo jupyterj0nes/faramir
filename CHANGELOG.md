@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Cases: evidence added to a timeline already made
+
+- `--case <CASE>` works on a case, a file `<CASE>.faramir` that remembers the evidence given so far, the rows each piece gave and how the timeline is hunted, and writes `<CASE>.csv` beside it. Evidence given with `-f` / `-d` is added: only the pieces not read yet are read, the hunt runs again over the rows of the whole case (one more host changes what is said of the others) and the timeline is written anew with the verdict and notes it already had. The timeline of a case built piece by piece is, byte for byte, the one a single run over all the evidence gives.
+- With no evidence on the command line the case is hunted and written again: a new `--baseline`, `--alpha` or `--known-good` without reading an image twice. `--baseline none`, `--known-good none`, `--no-carve` and `--hunt` undo what the case remembers.
+- `--remove <EVIDENCE>` takes a piece and its rows out; `--reanalyse` reads every piece again; `--progress-json` prints the run as one JSON object per line.
+- New codes `ERR_CASE_*` (8001 to 8005).
+
 ### The scale of the hunt is the huntscale crate's
 
 - The statistics of the hunt (tail probabilities, Benjamini-Hochberg), the scale of `hunt_score`, the words of the `hunt` column, and the families of folders and shapes of file names rarity is measured over now come from the [huntscale](https://github.com/jupyterj0nes/huntscale) crate, the same code the other tools use. The measured tables of the rules, the rules themselves and the reading of a command line stay in faramir. No row of the output changes.

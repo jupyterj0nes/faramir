@@ -298,6 +298,18 @@ pub enum FaramirError {
     HuntBaselineInvalid(String),
     /// `--alpha` outside (0, 1) (7002)
     HuntAlphaInvalid(String),
+
+    // ─── 8000..8999: Cases (`--case`, the .faramir file) ────────────────────
+    /// The case file could not be read, is not a faramir case, or is of a later format (8001)
+    CaseUnreadable(String),
+    /// The case file could not be written (8002)
+    CaseWriteFailed(String),
+    /// `--remove` names evidence the case does not have, or a name several pieces share (8003)
+    CaseEvidenceUnknown(String),
+    /// A flag that only means something with `--case` was given without it (8004)
+    CaseFlagNeedsCase(String),
+    /// A piece of evidence of the case is no longer where it was; its rows are kept (8005)
+    CaseEvidenceMissing(String),
     /// A `--known-good` CSV could not be opened (7003)
     HuntKnownGoodOpenFailed(String),
     /// A `--known-good` row could not be parsed and was skipped (7004)
@@ -463,6 +475,11 @@ impl FaramirError {
 
             Self::HuntBaselineInvalid(_) => "ERR_HUNT_BASELINE_INVALID",
             Self::HuntAlphaInvalid(_) => "ERR_HUNT_ALPHA_INVALID",
+            Self::CaseUnreadable(_) => "ERR_CASE_UNREADABLE",
+            Self::CaseWriteFailed(_) => "ERR_CASE_WRITE_FAILED",
+            Self::CaseEvidenceUnknown(_) => "ERR_CASE_EVIDENCE_UNKNOWN",
+            Self::CaseFlagNeedsCase(_) => "ERR_CASE_FLAG_NEEDS_CASE",
+            Self::CaseEvidenceMissing(_) => "ERR_CASE_EVIDENCE_MISSING",
             Self::HuntKnownGoodOpenFailed(_) => "ERR_HUNT_KNOWN_GOOD_OPEN",
             Self::HuntKnownGoodRowSkipped(_) => "ERR_HUNT_KNOWN_GOOD_ROW_SKIPPED",
             Self::HuntKnownGoodLoaded(_) => "ERR_HUNT_KNOWN_GOOD_LOADED",
@@ -616,6 +633,11 @@ impl FaramirError {
 
             Self::HuntBaselineInvalid(_) => 7001,
             Self::HuntAlphaInvalid(_) => 7002,
+            Self::CaseUnreadable(_) => 8001,
+            Self::CaseWriteFailed(_) => 8002,
+            Self::CaseEvidenceUnknown(_) => 8003,
+            Self::CaseFlagNeedsCase(_) => 8004,
+            Self::CaseEvidenceMissing(_) => 8005,
             Self::HuntKnownGoodOpenFailed(_) => 7003,
             Self::HuntKnownGoodRowSkipped(_) => 7004,
             Self::HuntKnownGoodLoaded(_) => 7005,
@@ -634,6 +656,7 @@ impl FaramirError {
     /// Severity of the condition. Everything is an `Error` unless listed here.
     pub fn severity(&self) -> Severity {
         match self {
+            Self::CaseEvidenceMissing(_) => Severity::Warning,
             Self::HiveDirtyNoLogs(_)
             | Self::TxLogReplayFailed(_)
             | Self::HiveChecksumInvalid(_)
@@ -707,6 +730,7 @@ impl FaramirError {
             5 => "OUT",
             6 => "CLI",
             7 => "HUNT",
+            8 => "CASE",
             _ => "UNK",
         }
     }
@@ -843,6 +867,11 @@ impl FaramirError {
             | Self::CliPathNotFound(s)
             | Self::HuntBaselineInvalid(s)
             | Self::HuntAlphaInvalid(s)
+            | Self::CaseUnreadable(s)
+            | Self::CaseWriteFailed(s)
+            | Self::CaseEvidenceUnknown(s)
+            | Self::CaseFlagNeedsCase(s)
+            | Self::CaseEvidenceMissing(s)
             | Self::HuntKnownGoodOpenFailed(s)
             | Self::HuntKnownGoodRowSkipped(s)
             | Self::HuntKnownGoodLoaded(s)
@@ -992,6 +1021,11 @@ impl FaramirError {
             Self::CliPathNotFound(e()),
             Self::HuntBaselineInvalid(e()),
             Self::HuntAlphaInvalid(e()),
+            Self::CaseUnreadable(e()),
+            Self::CaseWriteFailed(e()),
+            Self::CaseEvidenceUnknown(e()),
+            Self::CaseFlagNeedsCase(e()),
+            Self::CaseEvidenceMissing(e()),
             Self::HuntKnownGoodOpenFailed(e()),
             Self::HuntKnownGoodRowSkipped(e()),
             Self::HuntKnownGoodLoaded(e()),
@@ -1147,6 +1181,11 @@ impl fmt::Display for FaramirError {
 
             Self::HuntBaselineInvalid(s) => write!(f, "Baseline date not understood (use YYYY-MM-DD or YYYY-MM-DD HH:MM:SS): {}", s),
             Self::HuntAlphaInvalid(s) => write!(f, "Alpha must be between 0 and 1: {}", s),
+            Self::CaseUnreadable(s) => write!(f, "Case could not be opened: {}", s),
+            Self::CaseWriteFailed(s) => write!(f, "Case could not be written: {}", s),
+            Self::CaseEvidenceUnknown(s) => write!(f, "No such evidence in the case: {}", s),
+            Self::CaseFlagNeedsCase(s) => write!(f, "Only with --case: {}", s),
+            Self::CaseEvidenceMissing(s) => write!(f, "Evidence of the case not found where it was: {}", s),
             Self::HuntKnownGoodOpenFailed(s) => write!(f, "Cannot open known-good CSV: {}", s),
             Self::HuntKnownGoodRowSkipped(s) => write!(f, "Known-good row skipped: {}", s),
             Self::HuntKnownGoodLoaded(s) => write!(f, "Known-good entries loaded: {}", s),
