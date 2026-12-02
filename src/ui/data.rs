@@ -57,6 +57,12 @@ pub struct Row {
     pub technique: String,
     /// Everything a search looks in, lower case.
     haystack: String,
+    /// Its host and its technique, as their place in [`Timeline::hosts`] and
+    /// [`Timeline::techniques`]: the charts count by number, not by name.
+    host_id: u32,
+    technique_id: u32,
+    /// Day of the week (Monday 0) times 24 plus the hour, UTC; 255 without a date.
+    week_hour: u8,
 }
 
 impl Row {
@@ -70,7 +76,11 @@ impl Row {
             .map(|&c| cols[c].to_lowercase())
             .collect::<Vec<_>>()
             .join("\u{1}");
-        Row { cols, time, hunt, score, os, technique, haystack }
+        let week_hour = time
+            .and_then(|s| chrono::DateTime::from_timestamp(s, 0))
+            .map(|d| (d.weekday().num_days_from_monday() * 24 + d.hour()) as u8)
+            .unwrap_or(255);
+        Row { cols, time, hunt, score, os, technique, haystack, host_id: 0, technique_id: 0, week_hour }
     }
 
     pub fn is_marked(&self) -> bool {
@@ -138,6 +148,10 @@ pub struct Timeline {
     pub techniques: Vec<(String, usize)>,
     /// First and last date of a row.
     pub span: Option<(i64, i64)>,
+    /// Rows by state ([`state_slot`]) and rows the analyst marked: asked for at
+    /// every frame, counted once.
+    pub states: [usize; 5],
+    pub marked: usize,
 }
 
 fn counted<'a>(values: impl Iterator<Item = &'a str>) -> Vec<(String, usize)> {
@@ -151,12 +165,25 @@ fn counted<'a>(values: impl Iterator<Item = &'a str>) -> Vec<(String, usize)> {
 }
 
 impl Timeline {
-    pub fn from_rows(rows: Vec<Row>) -> Timeline {
+    pub fn from_rows(mut rows: Vec<Row>) -> Timeline {
         let hosts = counted(rows.iter().map(|r| r.cols[col::HOST].as_str()));
         let techniques = counted(rows.iter().map(|r| r.technique.as_str()));
+        {
+            let host_ids: std::collections::HashMap<&str, u32> = hosts.iter().enumerate().map(|(i, h)| (h.0.as_str(), i as u32)).collect();
+            let technique_ids: std::collections::HashMap<&str, u32> = techniques.iter().enumerate().map(|(i, t)| (t.0.as_str(), i as u32)).collect();
+            for r in rows.iter_mut() {
+                r.host_id = host_ids.get(r.cols[col::HOST].as_str()).copied().unwrap_or(0);
+                r.technique_id = technique_ids.get(r.technique.as_str()).copied().unwrap_or(0);
+            }
+        }
         let times: Vec<i64> = rows.iter().filter_map(|r| r.time).collect();
         let span = times.iter().min().copied().zip(times.iter().max().copied());
-        Timeline { rows, hosts, techniques, span }
+        let mut states = [0usize; 5];
+        for r in &rows {
+            states[state_slot(r.hunt)] += 1;
+        }
+        let marked = rows.iter().filter(|r| r.is_marked()).count();
+        Timeline { rows, hosts, techniques, span, states, marked }
     }
 
     /// Reads a faramir CSV. A file that is not one (another header) is refused.
@@ -203,12 +230,27 @@ impl Timeline {
             let mut cols = r.cols.clone();
             cols[col::VERDICT] = verdict.to_string();
             cols[col::NOTES] = notes.to_string();
+            let (host_id, technique_id) = (r.host_id, r.technique_id);
             *r = Row::new(cols);
+            (r.host_id, r.technique_id) = (host_id, technique_id);
+            self.marked = self.rows.iter().filter(|r| r.is_marked()).count();
         }
     }
 
     pub fn count(&self, h: Hunt) -> usize {
-        self.rows.iter().filter(|r| state_slot(r.hunt) == state_slot(h)).count()
+        self.states[state_slot(h)]
+    }
+
+    /// A row as a line of the CSV, as faramir writes it.
+    pub fn line(&self, row: usize) -> String {
+        match self.rows.get(row) {
+            Some(r) => {
+                let base: Vec<String> = r.cols[..14].iter().map(|f| csv_out::q(f)).collect();
+                let c = &r.cols;
+                format!("{}{}", base.join(","), csv_out::tail(&c[col::HUNT], &c[col::SCORE], &c[col::WHY], &c[col::VERDICT], &c[col::NOTES]))
+            }
+            None => String::new(),
+        }
     }
 }
 
@@ -246,6 +288,15 @@ impl Filter {
     }
 
     pub fn accepts(&self, r: &Row) -> bool {
+        self.accepts_words(r, &self.words())
+    }
+
+    /// The words searched for, lower case: worked out once for all the rows.
+    fn words(&self) -> Vec<String> {
+        self.text.split_whitespace().map(|w| w.to_lowercase()).collect()
+    }
+
+    fn accepts_words(&self, r: &Row, words: &[String]) -> bool {
         if self.states.iter().any(|s| *s) && !self.states[state_slot(r.hunt)] {
             return false;
         }
@@ -275,13 +326,13 @@ impl Filter {
         if self.gone && r.cols[col::STATE] == "live" {
             return false;
         }
-        let text = self.text.trim().to_lowercase();
-        text.split_whitespace().all(|w| r.haystack.contains(w))
+        words.iter().all(|w| r.haystack.contains(w.as_str()))
     }
 
     /// The rows of `t` it lets through, in the order of the timeline.
     pub fn apply(&self, t: &Timeline) -> Vec<u32> {
-        t.rows.iter().enumerate().filter(|(_, r)| self.accepts(r)).map(|(i, _)| i as u32).collect()
+        let words = self.words();
+        t.rows.iter().enumerate().filter(|(_, r)| self.accepts_words(r, &words)).map(|(i, _)| i as u32).collect()
     }
 }
 
@@ -340,11 +391,16 @@ impl Histogram {
 
 pub fn histogram(t: &Timeline, shown: &[u32], buckets: usize) -> Histogram {
     let rows = || shown.iter().map(|&i| &t.rows[i as usize]);
-    let times: Vec<i64> = rows().filter_map(|r| r.time).collect();
-    let undated = (shown.len() - times.len()) as u32;
-    let (Some(&lo), Some(&hi)) = (times.iter().min(), times.iter().max()) else {
+    let (mut lo, mut hi, mut dated) = (i64::MAX, i64::MIN, 0usize);
+    for time in rows().filter_map(|r| r.time) {
+        lo = lo.min(time);
+        hi = hi.max(time);
+        dated += 1;
+    }
+    let undated = (shown.len() - dated) as u32;
+    if dated == 0 {
         return Histogram { undated, ..Default::default() };
-    };
+    }
     let buckets = buckets.max(1);
     let step = ((hi - lo) / buckets as i64 + 1).max(1);
     let mut out = vec![[0u32; 5]; buckets];
@@ -369,24 +425,25 @@ pub fn by_state(t: &Timeline, shown: &[u32]) -> [u32; 5] {
 /// A name with its rows by state.
 pub type Named = (String, [u32; 5]);
 
-fn grouped<'a>(t: &'a Timeline, shown: &[u32], key: impl Fn(&'a Row) -> &'a str) -> Vec<Named> {
-    let mut m: std::collections::HashMap<&str, [u32; 5]> = std::collections::HashMap::new();
-    for &i in shown {
-        let r = &t.rows[i as usize];
-        m.entry(key(r)).or_default()[state_slot(r.hunt)] += 1;
+fn grouped(names: &[(String, usize)], rows: impl Iterator<Item = (u32, Hunt)>) -> Vec<Named> {
+    let mut counts = vec![[0u32; 5]; names.len()];
+    for (id, hunt) in rows {
+        if let Some(c) = counts.get_mut(id as usize) {
+            c[state_slot(hunt)] += 1;
+        }
     }
-    let mut out: Vec<Named> = m.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+    let mut out: Vec<Named> = names.iter().zip(counts).filter(|(_, c)| c.iter().any(|n| *n > 0)).map(|(n, c)| (n.0.clone(), c)).collect();
     // what a hunt flagged first, then the busiest
     out.sort_by(|a, b| (b.1[4], b.1[3], b.1.iter().sum::<u32>()).cmp(&(a.1[4], a.1[3], a.1.iter().sum::<u32>())).then_with(|| a.0.cmp(&b.0)));
     out
 }
 
 pub fn by_host(t: &Timeline, shown: &[u32]) -> Vec<Named> {
-    grouped(t, shown, |r| r.cols[col::HOST].as_str())
+    grouped(&t.hosts, shown.iter().map(|&i| (t.rows[i as usize].host_id, t.rows[i as usize].hunt)))
 }
 
 pub fn by_technique(t: &Timeline, shown: &[u32]) -> Vec<Named> {
-    grouped(t, shown, |r| r.technique.as_str())
+    grouped(&t.techniques, shown.iter().map(|&i| (t.rows[i as usize].technique_id, t.rows[i as usize].hunt)))
 }
 
 /// Rows a hunt flagged, by host and technique: the rows are hosts, the columns
@@ -430,8 +487,9 @@ pub fn scores(t: &Timeline, shown: &[u32]) -> [u32; 10] {
 pub fn week_hours(t: &Timeline, shown: &[u32]) -> [[u32; 24]; 7] {
     let mut out = [[0u32; 24]; 7];
     for &i in shown {
-        if let Some(d) = t.rows[i as usize].time.and_then(|s| chrono::DateTime::from_timestamp(s, 0)) {
-            out[d.weekday().num_days_from_monday() as usize][d.hour() as usize] += 1;
+        let wh = t.rows[i as usize].week_hour as usize;
+        if wh < 168 {
+            out[wh / 24][wh % 24] += 1;
         }
     }
     out
@@ -600,7 +658,10 @@ mod tests {
         t.save(&path).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), original, "read and written back, the file is the same");
 
+        assert_eq!((t.marked, t.states.iter().sum::<usize>()), (0, 3));
+        assert_eq!(format!("{}\n{}\n{}\n{}\n", csv_out::HEADER, t.line(0), t.line(1), t.line(2)).into_bytes(), original, "a row copied is the line of the file");
         t.mark(1, "suspicious", "seen in the alert, \"quoted\"");
+        assert_eq!(t.marked, 1);
         t.save(&path).unwrap();
         let back = Timeline::load(&path).unwrap();
         assert_eq!((back.rows[1].cols[col::VERDICT].as_str(), back.rows[1].cols[col::NOTES].as_str()), ("suspicious", "seen in the alert, \"quoted\""));

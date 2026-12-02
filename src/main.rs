@@ -275,6 +275,14 @@ struct Args {
     #[arg(long = "ui-notes", help_heading = "Window")]
     ui_notes: bool,
 
+    /// With --ui: open with the About box shown (what draws the window, what the last things took, the keys)
+    #[arg(long = "ui-about", help_heading = "Window")]
+    ui_about: bool,
+
+    /// With --ui: measure the window. For SECONDS it draws frame after frame without waiting (in the timeline, with the table moving), then prints what a frame cost (in all, and the part that is building the interface), what opening the timeline and narrowing its rows took, and closes. With --ui-renderer and --ui-motion / --ui-still it says what a machine without a GPU, or with everything moving, gets
+    #[arg(long = "ui-bench", value_name = "SECONDS", help_heading = "Window")]
+    ui_bench: Option<f64>,
+
     /// With --ui and evidence (-f / -d): start reading it as the window opens, without waiting for the Analyse button. A new case is then hunted with what the command line says (--baseline, --alpha, --carve, --known-good, --no-hunt), without asking
     #[arg(long = "ui-analyse", help_heading = "Window")]
     ui_analyse: bool,
@@ -1008,6 +1016,8 @@ fn main() -> Result<()> {
                 select: args.ui_select,
                 options: args.ui_options,
                 notes: args.ui_notes,
+                about: args.ui_about,
+                bench: args.ui_bench,
                 add: args.directory.iter().map(|d| (d.clone(), true)).chain(args.file.iter().map(|f| (f.clone(), false))).collect(),
                 analyse: args.ui_analyse,
                 settings: Some(faramir::case::Settings {

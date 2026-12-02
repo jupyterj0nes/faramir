@@ -6,6 +6,7 @@
 pub mod charts;
 pub mod data;
 pub mod fx;
+pub mod logo;
 pub mod runner;
 pub mod theme;
 mod views;
@@ -49,6 +50,10 @@ pub struct StartOptions {
     pub options: bool,
     /// Open the notes of the case.
     pub notes: bool,
+    /// Open the About box.
+    pub about: bool,
+    /// Measure the window for this many seconds, print what a frame costs, and close.
+    pub bench: Option<f64>,
     /// Evidence put on the list as the window opens (path, given as a folder).
     pub add: Vec<(String, bool)>,
     /// Start the analysis as the window opens, with the options it was given.
@@ -123,6 +128,11 @@ pub(crate) enum Action {
     ToggleEffects,
     ToggleOrder,
     ApplyView(SavedView),
+    OpenAbout,
+    Copy(String, &'static str),
+    FocusSearch,
+    Step(i32),
+    NextFlagged,
     SaveView(String),
     DeleteView(String),
     OpenNotes,
@@ -167,6 +177,17 @@ pub struct App {
     pub(crate) scroll_to: Option<usize>,
     /// The rows of the table by score, highest first, not by time.
     pub(crate) by_score: bool,
+    /// The mark of the tool, as a texture.
+    pub(crate) logo: egui::TextureHandle,
+    pub(crate) about_open: bool,
+    /// The search box takes the keyboard at the next frame.
+    pub(crate) focus_search: bool,
+    /// What opening the case and narrowing its rows last took, for the About box.
+    pub(crate) took_load_ms: f64,
+    pub(crate) took_filter_ms: f64,
+    /// The time the interface takes to build a frame, lately (ms).
+    pub(crate) frame_ms: f32,
+    bench: Option<Bench>,
     /// The analyst's views of this case.
     pub(crate) views: Vec<SavedView>,
     pub(crate) view_name: String,
@@ -222,6 +243,13 @@ impl App {
             toast: None,
             scroll_to: None,
             by_score: false,
+            logo: logo::texture(ctx),
+            about_open: start.about,
+            focus_search: false,
+            took_load_ms: 0.0,
+            took_filter_ms: 0.0,
+            frame_ms: 0.0,
+            bench: start.bench.map(|seconds| Bench { seconds, started: None, ui_ms: Vec::new(), gaps_ms: Vec::new(), last: None }),
             views: Vec::new(),
             view_name: String::new(),
             case_notes: String::new(),
@@ -379,17 +407,20 @@ impl App {
 
     fn load_timeline(&mut self) {
         self.timeline = Timeline::default();
+        let clock = std::time::Instant::now();
         if let Some(path) = self.timeline_path().filter(|p| p.is_file()) {
             match Timeline::load(&path) {
                 Ok(t) => self.timeline = t,
                 Err(e) => self.say(e, theme::EMBER),
             }
         }
+        self.took_load_ms = clock.elapsed().as_secs_f64() * 1000.0;
         self.refilter();
     }
 
     /// The rows shown and the figures of the charts, after the filter or the timeline changed.
     pub(crate) fn refilter(&mut self) {
+        let clock = std::time::Instant::now();
         self.shown = self.filter.apply(&self.timeline);
         if self.by_score {
             let rows = &self.timeline.rows;
@@ -409,12 +440,88 @@ impl App {
             week: data::week_hours(t, s),
             top: data::top(t, s, 40),
         };
+        self.took_filter_ms = clock.elapsed().as_secs_f64() * 1000.0;
         self.grown_from = self.time;
         if let Some(sel) = self.selected {
             if !self.shown.contains(&sel) {
                 self.selected = None;
             }
         }
+    }
+
+    /// The selection moves `by` rows among the ones shown.
+    fn step(&mut self, by: i32) {
+        if self.shown.is_empty() {
+            return;
+        }
+        let at = self.selected.and_then(|s| self.shown.iter().position(|x| *x == s));
+        let next = match at {
+            Some(i) => (i as i64 + by as i64).clamp(0, self.shown.len() as i64 - 1) as usize,
+            None => 0,
+        };
+        self.select_shown(next);
+    }
+
+    fn select_shown(&mut self, n: usize) {
+        let Some(&row) = self.shown.get(n) else { return };
+        self.selected = Some(row);
+        self.notes = self.timeline.rows[row as usize].cols[data::col::NOTES].clone();
+        self.view = View::Timeline;
+        self.scroll_to = Some(n);
+    }
+
+    /// The next row a hunt flagged, after the one selected; round to the first.
+    fn next_flagged(&mut self) {
+        let from = self.selected.and_then(|s| self.shown.iter().position(|x| *x == s)).map(|i| i + 1).unwrap_or(0);
+        let n = self.shown.len();
+        let found = (0..n).map(|k| (from + k) % n.max(1)).find(|&i| self.timeline.rows[self.shown[i] as usize].hunt.is_flagged());
+        match found {
+            Some(i) => self.select_shown(i),
+            None => self.say("nothing flagged in the rows shown", theme::DIM),
+        }
+    }
+
+    /// The keys of the window. None of them while a text is being typed.
+    fn keys(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        let (ctrl_f, ctrl_o, f1) = ctx.input(|i| (i.modifiers.command && i.key_pressed(egui::Key::F), i.modifiers.command && i.key_pressed(egui::Key::O), i.key_pressed(egui::Key::F1)));
+        if ctrl_f && !self.timeline.rows.is_empty() {
+            actions.push(Action::FocusSearch);
+        }
+        if ctrl_o {
+            actions.push(Action::OpenCaseDialog);
+        }
+        if f1 {
+            actions.push(Action::OpenAbout);
+        }
+        if ctx.text_edit_focused() || self.options_open || self.notes_open || self.about_open || self.timeline.rows.is_empty() {
+            return;
+        }
+        ctx.input(|i| {
+            if i.key_pressed(egui::Key::ArrowDown) || i.key_pressed(egui::Key::J) {
+                actions.push(Action::Step(1));
+            }
+            if i.key_pressed(egui::Key::ArrowUp) || i.key_pressed(egui::Key::K) {
+                actions.push(Action::Step(-1));
+            }
+            if i.key_pressed(egui::Key::PageDown) {
+                actions.push(Action::Step(15));
+            }
+            if i.key_pressed(egui::Key::PageUp) {
+                actions.push(Action::Step(-15));
+            }
+            if i.key_pressed(egui::Key::N) {
+                actions.push(Action::NextFlagged);
+            }
+            if i.key_pressed(egui::Key::Num1) {
+                actions.push(Action::Show(View::Overview));
+            }
+            if i.key_pressed(egui::Key::Num2) {
+                actions.push(Action::Show(View::Timeline));
+            }
+            if i.key_pressed(egui::Key::Escape) {
+                actions.push(if self.selected.is_some() { Action::Select(None) } else { Action::ClearFilter });
+            }
+        });
     }
 
     /// The date the case is investigated from, as an instant.
@@ -765,6 +872,14 @@ impl App {
                     self.say("notes kept in the case", theme::ACCENT);
                 }
             }
+            Action::OpenAbout => self.about_open = !self.about_open,
+            Action::Copy(text, what) => {
+                ctx.copy_text(text);
+                self.say(format!("{what} copied"), theme::ACCENT);
+            }
+            Action::FocusSearch => self.focus_search = true,
+            Action::Step(by) => self.step(by),
+            Action::NextFlagged => self.next_flagged(),
             Action::ToggleOrder => {
                 self.by_score = !self.by_score;
                 let grown = self.grown_from;
@@ -788,7 +903,7 @@ impl App {
     fn safeguard(&mut self) {
         let now = std::time::Instant::now();
         let took = self.last_frame.replace(now).map(|t| now.duration_since(t).as_secs_f64());
-        if !self.effects || self.shot.is_some() {
+        if !self.effects || self.shot.is_some() || self.bench.is_some() {
             self.slow_since = None;
             return;
         }
@@ -808,13 +923,64 @@ impl App {
         }
     }
 
+    /// `--ui-bench`: frames are drawn one after the other for a while, what each
+    /// cost is kept, and the window says it and closes. True once it has.
+    fn measure(&mut self, ctx: &egui::Context, ui_ms: f32) -> bool {
+        let Some(b) = self.bench.as_mut() else { return false };
+        // not before what opens has opened, nor while a run is going on
+        if self.time < 2.5 || self.run.is_some() {
+            ctx.request_repaint();
+            return false;
+        }
+        let now = std::time::Instant::now();
+        let started = *b.started.get_or_insert(now);
+        if let Some(last) = b.last.replace(now) {
+            b.gaps_ms.push(now.duration_since(last).as_secs_f32() * 1000.0);
+            b.ui_ms.push(ui_ms);
+        }
+        if now.duration_since(started).as_secs_f64() < b.seconds {
+            // the table moves under the measure, as a hand on the wheel would
+            if self.view == View::Timeline && !self.shown.is_empty() {
+                let n = (now.duration_since(started).as_secs_f64() * 220.0) as usize % self.shown.len();
+                self.scroll_to = Some(n);
+            }
+            ctx.request_repaint();
+            return false;
+        }
+        let stat = |v: &mut Vec<f32>| {
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let n = v.len().max(1);
+            (v.iter().sum::<f32>() / n as f32, v.get(n / 2).copied().unwrap_or(0.0), v.get(n * 95 / 100).copied().unwrap_or(0.0), v.last().copied().unwrap_or(0.0))
+        };
+        let (gm, gh, g95, gw) = stat(&mut b.gaps_ms);
+        let (um, uh, u95, uw) = stat(&mut b.ui_ms);
+        println!(
+            "[bench] {} · {} · motion {} · {} rows, {} shown · {} frames in {:.1} s",
+            self.renderer,
+            if self.view == View::Timeline { "timeline" } else { "overview" },
+            if self.effects { "on" } else { "off" },
+            self.timeline.rows.len(),
+            self.shown.len(),
+            b.gaps_ms.len(),
+            b.seconds
+        );
+        println!("[bench] a frame, one after the other: {gm:.1} ms mean ({:.0} a second), half under {gh:.1}, 95 % under {g95:.1}, worst {gw:.1}", 1000.0 / gm.max(0.001));
+        println!("[bench] of which building the interface: {um:.2} ms mean, half under {uh:.2}, 95 % under {u95:.2}, worst {uw:.2}");
+        println!("[bench] opening the timeline {:.0} ms · narrowing its rows and working out the charts {:.1} ms", self.took_load_ms, self.took_filter_ms);
+        self.bench = None;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        true
+    }
+
     /// One frame.
     pub fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.time = ctx.input(|i| i.time);
         self.poll_run();
         self.safeguard();
+        let building = std::time::Instant::now();
         let mut actions: Vec<Action> = Vec::new();
+        self.keys(&ctx, &mut actions);
 
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         if !dropped.is_empty() {
@@ -853,6 +1019,17 @@ impl App {
         }
         if self.notes_open {
             views::notes(self, &ctx, &mut actions);
+        }
+        if self.about_open {
+            views::about(self, &ctx, &mut actions);
+        }
+        let took = building.elapsed().as_secs_f32() * 1000.0;
+        // (the first frames lay everything out for the first time: they say nothing of the others)
+        if self.time > 1.0 {
+            self.frame_ms = if self.frame_ms == 0.0 { took } else { self.frame_ms * 0.9 + took * 0.1 };
+        }
+        if self.measure(&ctx, took) {
+            return;
         }
         // closing the window: the case remembers how it was left
         if ctx.input(|i| i.viewport().close_requested()) {
@@ -896,6 +1073,15 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
     }
+}
+
+/// A measure of the window (`--ui-bench`).
+struct Bench {
+    seconds: f64,
+    started: Option<std::time::Instant>,
+    ui_ms: Vec<f32>,
+    gaps_ms: Vec<f32>,
+    last: Option<std::time::Instant>,
 }
 
 impl eframe::App for App {
@@ -943,6 +1129,7 @@ fn window_options(renderer: eframe::Renderer, cpu: bool, shot: bool) -> eframe::
             .with_inner_size(if shot { [1500.0, 940.0] } else { [1480.0, 920.0] })
             .with_min_inner_size([1040.0, 660.0])
             .with_drag_and_drop(true)
+            .with_icon(logo::window_icon())
             .with_app_id("faramir"),
         centered: true,
         renderer,

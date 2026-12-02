@@ -12,6 +12,14 @@ use super::{fx, Action, App, Live, View};
 use crate::case::Status;
 use crate::hunt::Hunt;
 
+/// The mark of the tool, with the light it carries and, when things move, a slow breath.
+fn mark(app: &App, painter: &egui::Painter, center: egui::Pos2, size: f32, strength: f32) {
+    let breath = if app.effects { fx::pulse(app.time, 5.0) } else { 0.5 };
+    fx::glow_disc(painter, center, size * (0.78 + 0.08 * breath), tint(theme::ACCENT, (0.10 + 0.07 * breath) * strength));
+    let rect = Rect::from_center_size(center, vec2(size, size));
+    painter.image(app.logo.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint(Color32::WHITE, strength));
+}
+
 fn pace(app: &App) -> Pace {
     Pace { time: app.time, grow: ((app.time - app.grown_from) / 0.9).clamp(0.0, 1.0) as f32, alive: app.effects }
 }
@@ -22,6 +30,19 @@ fn label(ui: &Ui, pos: egui::Pos2, align: Align2, s: impl ToString, size: f32, c
 
 fn clipped(ui: &Ui, clip: Rect, pos: egui::Pos2, align: Align2, s: &str, font: egui::FontId, color: Color32) {
     ui.painter().with_clip_rect(clip).text(pos, align, s, font, color);
+}
+
+/// A name and its value on a line: the name in a column of its own, the value
+/// in what is left of the width, wrapping there.
+fn fact(ui: &mut Ui, name: &str, name_width: f32, value: impl FnOnce(&mut Ui)) {
+    ui.horizontal_top(|ui| {
+        let (spot, _) = ui.allocate_exact_size(vec2(name_width, 17.0), Sense::hover());
+        ui.painter().text(spot.left_center(), Align2::LEFT_CENTER, name, theme::font(11.0), theme::FAINT);
+        ui.vertical(|ui| {
+            ui.set_max_width(ui.available_width().max(60.0));
+            value(ui);
+        });
+    });
 }
 
 /// The button of what the window is waiting for the analyst to do.
@@ -70,8 +91,11 @@ pub(super) fn header(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
             fx::sweep(ui.painter(), line.expand2(vec2(0.0, 0.5)), app.time, if app.busy() { 1.6 } else { 7.0 }, if app.busy() { theme::ACCENT } else { tint(theme::ACCENT, 0.7) });
         }
         ui.horizontal_centered(|ui| {
-            let (mark, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
-            fx::arrow_mark(ui.painter(), mark.center(), 34.0, theme::ACCENT, app.time, app.effects);
+            let (spot, mark_resp) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::click());
+            mark(app, ui.painter(), spot.center(), if mark_resp.hovered() { 50.0 } else { 46.0 }, 1.0);
+            if mark_resp.on_hover_text("About Faramir, and the keys of the window (F1)").clicked() {
+                actions.push(Action::OpenAbout);
+            }
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.add_space(2.0);
@@ -84,11 +108,12 @@ pub(super) fn header(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
             });
             ui.add_space(26.0);
             if !app.timeline.rows.is_empty() {
-                for (view, name) in [(View::Overview, "Overview"), (View::Timeline, "Timeline")] {
+                let flagged = app.timeline.states[3] + app.timeline.states[4];
+                for (view, name) in [(View::Overview, "Overview".to_string()), (View::Timeline, format!("Timeline  {}", thousands(app.shown.len() as u64)))] {
                     let on = app.view == view;
-                    let galley = ui.painter().layout_no_wrap(name.to_string(), theme::font(14.0), theme::TEXT);
+                    let galley = ui.painter().layout_no_wrap(name.clone(), theme::font(14.0), theme::TEXT);
                     let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 26.0, 36.0), Sense::click());
-                    let how = ui.ctx().animate_bool_with_time(ui.scope_id().with(("tab", name)), on, 0.18);
+                    let how = ui.ctx().animate_bool_with_time(ui.scope_id().with(("tab", view == View::Timeline)), on, 0.18);
                     if how > 0.0 {
                         ui.painter().rect_filled(rect, 9, tint(theme::ACCENT, 0.13 * how));
                         let under = Rect::from_min_max(pos2(rect.center().x - rect.width() * 0.3 * how, rect.bottom() - 2.5), pos2(rect.center().x + rect.width() * 0.3 * how, rect.bottom() - 0.5));
@@ -98,8 +123,28 @@ pub(super) fn header(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                         ui.painter().rect_filled(rect, 9, tint(theme::SILVER, 0.06));
                     }
                     ui.painter().galley_with_override_text_color(rect.center() - galley.size() / 2.0, galley, if on { theme::TEXT } else { theme::DIM });
-                    if resp.clicked() {
+                    let clicked = resp.clicked();
+                    resp.on_hover_text(if view == View::Overview { "The case in charts (key 1)" } else { "The rows, one by one (key 2)" });
+                    if clicked {
                         actions.push(Action::Show(view));
+                    }
+                }
+                // what a hunt flagged, always in sight
+                if flagged > 0 {
+                    ui.add_space(8.0);
+                    let text = format!("{flagged} flagged");
+                    let galley = ui.painter().layout_no_wrap(text, theme::font(12.0), theme::EMBER);
+                    let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 30.0, 24.0), Sense::click());
+                    let p = ui.painter();
+                    let beat = if app.effects { fx::pulse(app.time, 2.4) } else { 0.5 };
+                    p.rect_filled(rect, 12, tint(theme::EMBER, 0.10 + 0.06 * beat));
+                    p.rect_stroke(rect, 12, Stroke::new(1.0, tint(theme::EMBER, 0.55)), egui::StrokeKind::Inside);
+                    p.circle_filled(pos2(rect.left() + 12.0, rect.center().y), 3.5, theme::EMBER);
+                    fx::glow_disc(p, pos2(rect.left() + 12.0, rect.center().y), 9.0, tint(theme::EMBER, 0.25 * beat));
+                    p.galley(pos2(rect.left() + 21.0, rect.center().y - galley.size().y / 2.0), galley, theme::EMBER);
+                    if resp.on_hover_text("Show only what the hunt flagged, highest score first. N goes to the next one.").clicked() {
+                        actions.push(Action::ApplyView(data::builtin_views().remove(1)));
+                        actions.push(Action::Show(View::Timeline));
                     }
                 }
             }
@@ -346,7 +391,7 @@ pub(super) fn welcome(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
     fx::halo(p, zone, 18, theme::ACCENT, 0.25 + 0.35 * fx::pulse(app.time, 4.0) + if hovering { 0.5 } else { 0.0 });
     p.rect_filled(zone, 18, tint(theme::CARD, 0.82));
     fx::marching_border(p, zone.shrink(10.0), app.time, tint(theme::ACCENT, if hovering { 1.0 } else { 0.5 }), 1.6);
-    fx::arrow_mark(p, zone.center_top() + vec2(0.0, 96.0), 104.0, theme::ACCENT, app.time, app.effects);
+    mark(app, p, zone.center_top() + vec2(0.0, 98.0), 150.0, 1.0);
     label(ui, zone.center_top() + vec2(0.0, 190.0), Align2::CENTER_CENTER, "Drop evidence to start a case", 25.0, theme::TEXT);
     label(ui, zone.center_top() + vec2(0.0, 224.0), Align2::CENTER_CENTER, "Disk images (E01, VMDK, VHDX, QCOW2, raw), triage packages (zip, tar), mounted volumes and folders.", 13.0, theme::DIM);
     label(ui, zone.center_top() + vec2(0.0, 246.0), Align2::CENTER_CENTER, "Faramir reads what persists on each host and tells you which entries are worth your time.", 13.0, theme::DIM);
@@ -385,7 +430,7 @@ pub(super) fn waiting(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
         label(ui, c + vec2(0.0, 146.0), Align2::CENTER_CENTER, reading.join("  ·  "), 12.0, theme::DIM);
         return;
     }
-    fx::arrow_mark(ui.painter(), c - vec2(0.0, 70.0), 84.0, tint(theme::ACCENT, 0.8), app.time, app.effects);
+    mark(app, ui.painter(), c - vec2(0.0, 84.0), 120.0, 0.9);
     let (title, sub) = if !app.queued.is_empty() {
         (format!("{} piece(s) of evidence ready", app.queued.len()), "Analyse reads them, hunts the rows of the whole case and writes the timeline.")
     } else if app.case.is_some() {
@@ -411,7 +456,10 @@ fn filter_bar(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 7.0;
         let before = app.filter.text.clone();
-        let search = ui.add(egui::TextEdit::singleline(&mut app.filter.text).hint_text("Search every column…").desired_width(250.0));
+        let search = ui.add(egui::TextEdit::singleline(&mut app.filter.text).hint_text("Search every column…  (Ctrl+F)").desired_width(250.0));
+        if std::mem::take(&mut app.focus_search) {
+            search.request_focus();
+        }
         if app.filter.text != before {
             let grown = app.grown_from;
             app.refilter();
@@ -422,7 +470,7 @@ fn filter_bar(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
         }
         let _ = search;
         for slot in [4usize, 3, 0, 1, 2] {
-            let n = app.timeline.rows.iter().filter(|r| data::state_slot(r.hunt) == slot).count();
+            let n = app.timeline.states[slot];
             if n == 0 {
                 continue;
             }
@@ -430,7 +478,7 @@ fn filter_bar(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                 actions.push(Action::Pick(Pick::State(slot)));
             }
         }
-        let marked = app.timeline.rows.iter().filter(|r| r.is_marked()).count();
+        let marked = app.timeline.marked;
         if marked > 0 && chip(ui, &format!("marked {marked}"), app.filter.marked, theme::VIOLET) {
             app.filter.marked = !app.filter.marked;
             app.refilter();
@@ -658,7 +706,27 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
     ui.painter().rect_filled(head, 7, tint(theme::CARD, 0.9));
     let mut x = head.left() + 14.0;
     for (name, cw) in fixed {
-        label(ui, pos2(x, head.center().y), Align2::LEFT_CENTER, name, 10.5, theme::DIM);
+        // the time and the score put the rows in order
+        let sorts = match name {
+            "TIME (UTC)" => Some(false),
+            "SCORE" => Some(true),
+            _ => None,
+        };
+        let on = sorts == Some(app.by_score);
+        if let Some(by_score) = sorts {
+            let r = ui.interact(Rect::from_min_size(pos2(x - 6.0, head.top()), vec2(cw - 4.0, head.height())), ui.scope_id().with(("head", name)), Sense::click());
+            if r.hovered() {
+                ui.painter().rect_filled(r.rect, 6, tint(theme::ACCENT, 0.10));
+            }
+            if r.on_hover_text(if by_score { "Highest score first" } else { "In order of time" }).clicked() && app.by_score != by_score {
+                actions.push(Action::ToggleOrder);
+            }
+        }
+        let drawn = label(ui, pos2(x, head.center().y), Align2::LEFT_CENTER, name, 10.5, if on { theme::ACCENT } else { theme::DIM });
+        if on {
+            let c = pos2(drawn.right() + 9.0, head.center().y + 0.5);
+            ui.painter().add(egui::Shape::convex_polygon(vec![c + vec2(-4.0, -2.5), c + vec2(4.0, -2.5), c + vec2(0.0, 3.0)], theme::ACCENT, Stroke::NONE));
+        }
         x += cw;
     }
     label(ui, pos2(x, head.center().y), Align2::LEFT_CENTER, "COMMAND", 10.5, theme::DIM);
@@ -666,6 +734,12 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
     let mut area = egui::ScrollArea::vertical().id_salt("timeline_rows").auto_shrink([false, false]);
     if let Some(n) = app.scroll_to.take() {
         area = area.vertical_scroll_offset((n as f32 * (ROW_H + ui.spacing().item_spacing.y) - 120.0).max(0.0));
+    }
+    if app.shown.is_empty() {
+        let area = ui.available_rect_before_wrap();
+        label(ui, area.center() - vec2(0.0, 14.0), Align2::CENTER_CENTER, "No row matches what is asked", 18.0, theme::TEXT);
+        label(ui, area.center() + vec2(0.0, 12.0), Align2::CENTER_CENTER, "Esc, or Clear at the top right, shows every row again.", 12.5, theme::DIM);
+        return;
     }
     let shown = &app.shown;
     let timeline = &app.timeline;
@@ -738,6 +812,46 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
             if resp.clicked() {
                 actions.push(Action::Select(if is_selected { None } else { Some(index) }));
             }
+            resp.context_menu(|ui| {
+                ui.set_min_width(250.0);
+                ui.label(RichText::new(format!("{} · {}", r.cols[col::HOST], r.technique)).font(theme::font(11.5)).color(theme::DIM));
+                ui.separator();
+                if ui.button("Copy the command").clicked() {
+                    actions.push(Action::Copy(r.cols[col::COMMAND].clone(), "command"));
+                    ui.close();
+                }
+                if ui.button("Copy the row (as in the CSV)").clicked() {
+                    actions.push(Action::Copy(timeline.line(index as usize), "row"));
+                    ui.close();
+                }
+                if !r.cols[col::SOURCE].is_empty() && ui.button("Copy where it was read from").clicked() {
+                    actions.push(Action::Copy(r.cols[col::SOURCE].clone(), "source"));
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button(format!("Only this host: {}", r.cols[col::HOST])).clicked() {
+                    actions.push(Action::Pick(Pick::Host(r.cols[col::HOST].clone())));
+                    ui.close();
+                }
+                if ui.button(format!("Only this technique: {}", r.technique)).clicked() {
+                    actions.push(Action::Pick(Pick::Technique(r.technique.clone())));
+                    ui.close();
+                }
+                if let Some(t) = r.time {
+                    if ui.button("An hour around this moment").clicked() {
+                        actions.push(Action::Pick(Pick::Span(t - 1800, t + 1800)));
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                for v in data::VERDICTS {
+                    let on = r.cols[col::VERDICT] == v;
+                    if ui.selectable_label(on, format!("Mark {v}")).clicked() {
+                        actions.push(Action::Mark(index, if on { String::new() } else { v.to_string() }, r.cols[col::NOTES].clone()));
+                        ui.close();
+                    }
+                }
+            });
         }
     });
 }
@@ -758,6 +872,9 @@ fn detail(app: &mut App, ui: &mut Ui, row: u32, actions: &mut Vec<Action>) {
         ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&r.technique).font(theme::font(16.0)).color(theme::TEXT).strong());
+                if ui.add(egui::Label::new(RichText::new("copy command").font(theme::font(11.0)).color(theme::ACCENT)).sense(Sense::click())).on_hover_text("The command line of this row, to the clipboard.").clicked() {
+                    actions.push(Action::Copy(r.cols[col::COMMAND].clone(), "command"));
+                }
                 ui.label(RichText::new(format!("· {} · {}", r.cols[col::HOST], r.cols[col::STATE])).color(theme::DIM));
                 if r.hunt != Hunt::None {
                     ui.label(RichText::new(format!("{}  {}", theme::state_label(data::state_slot(r.hunt)), r.score)).color(c).strong());
@@ -765,25 +882,32 @@ fn detail(app: &mut App, ui: &mut Ui, row: u32, actions: &mut Vec<Action>) {
             });
             egui::ScrollArea::vertical().id_salt("detail_fields").auto_shrink([false, false]).show(ui, |ui| {
                 ui.style_mut().interaction.selectable_labels = true;
-                egui::Grid::new("detail_grid").num_columns(2).spacing([14.0, 5.0]).show(ui, |ui| {
-                    for (name, value, mono) in [
-                        ("command", r.cols[col::COMMAND].as_str(), true),
-                        ("why", r.cols[col::WHY].as_str(), false),
-                        ("source", r.cols[col::SOURCE].as_str(), true),
-                        ("process", r.cols[col::PROCESS].as_str(), true),
-                        ("time", r.cols[col::TIME].as_str(), true),
-                        ("user", r.user(), false),
-                        ("artifact", r.cols[col::ARTIFACT].as_str(), true),
-                    ] {
-                        if value.is_empty() {
-                            continue;
-                        }
-                        ui.label(RichText::new(name).font(theme::font(11.0)).color(theme::FAINT));
-                        let text = RichText::new(value).font(if mono { theme::mono(12.0) } else { theme::font(12.5) }).color(if name == "why" { theme::AMBER } else { theme::TEXT });
-                        ui.add(egui::Label::new(text).wrap());
-                        ui.end_row();
+                ui.spacing_mut().item_spacing.y = 5.0;
+                for (name, value, mono) in [
+                    ("command", r.cols[col::COMMAND].as_str(), true),
+                    ("why", r.cols[col::WHY].as_str(), false),
+                    ("source", r.cols[col::SOURCE].as_str(), true),
+                    ("process", r.cols[col::PROCESS].as_str(), true),
+                    ("time", r.cols[col::TIME].as_str(), true),
+                    ("user", r.user(), false),
+                    ("artifact", r.cols[col::ARTIFACT].as_str(), true),
+                ] {
+                    if value.is_empty() {
+                        continue;
                     }
-                });
+                    fact(ui, name, 70.0, |ui| {
+                        if name == "why" {
+                            // each reason on its own line; a rule that fired is what to read first
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            for clause in value.split("; ").filter(|c| !c.trim().is_empty()) {
+                                let rule = clause.trim_start().starts_with("rule ");
+                                ui.add(egui::Label::new(RichText::new(format!("•  {}", clause.trim())).font(theme::font(12.5)).color(if rule { theme::AMBER } else { theme::SILVER })).wrap());
+                            }
+                        } else {
+                            ui.add(egui::Label::new(RichText::new(value).font(if mono { theme::mono(12.0) } else { theme::font(12.5) }).color(theme::TEXT)).wrap());
+                        }
+                    });
+                }
             });
         });
 
@@ -964,6 +1088,81 @@ pub(super) fn notes(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action
     }
 }
 
+/// About the tool: what it is, what draws it, what the last things took, and the keys.
+pub(super) fn about(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action>) {
+    let mut close = false;
+    let frame = egui::Frame::new().fill(theme::CARD).corner_radius(18).inner_margin(egui::Margin::symmetric(30, 26)).stroke(Stroke::new(1.0, tint(theme::ACCENT, 0.45)));
+    egui::Modal::new(egui::Id::unique("about")).backdrop_color(Color32::from_black_alpha(160)).frame(frame).show(ctx, |ui| {
+        ui.set_width(620.0);
+        ui.horizontal(|ui| {
+            let (spot, _) = ui.allocate_exact_size(vec2(118.0, 118.0), Sense::hover());
+            mark(app, ui.painter(), spot.center(), 112.0, 1.0);
+            ui.add_space(10.0);
+            ui.vertical(|ui| {
+                ui.add_space(14.0);
+                ui.label(RichText::new("F A R A M I R").font(theme::font(26.0)).color(theme::TEXT).strong());
+                ui.label(RichText::new(format!("version {} · persistence hunting for Windows and Linux evidence", env!("CARGO_PKG_VERSION"))).font(theme::font(12.5)).color(theme::DIM));
+                ui.add_space(4.0);
+                ui.label(RichText::new("The ranger of the land of the moon: it reads what persists on each host and says which entries are worth your time.").font(theme::font(12.0)).color(theme::FAINT));
+            });
+        });
+        ui.add_space(12.0);
+        let line = |ui: &mut Ui, name: &str, value: String| {
+            fact(ui, name, 112.0, |ui| {
+                ui.add(egui::Label::new(RichText::new(value).font(theme::font(12.5)).color(theme::TEXT)).wrap());
+            });
+        };
+        line(ui, "drawn by", format!("{}, motion {}{}", app.renderer, if app.effects { "on" } else { "off" }, if app.calmed { " (turned off by itself: the window was slow to draw)" } else { "" }));
+        line(ui, "a frame", format!("{:.1} ms to build the interface", app.frame_ms));
+        if let Some(p) = &app.case_path {
+            line(ui, "case", p.display().to_string());
+        }
+        if let Some(t) = app.timeline_path() {
+            line(ui, "timeline", t.display().to_string());
+            line(ui, "", format!("{} row(s), opened in {:.0} ms, narrowed and charted in {:.1} ms", thousands(app.timeline.rows.len() as u64), app.took_load_ms, app.took_filter_ms));
+        }
+        line(ui, "temporary files", crate::resources::temp_root().display().to_string());
+        ui.add_space(12.0);
+        ui.label(RichText::new("KEYS").font(theme::font(10.5)).color(theme::DIM));
+        egui::Grid::new("about_keys").num_columns(4).spacing([14.0, 5.0]).show(ui, |ui| {
+            let keys = [
+                ("Ctrl+F", "search every column"),
+                ("Ctrl+O", "open a case"),
+                ("1  ·  2", "overview · timeline"),
+                ("↑ ↓  or  K J", "the row before · after"),
+                ("PgUp  PgDn", "fifteen rows at a time"),
+                ("N", "the next row the hunt flagged"),
+                ("Esc", "close the row, then clear the filter"),
+                ("right click", "copy, narrow or mark a row"),
+                ("F1", "this box"),
+                ("drop a file", "add evidence, or open a case"),
+            ];
+            for pair in keys.chunks(2) {
+                for (key, what) in pair {
+                    let galley = ui.painter().layout_no_wrap(key.to_string(), theme::mono(11.5), theme::TEXT);
+                    let (rect, _) = ui.allocate_exact_size(vec2(galley.size().x + 16.0, 22.0), Sense::hover());
+                    ui.painter().rect_filled(rect, 6, theme::BG_DEEP);
+                    ui.painter().rect_stroke(rect, 6, Stroke::new(1.0, theme::BORDER), egui::StrokeKind::Inside);
+                    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, theme::TEXT);
+                    ui.label(RichText::new(*what).font(theme::font(12.0)).color(theme::DIM));
+                }
+                ui.end_row();
+            }
+        });
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            if primary(ui, "Close", app.time, false) {
+                close = true;
+            }
+            ui.label(RichText::new("Every button of this window is a faramir --case command line: faramir --help").font(theme::font(11.5)).color(theme::FAINT));
+        });
+    });
+    let _ = actions;
+    if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.about_open = false;
+    }
+}
+
 // ───────────────────────────── over everything ─────────────────────────────
 
 pub(super) fn overlays(app: &mut App, ctx: &egui::Context) {
@@ -977,7 +1176,7 @@ pub(super) fn overlays(app: &mut App, ctx: &egui::Context) {
         fx::halo(&p, zone, 22, theme::ACCENT, 0.6 + 0.4 * fx::pulse(app.time, 1.2));
         p.rect_filled(zone, 22, tint(theme::ACCENT, 0.07));
         fx::marching_border(&p, zone, app.time, theme::ACCENT, 2.4);
-        fx::arrow_mark(&p, zone.center() - vec2(0.0, 70.0), 120.0, theme::ACCENT, app.time, true);
+        mark(app, &p, zone.center() - vec2(0.0, 84.0), 150.0, 1.0);
         p.text(zone.center() + vec2(0.0, 26.0), Align2::CENTER_CENTER, if app.case_path.is_some() { format!("Add {hovering} piece(s) of evidence to the case") } else { format!("Start a case with {hovering} piece(s) of evidence") }, theme::font(26.0), theme::TEXT);
         p.text(zone.center() + vec2(0.0, 60.0), Align2::CENTER_CENTER, "only what is new is read; the hunt runs again over the whole case", theme::font(13.5), theme::DIM);
         ctx.request_repaint();
