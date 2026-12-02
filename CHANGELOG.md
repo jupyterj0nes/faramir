@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### A window: `faramir --ui`
+
+- Evidence is dropped on the window, a case is made of it, and its timeline is read as an overview of charts and as a table. On Windows a double click on faramir opens it. Everything the window does to a case it does by running faramir with `--case` in a process of its own, so evidence that breaks the reader ends that process and not the window, and every button has its command line.
+- The overview: what the hunt found in figures, persistence over time (click a bar or drag to keep a span), the states as a ring, techniques and hosts as bars, host by technique for what was flagged, the hours and days persistence is written, the scores, and the rows to read first. Every chart is a filter.
+- The timeline: the rows with their state and score, a search over every column, the detail of a row with why it was flagged, and the analyst's verdict and notes, written into the CSV and carried onto the next timeline.
+- A new case is asked how it is hunted, each option said in full: the date the investigation starts from, carving, clean hosts, alpha.
+- Built with the `ui` feature (`cargo build --release --features ui`); the released binaries have it. Drawn by OpenGL, and by wgpu in a remote desktop session or where OpenGL cannot open a window. `--ui-still` and the switch at the bottom right stop what moves.
+- `--ui-view`, `--ui-search`, `--ui-flagged`, `--ui-select`, `--ui-options`, `--ui-analyse`, `--ui-renderer`, `--ui-shot` and `--ui-shot-after` open the window in a given state; the last two write a picture of it, which is how it is checked on a machine nobody sits at.
+
 ### Cases: evidence added to a timeline already made
 
 - `--case <CASE>` works on a case, a file `<CASE>.faramir` that remembers the evidence given so far, the rows each piece gave and how the timeline is hunted, and writes `<CASE>.csv` beside it. Evidence given with `-f` / `-d` is added: only the pieces not read yet are read, the hunt runs again over the rows of the whole case (one more host changes what is said of the others) and the timeline is written anew with the verdict and notes it already had. The timeline of a case built piece by piece is, byte for byte, the one a single run over all the evidence gives.

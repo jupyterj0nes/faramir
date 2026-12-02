@@ -231,6 +231,50 @@ struct Args {
     progress_json: bool,
 
     /// Action to perform
+    /// Open the window: evidence is dropped on it, a case is made of it and its timeline is read as charts and as a table. Everything the window does to a case it does by running faramir with --case, so each of its buttons has its command line. With --case the window opens on that case, and evidence given with -f / -d is put on its list, waiting for Analyse. On Windows, starting faramir with a double click opens the window too. Needs a faramir built with the window (`--features ui`; the released binaries are)
+    #[arg(long = "ui", help_heading = "Window")]
+    ui: bool,
+
+    /// With --ui: the view the window opens on, `overview` (the charts; the default) or `timeline` (the table)
+    #[arg(long = "ui-view", value_name = "VIEW", help_heading = "Window")]
+    ui_view: Option<String>,
+
+    /// With --ui: what draws the window. `glow` (OpenGL), `wgpu` (Direct3D, Vulkan or Metal) or `wgpu-cpu` (wgpu on the system's software rasteriser: what a server without a GPU gets). Default: OpenGL, and wgpu in a remote desktop session or when OpenGL cannot open the window
+    #[arg(long = "ui-renderer", value_name = "RENDERER", help_heading = "Window")]
+    ui_renderer: Option<String>,
+
+    /// With --ui: nothing moves (no animated backdrop, no pulsing halos). The window then draws only when something changes, which a slow remote desktop is grateful for. It can also be switched in the window, bottom right
+    #[arg(long = "ui-still", help_heading = "Window")]
+    ui_still: bool,
+
+    /// With --ui: open with this text in the search box
+    #[arg(long = "ui-search", value_name = "TEXT", help_heading = "Window")]
+    ui_search: Option<String>,
+
+    /// With --ui: open showing only the rows a hunt flagged (significant and candidate)
+    #[arg(long = "ui-flagged", help_heading = "Window")]
+    ui_flagged: bool,
+
+    /// With --ui: open with the Nth row shown selected (0 is the first), its detail open
+    #[arg(long = "ui-select", value_name = "N", help_heading = "Window")]
+    ui_select: Option<usize>,
+
+    /// With --ui: open with the options of the case shown
+    #[arg(long = "ui-options", help_heading = "Window")]
+    ui_options: bool,
+
+    /// With --ui and evidence (-f / -d): start reading it as the window opens, without waiting for the Analyse button. A new case is then hunted with what the command line says (--baseline, --alpha, --carve, --known-good, --no-hunt), without asking
+    #[arg(long = "ui-analyse", help_heading = "Window")]
+    ui_analyse: bool,
+
+    /// With --ui: write a picture of the window to this PNG once it has opened (and the run it started, if any, has ended), and close. For documentation and for checking the window on a machine nobody sits at
+    #[arg(long = "ui-shot", value_name = "PNG", help_heading = "Window")]
+    ui_shot: Option<PathBuf>,
+
+    /// With --ui-shot: take the picture this many seconds after the window opened, whatever it is showing then (a run going on, for instance)
+    #[arg(long = "ui-shot-after", value_name = "SECONDS", help_heading = "Window")]
+    ui_shot_after: Option<f64>,
+
     #[arg(default_value = "all")]
     action: Action,
 }
@@ -868,6 +912,26 @@ fn run_case(mut args: Args, alpha_given: bool) -> Result<()> {
     Ok(())
 }
 
+/// The console is this process's alone: faramir was started from the file manager,
+/// not from a shell. The console is then let go of, since the window is what is wanted.
+#[cfg(all(feature = "ui", windows))]
+fn own_console() -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
+        fn FreeConsole() -> i32;
+    }
+    let mut list = [0u32; 4];
+    // SAFETY: the buffer is ours and its length is the one given.
+    let n = unsafe { GetConsoleProcessList(list.as_mut_ptr(), list.len() as u32) };
+    if n == 1 {
+        // SAFETY: no argument; a failure leaves the console where it was.
+        unsafe { FreeConsole() };
+        return true;
+    }
+    false
+}
+
 fn install_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
         let msg = info
@@ -885,12 +949,57 @@ fn install_panic_hook() {
 }
 
 fn main() -> Result<()> {
+    // started with a double click (a console of its own and nothing asked for): the window
+    #[cfg(all(feature = "ui", windows))]
+    if std::env::args_os().len() == 1 && own_console() {
+        if let Err(e) = faramir::ui::run(Default::default()) {
+            eprintln!("{}", faramir::errors::FaramirError::UiUnavailable(e));
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     let matches = Args::command().get_matches();
     let args = Args::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     install_panic_hook();
     diag::set_quiet(args.silent);
     diag::set_verbose(args.verbose);
 
+    if args.ui {
+        #[cfg(feature = "ui")]
+        {
+            let start = faramir::ui::StartOptions {
+                case: args.case.clone(),
+                view: args.ui_view.clone(),
+                shot: args.ui_shot.clone(),
+                still: args.ui_still,
+                renderer: args.ui_renderer.clone(),
+                search: args.ui_search.clone(),
+                flagged: args.ui_flagged,
+                select: args.ui_select,
+                options: args.ui_options,
+                add: args.directory.iter().map(|d| (d.clone(), true)).chain(args.file.iter().map(|f| (f.clone(), false))).collect(),
+                analyse: args.ui_analyse,
+                settings: Some(faramir::case::Settings {
+                    baseline: args.baseline.clone().filter(|b| !b.eq_ignore_ascii_case("none")),
+                    alpha: args.alpha,
+                    carve: args.carve,
+                    no_hunt: args.no_hunt,
+                    known_good: args.known_good.iter().map(|p| faramir::case::absolute(&p.to_string_lossy())).collect(),
+                }),
+                shot_after: args.ui_shot_after,
+            };
+            if let Err(e) = faramir::ui::run(start) {
+                eprintln!("{}", faramir::errors::FaramirError::UiUnavailable(e));
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+        #[cfg(not(feature = "ui"))]
+        {
+            eprintln!("{}", faramir::errors::FaramirError::UiUnavailable("this faramir was built without the window; build it with `cargo build --release --features ui`, or use --case from the command line".into()));
+            std::process::exit(1);
+        }
+    }
     if args.case.is_some() {
         let alpha_given = matches.value_source("alpha") == Some(clap::parser::ValueSource::CommandLine);
         return run_case(args, alpha_given);

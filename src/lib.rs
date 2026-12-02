@@ -10,3 +10,5 @@ pub mod carve;
 pub mod hunt;
 pub mod jobs;
 pub mod case;
+#[cfg(feature = "ui")]
+pub mod ui;

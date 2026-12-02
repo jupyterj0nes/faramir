@@ -237,3 +237,12 @@ fn what_only_a_case_understands_asks_for_one() {
     assert_eq!(run(&["--case", &s(&d.join("o")), "--silent"]).0, 0);
     assert!(!d.join("o.csv").exists());
 }
+
+/// A faramir built without the window says so when asked for it, and how to get one.
+#[cfg(not(feature = "ui"))]
+#[test]
+fn the_window_is_asked_of_a_build_that_has_none() {
+    let (code, _, err) = run(&["--ui"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("ERR_CASE_UI_UNAVAILABLE") && err.contains("--features ui"), "{err}");
+}

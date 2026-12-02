@@ -3,7 +3,7 @@
 <p align="center">
 <img src="https://img.shields.io/badge/Rust-stable-orange?logo=rust" alt="Rust">
 <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-blue" alt="Platform">
-<img src="https://img.shields.io/badge/tests-1112%20passing-brightgreen" alt="Tests">
+<img src="https://img.shields.io/badge/tests-1119%20passing-brightgreen" alt="Tests">
 <img src="https://img.shields.io/badge/license-GPL--3.0-lightgrey" alt="License">
 </p>
 
@@ -19,6 +19,7 @@ It is the Rust successor of [Boromir](https://github.com/Alexgpsec/Persistence_B
 - [Usage](#usage)
 - [Examples](#examples)
 - [Cases](#cases)
+- [The window](#the-window)
 - [Supported evidence](#supported-evidence)
 - [Detected techniques](#detected-techniques)
 - [Output](#output)
@@ -180,6 +181,23 @@ faramir --case acme --remove SRV01.E01                     # its rows leave the 
 ```
 
 The hunt always runs over the rows of the whole case, because it compares hosts with each other: an entry seen on one host of three is not what it was when there was one host. The timeline of a case built piece by piece is the one a single run over all the evidence gives, byte for byte, and the verdict and notes already written in it are kept. `--baseline`, `--alpha`, `--known-good`, `--carve` and `--no-hunt` are remembered in the case; `--baseline none`, `--known-good none`, `--no-carve` and `--hunt` undo them. `--reanalyse` reads every piece again, `--progress-json` prints the run as JSON lines for a script.
+
+## The window
+
+```bash
+faramir --ui                                   # or a double click on Windows
+faramir --ui --case acme                       # open a case
+faramir --ui --case acme -f DC01-triage.zip    # open it with one more piece of evidence waiting
+```
+
+Drop disk images, triage packages or folders on the window: a case is made of them, and a new one asks once how it is hunted, with every option explained (the date the investigation starts from, carving, clean hosts, alpha). Evidence dropped on an open case is added to it; only the new pieces are read.
+
+- **Overview.** What the hunt found, in figures; persistence over time, with the baseline date marked; the states as a ring; techniques and hosts; host by technique for what was flagged; the days and hours persistence is written; the scores; and the rows to read first. Every chart is a filter: click a bar, a host, a cell, or drag over a span of time.
+- **Timeline.** The rows with their state and score, a search over every column, the highest scores first if you ask, and the detail of a row: its command, where it was read from, why it was flagged. Your verdict (`suspicious`, `confirmed`, `benign`) and notes are written into the CSV and carried onto the next timeline.
+
+The window does nothing the command line cannot: each run is `faramir --case …` in a process of its own, so evidence that exhausts the memory ends that run and not the window, and Stop ends it. The case's CSV is the same 19 columns the other tools open.
+
+It is drawn by OpenGL, and by wgpu in a remote desktop session or where OpenGL cannot open a window (`--ui-renderer glow|wgpu|wgpu-cpu`). `--ui-still`, or the switch at the bottom right, stops everything that moves. From source the window needs the `ui` feature: `cargo build --release --features ui`.
 
 ## Supported evidence
 

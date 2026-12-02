@@ -1,0 +1,791 @@
+//! The window (`faramir --ui`): evidence is dropped on it, a case is made of
+//! it, and its timeline is read as charts and as a table. Everything it does
+//! to a case it does by running faramir on it (`--case`), so the command line
+//! does the same.
+
+pub mod charts;
+pub mod data;
+pub mod fx;
+pub mod runner;
+pub mod theme;
+mod views;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use egui::Color32;
+
+use crate::case::{Case, Settings};
+use data::{Filter, Timeline};
+
+/// How the window is started.
+#[derive(Debug, Clone, Default)]
+pub struct StartOptions {
+    /// The case to open.
+    pub case: Option<PathBuf>,
+    /// `overview` or `timeline`.
+    pub view: Option<String>,
+    /// Write a picture of the window to this PNG and close (documentation, tests).
+    pub shot: Option<PathBuf>,
+    /// Draw without anything moving.
+    pub still: bool,
+    /// `glow`, `wgpu` or `wgpu-cpu`; none: chosen by what the machine has.
+    pub renderer: Option<String>,
+    /// Text put in the search box.
+    pub search: Option<String>,
+    /// Only the rows a hunt flagged.
+    pub flagged: bool,
+    /// The row selected (its place among the rows shown).
+    pub select: Option<usize>,
+    /// Open the options of the case.
+    pub options: bool,
+    /// Evidence put on the list as the window opens (path, given as a folder).
+    pub add: Vec<(String, bool)>,
+    /// Start the analysis as the window opens, with the options it was given.
+    pub analyse: bool,
+    /// The settings a new case starts with.
+    pub settings: Option<Settings>,
+    /// Take the picture this many seconds after the window opened, whatever it shows.
+    pub shot_after: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum View {
+    Overview,
+    Timeline,
+}
+
+/// Evidence waiting to be read: dropped on the window, not in the case yet.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Queued {
+    pub path: String,
+    pub is_dir: bool,
+}
+
+/// Where a piece of evidence is in the run going on.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Live {
+    Waiting,
+    Reading(String),
+    Done(u64),
+    Failed,
+}
+
+/// The figures the charts draw, worked out when the rows shown change.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Figures {
+    pub histogram: data::Histogram,
+    pub states: [u32; 5],
+    pub hosts: Vec<data::Named>,
+    pub techniques: Vec<data::Named>,
+    pub matrix: data::Matrix,
+    pub scores: [u32; 10],
+    pub week: [[u32; 24]; 7],
+    pub top: Vec<u32>,
+}
+
+/// What a click asks for; done once the frame is drawn.
+#[derive(Debug, Clone)]
+pub(crate) enum Action {
+    OpenCaseDialog,
+    AddFilesDialog,
+    AddFolderDialog,
+    Queue(Vec<PathBuf>),
+    Unqueue(String),
+    Remove(String),
+    Analyse,
+    Reanalyse,
+    Stop,
+    OpenOptions,
+    ApplyOptions,
+    Pick(charts::Pick),
+    ClearFilter,
+    Select(Option<u32>),
+    Mark(u32, String, String),
+    Show(View),
+    Reveal,
+    ToggleEffects,
+    ToggleOrder,
+}
+
+pub struct App {
+    pub(crate) renderer: String,
+    pub(crate) case_path: Option<PathBuf>,
+    pub(crate) case: Option<Case>,
+    pub(crate) timeline: Timeline,
+    pub(crate) filter: Filter,
+    pub(crate) shown: Vec<u32>,
+    pub(crate) figures: Figures,
+    pub(crate) view: View,
+    pub(crate) selected: Option<u32>,
+    pub(crate) notes: String,
+    pub(crate) queued: Vec<Queued>,
+    pub(crate) run: Option<runner::Run>,
+    pub(crate) live: HashMap<String, Live>,
+    pub(crate) run_said: Vec<String>,
+    pub(crate) run_phase: String,
+    pub(crate) options_open: bool,
+    pub(crate) opt: Settings,
+    pub(crate) opt_baseline: String,
+    pub(crate) opt_alpha: String,
+    pub(crate) opt_known_good: String,
+    pub(crate) opt_error: String,
+    pub(crate) confirm_remove: Option<String>,
+    pub(crate) effects: bool,
+    pub(crate) time: f64,
+    /// When the rows shown last changed: the charts open from there.
+    pub(crate) grown_from: f64,
+    pub(crate) toast: Option<(String, f64, Color32)>,
+    pub(crate) scroll_to: Option<usize>,
+    /// The rows of the table by score, highest first, not by time.
+    pub(crate) by_score: bool,
+    shot: Option<PathBuf>,
+    shot_after: Option<f64>,
+    start_analyse: bool,
+    shot_asked: bool,
+    shot_done: Arc<AtomicBool>,
+    start_select: Option<usize>,
+}
+
+impl App {
+    pub fn new(ctx: &egui::Context, renderer: String, start: StartOptions) -> App {
+        theme::apply(ctx);
+        let mut app = App {
+            renderer,
+            case_path: None,
+            case: None,
+            timeline: Timeline::default(),
+            filter: if start.flagged { Filter::flagged() } else { Filter::default() },
+            shown: Vec::new(),
+            figures: Figures::default(),
+            view: if start.view.as_deref() == Some("timeline") { View::Timeline } else { View::Overview },
+            selected: None,
+            notes: String::new(),
+            queued: Vec::new(),
+            run: None,
+            live: HashMap::new(),
+            run_said: Vec::new(),
+            run_phase: String::new(),
+            options_open: start.options,
+            opt: Settings::default(),
+            opt_baseline: String::new(),
+            opt_alpha: String::new(),
+            opt_known_good: String::new(),
+            opt_error: String::new(),
+            confirm_remove: None,
+            effects: !start.still,
+            time: 0.0,
+            grown_from: 0.0,
+            toast: None,
+            scroll_to: None,
+            by_score: false,
+            shot: start.shot,
+            shot_after: start.shot_after,
+            start_analyse: start.analyse,
+            shot_asked: false,
+            shot_done: Arc::new(AtomicBool::new(false)),
+            start_select: start.select,
+        };
+        if let Some(s) = start.search {
+            app.filter.text = s;
+        }
+        if let Some(c) = start.case {
+            app.open_case(&Case::file_for(&c));
+        }
+        if app.case.is_none() {
+            if let Some(s) = start.settings {
+                app.opt = s;
+                app.opt_baseline = app.opt.baseline.clone().unwrap_or_default();
+                app.opt_alpha = format!("{}", app.opt.alpha);
+                app.opt_known_good = app.opt.known_good.join("\n");
+            }
+        }
+        if app.case_path.is_some() {
+            for (path, is_dir) in start.add {
+                let path = crate::case::absolute(&path);
+                if app.case.as_ref().is_none_or(|c| c.find(&path).is_none()) {
+                    app.queued.push(Queued { path, is_dir });
+                }
+            }
+            // a new case asks how it is hunted, unless the run was asked for outright
+            if app.case.is_none() && !app.queued.is_empty() && !app.start_analyse {
+                app.options_open = true;
+            }
+        }
+        app
+    }
+
+    pub(crate) fn busy(&self) -> bool {
+        self.run.is_some()
+    }
+
+    pub(crate) fn say(&mut self, text: impl Into<String>, color: Color32) {
+        self.toast = Some((text.into(), self.time, color));
+    }
+
+    /// Opens the case at `path`, or takes the path for a case to be made.
+    pub(crate) fn open_case(&mut self, path: &Path) {
+        self.case_path = Some(path.to_path_buf());
+        self.queued.clear();
+        self.live.clear();
+        self.selected = None;
+        if path.is_file() {
+            match Case::load(path) {
+                Ok(c) => {
+                    self.case = Some(c);
+                    self.options_from_case();
+                    self.load_timeline();
+                }
+                Err(e) => {
+                    self.case = None;
+                    self.case_path = None;
+                    self.timeline = Timeline::default();
+                    self.refilter();
+                    self.say(e.to_string(), theme::EMBER);
+                }
+            }
+        } else {
+            self.case = None;
+            self.timeline = Timeline::default();
+            self.options_from_case();
+            self.refilter();
+        }
+    }
+
+    fn options_from_case(&mut self) {
+        self.opt = self.case.as_ref().map(|c| c.settings.clone()).unwrap_or_default();
+        self.opt_baseline = self.opt.baseline.clone().unwrap_or_default();
+        self.opt_alpha = format!("{}", self.opt.alpha);
+        self.opt_known_good = self.opt.known_good.join("\n");
+        self.opt_error.clear();
+    }
+
+    pub(crate) fn timeline_path(&self) -> Option<PathBuf> {
+        match (&self.case, &self.case_path) {
+            (Some(c), Some(p)) => Some(c.timeline_path(p)),
+            _ => None,
+        }
+    }
+
+    fn load_timeline(&mut self) {
+        self.timeline = Timeline::default();
+        if let Some(path) = self.timeline_path().filter(|p| p.is_file()) {
+            match Timeline::load(&path) {
+                Ok(t) => self.timeline = t,
+                Err(e) => self.say(e, theme::EMBER),
+            }
+        }
+        self.refilter();
+    }
+
+    /// The rows shown and the figures of the charts, after the filter or the timeline changed.
+    pub(crate) fn refilter(&mut self) {
+        self.shown = self.filter.apply(&self.timeline);
+        if self.by_score {
+            let rows = &self.timeline.rows;
+            self.shown.sort_by(|&a, &b| {
+                let (ra, rb) = (&rows[a as usize], &rows[b as usize]);
+                (rb.hunt, rb.score).cmp(&(ra.hunt, ra.score)).then(a.cmp(&b))
+            });
+        }
+        let (t, s) = (&self.timeline, &self.shown);
+        self.figures = Figures {
+            histogram: data::histogram(t, s, 72),
+            states: data::by_state(t, s),
+            hosts: data::by_host(t, s),
+            techniques: data::by_technique(t, s),
+            matrix: data::matrix(t, s, 12, 14),
+            scores: data::scores(t, s),
+            week: data::week_hours(t, s),
+            top: data::top(t, s, 40),
+        };
+        self.grown_from = self.time;
+        if let Some(sel) = self.selected {
+            if !self.shown.contains(&sel) {
+                self.selected = None;
+            }
+        }
+    }
+
+    /// The date the case is investigated from, as an instant.
+    pub(crate) fn baseline_instant(&self) -> Option<i64> {
+        let b = self.case.as_ref()?.settings.baseline.clone()?;
+        crate::hunt::parse_baseline(&b).ok().map(|d| d.and_utc().timestamp())
+    }
+
+    fn queue(&mut self, paths: Vec<PathBuf>) {
+        // a case dropped on the window is opened, not read as evidence
+        if let [one] = paths.as_slice() {
+            if one.extension().is_some_and(|e| e.eq_ignore_ascii_case(crate::case::CASE_EXTENSION)) {
+                if self.busy() {
+                    self.say("a run is going on: stop it before opening another case", theme::AMBER);
+                } else {
+                    self.open_case(one);
+                }
+                return;
+            }
+        }
+        if self.case_path.is_none() {
+            let first = paths.first().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "case".to_string());
+            let asked = rfd::FileDialog::new().set_title("Where the case is kept").add_filter("faramir case", &[crate::case::CASE_EXTENSION]).set_file_name(format!("{first}.faramir")).save_file();
+            match asked {
+                Some(p) => self.open_case(&Case::file_for(&p)),
+                None => return,
+            }
+        }
+        let mut added = 0;
+        for p in paths {
+            let path = crate::case::absolute(&p.to_string_lossy());
+            let known = self.case.as_ref().is_some_and(|c| c.find(&path).is_some()) || self.queued.iter().any(|q| q.path == path);
+            if !known {
+                self.queued.push(Queued { is_dir: p.is_dir(), path });
+                added += 1;
+            }
+        }
+        if added == 0 {
+            self.say("already in the case", theme::DIM);
+        } else if self.case.is_none() && !self.options_open {
+            // a new case: how it is hunted is asked once, before the first reading
+            self.options_open = true;
+        }
+    }
+
+    /// The settings of the window as the flags of a run.
+    fn settings_flags(&self) -> Vec<String> {
+        let mut a: Vec<String> = Vec::new();
+        a.push("--baseline".into());
+        a.push(self.opt.baseline.clone().unwrap_or_else(|| "none".into()));
+        a.push("--alpha".into());
+        a.push(format!("{}", self.opt.alpha));
+        a.push(if self.opt.carve { "--carve" } else { "--no-carve" }.into());
+        a.push(if self.opt.no_hunt { "--no-hunt" } else { "--hunt" }.into());
+        if self.opt.known_good.is_empty() {
+            a.push("--known-good".into());
+            a.push("none".into());
+        } else {
+            for k in &self.opt.known_good {
+                a.push("--known-good".into());
+                a.push(k.clone());
+            }
+        }
+        a
+    }
+
+    fn start(&mut self, mut extra: Vec<String>, ctx: &egui::Context) {
+        if self.busy() {
+            return;
+        }
+        let Some(case) = self.case_path.clone() else { return };
+        let mut args = self.settings_flags();
+        args.append(&mut extra);
+        self.live.clear();
+        self.run_said.clear();
+        self.run_phase = "starting".into();
+        let ctx = ctx.clone();
+        match runner::Run::start(&case, &args, move || ctx.request_repaint()) {
+            Ok(r) => self.run = Some(r),
+            Err(e) => self.say(format!("faramir could not be started: {e}"), theme::EMBER),
+        }
+    }
+
+    fn poll_run(&mut self) {
+        let Some(run) = self.run.as_mut() else { return };
+        let mut ended: Option<Option<i32>> = None;
+        for msg in run.poll() {
+            match msg {
+                runner::Msg::Said(line) => {
+                    self.run_said.push(line);
+                    if self.run_said.len() > 200 {
+                        self.run_said.remove(0);
+                    }
+                }
+                runner::Msg::Ended(code) => ended = Some(code),
+                runner::Msg::Event(v) => {
+                    let s = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    let n = |k: &str| v.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
+                    match s("event").as_str() {
+                        "start" => {
+                            for p in v.get("to_read").and_then(|x| x.as_array()).into_iter().flatten().filter_map(|x| x.as_str()) {
+                                self.live.insert(p.to_string(), Live::Waiting);
+                            }
+                            self.run_phase = if self.live.is_empty() { "hunting".into() } else { format!("reading {} piece(s) of evidence", self.live.len()) };
+                        }
+                        "target_start" => {
+                            self.live.insert(s("evidence"), Live::Reading(s("target")));
+                        }
+                        "evidence_done" => {
+                            let state = if s("status") == "failed" { Live::Failed } else { Live::Done(n("rows")) };
+                            self.live.insert(s("evidence"), state);
+                        }
+                        "hunt" => self.run_phase = format!("hunting {} row(s)", charts::thousands(n("rows"))),
+                        "written" => self.run_phase = "writing the timeline".into(),
+                        "end" if v.get("ok").and_then(|x| x.as_bool()) == Some(false) => {
+                            let why = s("error");
+                            if !why.is_empty() {
+                                self.run_said.push(why);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if let Some(code) = ended {
+            let stopped = self.run.as_ref().is_some_and(|r| r.stopped);
+            let seconds = self.run.as_ref().map(|r| r.started.elapsed().as_secs_f64()).unwrap_or(0.0);
+            self.run = None;
+            self.run_phase.clear();
+            let path = self.case_path.clone();
+            if let Some(p) = path.filter(|p| p.is_file()) {
+                // what was read is in the case now: nothing is waiting any more
+                if !stopped && code != Some(1) {
+                    self.queued.clear();
+                }
+                let keep = (self.filter.clone(), self.view);
+                self.open_case(&p);
+                (self.filter, self.view) = keep;
+                self.refilter();
+            }
+            self.live.clear();
+            if stopped {
+                self.say("stopped: the case is as it was before this run", theme::AMBER);
+            } else {
+                match code {
+                    Some(0) => {
+                        let flagged = self.timeline.count(crate::hunt::Hunt::Significant) + self.timeline.count(crate::hunt::Hunt::Candidate);
+                        self.say(format!("done in {seconds:.0} s: {} row(s), {flagged} flagged", charts::thousands(self.timeline.rows.len() as u64)), theme::ACCENT);
+                    }
+                    Some(2) => self.say("done, but some evidence could not be read: see it in the list", theme::AMBER),
+                    _ => {
+                        let why = self.run_said.last().cloned().unwrap_or_else(|| "faramir ended without saying why".into());
+                        self.say(why, theme::EMBER);
+                    }
+                }
+            }
+        }
+    }
+
+    fn apply_options(&mut self, ctx: &egui::Context) {
+        let b = self.opt_baseline.trim().to_string();
+        if !b.is_empty() && crate::hunt::parse_baseline(&b).is_err() {
+            self.opt_error = "The date is not understood: write it as 2026-10-20 or 2026-10-20 14:30:00.".into();
+            return;
+        }
+        let alpha = match self.opt_alpha.trim().parse::<f64>().ok().and_then(|a| crate::hunt::validate_alpha(a).ok()) {
+            Some(a) => a,
+            None => {
+                self.opt_error = "Alpha is a number between 0 and 1, for example 0.05.".into();
+                return;
+            }
+        };
+        self.opt.baseline = (!b.is_empty()).then_some(b);
+        self.opt.alpha = alpha;
+        self.opt.known_good = self.opt_known_good.lines().map(|l| l.trim().trim_matches('"').to_string()).filter(|l| !l.is_empty()).collect();
+        if let Some(missing) = self.opt.known_good.iter().find(|k| !Path::new(k).is_file()) {
+            self.opt_error = format!("No such file: {missing}");
+            return;
+        }
+        self.opt_error.clear();
+        self.options_open = false;
+        self.do_action(Action::Analyse, ctx);
+    }
+
+    pub(crate) fn do_action(&mut self, action: Action, ctx: &egui::Context) {
+        match action {
+            Action::OpenCaseDialog => {
+                if self.busy() {
+                    return;
+                }
+                if let Some(p) = rfd::FileDialog::new().set_title("Open a case").add_filter("faramir case", &[crate::case::CASE_EXTENSION]).pick_file() {
+                    self.open_case(&p);
+                }
+            }
+            Action::AddFilesDialog => {
+                if let Some(files) = rfd::FileDialog::new().set_title("Evidence: disk images, triage packages, files").pick_files() {
+                    self.queue(files);
+                }
+            }
+            Action::AddFolderDialog => {
+                if let Some(dir) = rfd::FileDialog::new().set_title("Evidence: a mounted volume, a triage folder, a folder of evidence").pick_folder() {
+                    self.queue(vec![dir]);
+                }
+            }
+            Action::Queue(paths) => self.queue(paths),
+            Action::Unqueue(path) => self.queued.retain(|q| q.path != path),
+            Action::Remove(path) => {
+                self.confirm_remove = None;
+                self.start(vec!["--remove".into(), path], ctx);
+            }
+            Action::Analyse => {
+                let mut extra = Vec::new();
+                for q in &self.queued {
+                    extra.push(if q.is_dir { "-d" } else { "-f" }.to_string());
+                    extra.push(q.path.clone());
+                }
+                if self.case.is_none() && extra.is_empty() {
+                    self.say("drop evidence first", theme::DIM);
+                    return;
+                }
+                self.start(extra, ctx);
+            }
+            Action::Reanalyse => self.start(vec!["--reanalyse".into()], ctx),
+            Action::Stop => {
+                if let Some(r) = self.run.as_mut() {
+                    r.stop();
+                }
+            }
+            Action::OpenOptions => {
+                if !self.options_open {
+                    self.options_from_case_keep_edits();
+                }
+                self.options_open = true;
+            }
+            Action::ApplyOptions => self.apply_options(ctx),
+            Action::Pick(pick) => {
+                match pick {
+                    charts::Pick::State(slot) => self.filter.states[slot] = !self.filter.states[slot],
+                    charts::Pick::Host(h) => self.filter.host = if self.filter.host.as_ref() == Some(&h) { None } else { Some(h) },
+                    charts::Pick::Technique(t) => self.filter.technique = if self.filter.technique.as_ref() == Some(&t) { None } else { Some(t) },
+                    charts::Pick::Cell(h, t) => {
+                        self.filter.host = Some(h);
+                        self.filter.technique = Some(t);
+                        self.filter.states = Filter::flagged().states;
+                        self.view = View::Timeline;
+                    }
+                    charts::Pick::Span(from, to) => {
+                        self.filter.from = Some(from);
+                        self.filter.to = Some(to);
+                    }
+                }
+                self.refilter();
+            }
+            Action::ClearFilter => {
+                self.filter = Filter::default();
+                self.refilter();
+            }
+            Action::Select(row) => {
+                self.selected = row;
+                self.notes = row.and_then(|r| self.timeline.rows.get(r as usize)).map(|r| r.cols[data::col::NOTES].clone()).unwrap_or_default();
+                if let Some(r) = row {
+                    if self.view != View::Timeline {
+                        self.view = View::Timeline;
+                        self.scroll_to = self.shown.iter().position(|x| *x == r);
+                    }
+                }
+            }
+            Action::Mark(row, verdict, notes) => {
+                if self.busy() {
+                    self.say("a run is writing the timeline: mark the row when it ends", theme::AMBER);
+                    return;
+                }
+                self.timeline.mark(row as usize, &verdict, &notes);
+                match self.timeline_path().map(|p| self.timeline.save(&p)) {
+                    Some(Ok(())) => self.say(if verdict.is_empty() && notes.is_empty() { "mark cleared".to_string() } else { format!("marked {verdict}").trim().to_string() }, theme::ACCENT),
+                    Some(Err(e)) => self.say(format!("the timeline could not be written: {e}"), theme::EMBER),
+                    None => {}
+                }
+                let grown = self.grown_from;
+                self.refilter();
+                self.grown_from = grown;
+            }
+            Action::Show(v) => self.view = v,
+            Action::Reveal => {
+                if let Some(p) = self.timeline_path() {
+                    reveal(&p);
+                }
+            }
+            Action::ToggleEffects => self.effects = !self.effects,
+            Action::ToggleOrder => {
+                self.by_score = !self.by_score;
+                let grown = self.grown_from;
+                self.refilter();
+                self.grown_from = grown;
+                self.scroll_to = Some(0);
+            }
+        }
+    }
+
+    fn options_from_case_keep_edits(&mut self) {
+        // a new case keeps what was typed; an open one starts from what it has
+        if self.case.is_some() {
+            self.options_from_case();
+        }
+    }
+
+    /// One frame.
+    pub fn frame(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        self.time = ctx.input(|i| i.time);
+        self.poll_run();
+        let mut actions: Vec<Action> = Vec::new();
+
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        if !dropped.is_empty() {
+            actions.push(Action::Queue(dropped));
+        }
+        if std::mem::take(&mut self.start_analyse) {
+            actions.push(Action::Analyse);
+        }
+        if let Some(n) = self.start_select.take() {
+            if let Some(&row) = self.shown.get(n) {
+                actions.push(Action::Select(Some(row)));
+                self.scroll_to = Some(n);
+            }
+        }
+
+        fx::backdrop(ui.painter(), ui.max_rect(), self.time, self.effects);
+        views::header(self, ui, &mut actions);
+        views::status(self, ui, &mut actions);
+        if self.case_path.is_some() {
+            views::evidence(self, ui, &mut actions);
+        }
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::TRANSPARENT).inner_margin(egui::Margin { left: 10, right: 16, top: 10, bottom: 8 })).show(ui, |ui| {
+            if self.case_path.is_none() {
+                views::welcome(self, ui, &mut actions);
+            } else if self.timeline.rows.is_empty() {
+                views::waiting(self, ui, &mut actions);
+            } else {
+                match self.view {
+                    View::Overview => views::overview(self, ui, &mut actions),
+                    View::Timeline => views::timeline(self, ui, &mut actions),
+                }
+            }
+        });
+        if self.options_open {
+            views::options(self, &ctx, &mut actions);
+        }
+        views::overlays(self, &ctx);
+
+        for a in actions {
+            self.do_action(a, &ctx);
+        }
+
+        // a picture of the window, once what opens has opened
+        if let Some(path) = self.shot.clone() {
+            let ready = match self.shot_after {
+                Some(after) => self.time > after,
+                None => !self.busy() && self.time - self.grown_from > 1.6 && self.time > 1.8,
+            };
+            if !self.shot_asked && ready {
+                self.shot_asked = true;
+                let done = self.shot_done.clone();
+                let ctx2 = ctx.clone();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |image: Arc<egui::ColorImage>| {
+                    let [w, h] = image.size;
+                    if let Err(e) = image::save_buffer(&path, image.as_raw(), w as u32, h as u32, image::ExtendedColorType::Rgba8) {
+                        eprintln!("{}: {e}", path.display());
+                    }
+                    done.store(true, Ordering::SeqCst);
+                    ctx2.request_repaint();
+                })));
+            }
+            if self.shot_done.load(Ordering::SeqCst) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            ctx.request_repaint();
+        }
+
+        // things move thirty times a second; nothing moving, the window sleeps
+        if self.effects || self.time - self.grown_from < 1.5 {
+            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        } else if self.busy() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.frame(ui);
+    }
+}
+
+/// Shows a file in the file manager.
+fn reveal(path: &Path) {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(dir) = path.parent() {
+            let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+        }
+    }
+}
+
+/// What draws the window when nothing is asked for: OpenGL, unless this is a
+/// remote desktop session or the only display adapter is the basic one (a
+/// server, a VM without a GPU driver). There wgpu draws, on whatever adapter
+/// the system has, the software one included.
+fn pick_renderer() -> (eframe::Renderer, String) {
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetSystemMetrics(n: i32) -> i32;
+        }
+        const SM_REMOTESESSION: i32 = 0x1000;
+        // SAFETY: a plain Win32 query with a constant argument.
+        if unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0 {
+            return (eframe::Renderer::Wgpu, "wgpu (a remote desktop session)".to_string());
+        }
+    }
+    (eframe::Renderer::Glow, "OpenGL".to_string())
+}
+
+fn window_options(renderer: eframe::Renderer, cpu: bool, shot: bool) -> eframe::NativeOptions {
+    let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
+    if cpu {
+        if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
+            setup.native_adapter_selector = Some(Arc::new(|adapters: &[eframe::wgpu::Adapter], _surface: Option<&eframe::wgpu::Surface<'_>>| {
+                adapters.iter().find(|a| a.get_info().device_type == eframe::wgpu::DeviceType::Cpu).or_else(|| adapters.first()).cloned().ok_or_else(|| "no wgpu adapter at all".to_string())
+            }));
+        }
+    }
+    eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title(format!("Faramir {}", env!("CARGO_PKG_VERSION")))
+            .with_inner_size(if shot { [1500.0, 940.0] } else { [1480.0, 920.0] })
+            .with_min_inner_size([1040.0, 660.0])
+            .with_drag_and_drop(true)
+            .with_app_id("faramir"),
+        centered: true,
+        renderer,
+        wgpu_options,
+        ..Default::default()
+    }
+}
+
+/// Opens the window and stays in it until it is closed.
+pub fn run(start: StartOptions) -> Result<(), String> {
+    let (renderer, cpu, name) = match start.renderer.as_deref().unwrap_or("") {
+        "glow" | "opengl" => (eframe::Renderer::Glow, false, "OpenGL".to_string()),
+        "wgpu" => (eframe::Renderer::Wgpu, false, "wgpu".to_string()),
+        "wgpu-cpu" => (eframe::Renderer::Wgpu, true, "wgpu on the CPU".to_string()),
+        "" => {
+            let (r, n) = pick_renderer();
+            (r, false, n)
+        }
+        other => return Err(format!("--ui-renderer '{other}': glow, wgpu or wgpu-cpu")),
+    };
+    let shot = start.shot.is_some();
+    let open = |renderer: eframe::Renderer, cpu: bool, name: String, start: StartOptions| {
+        eframe::run_native("Faramir", window_options(renderer, cpu, shot), Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, name, start)))))
+    };
+    match open(renderer, cpu, name, start.clone()) {
+        Ok(()) => Ok(()),
+        // OpenGL could not open the window (a server, a VM without a GPU): wgpu can
+        Err(e) if renderer == eframe::Renderer::Glow && start.renderer.is_none() => {
+            eprintln!("OpenGL could not open the window ({e}); wgpu instead");
+            open(eframe::Renderer::Wgpu, false, "wgpu (OpenGL could not open the window)".to_string(), start).map_err(|e| e.to_string())
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}

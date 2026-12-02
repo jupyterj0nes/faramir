@@ -41,8 +41,13 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      # the window (--ui) links against these on Linux
+      - name: Install the window's build dependencies (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libxkbcommon-dev libwayland-dev libgl1-mesa-dev
+
       - name: Build release
-        run: cargo build --release --locked --target ${{ matrix.target }}
+        run: cargo build --release --locked --features ui --target ${{ matrix.target }}
 
       - name: Rename binary (Windows)
         if: matrix.os == 'windows-latest'

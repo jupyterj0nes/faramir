@@ -1,0 +1,920 @@
+//! What the window shows: the bar at the top, the evidence on the left, the
+//! overview, the timeline, the options of the case.
+
+use std::path::Path;
+
+use egui::{pos2, vec2, Align, Align2, Color32, Layout, Rect, RichText, Sense, Stroke, Ui};
+
+use super::charts::{self, thousands, Pace, Pick};
+use super::data::{self, col};
+use super::theme::{self, tint};
+use super::{fx, Action, App, Live, View};
+use crate::case::Status;
+use crate::hunt::Hunt;
+
+fn pace(app: &App) -> Pace {
+    Pace { time: app.time, grow: ((app.time - app.grown_from) / 0.9).clamp(0.0, 1.0) as f32, alive: app.effects }
+}
+
+fn label(ui: &Ui, pos: egui::Pos2, align: Align2, s: impl ToString, size: f32, color: Color32) -> Rect {
+    ui.painter().text(pos, align, s, theme::font(size), color)
+}
+
+fn clipped(ui: &Ui, clip: Rect, pos: egui::Pos2, align: Align2, s: &str, font: egui::FontId, color: Color32) {
+    ui.painter().with_clip_rect(clip).text(pos, align, s, font, color);
+}
+
+/// The button of what the window is waiting for the analyst to do.
+fn primary(ui: &mut Ui, text: &str, time: f64, alive: bool) -> bool {
+    let galley = ui.painter().layout_no_wrap(text.to_string(), theme::font(13.5), theme::BG_DEEP);
+    let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 34.0, 32.0), Sense::click());
+    let p = ui.painter();
+    let lit = resp.hovered();
+    fx::halo(p, rect, 9, theme::ACCENT, if lit { 1.0 } else { 0.45 + if alive { 0.4 * fx::pulse(time, 2.2) } else { 0.0 } });
+    p.rect_filled(rect, 9, theme::mix(theme::ACCENT, theme::MOSS, if lit { 0.0 } else { 0.22 }));
+    // lit from above
+    p.rect_filled(Rect::from_min_max(rect.left_top() + vec2(5.0, 1.5), pos2(rect.right() - 5.0, rect.top() + rect.height() * 0.45)), 7, tint(Color32::WHITE, if lit { 0.20 } else { 0.11 }));
+    p.rect_stroke(rect, 9, Stroke::new(1.0, tint(Color32::WHITE, 0.35)), egui::StrokeKind::Inside);
+    if alive {
+        fx::sweep(p, rect.shrink2(vec2(7.0, 2.0)), time, 3.4, tint(Color32::WHITE, 0.20));
+    }
+    p.galley(rect.center() - galley.size() / 2.0, galley, theme::BG_DEEP);
+    resp.clicked()
+}
+
+fn ghost(ui: &mut Ui, text: &str) -> egui::Response {
+    ui.add(egui::Button::new(RichText::new(text).color(theme::SILVER)).fill(tint(theme::CARD_HI, 0.85)).stroke(Stroke::new(1.0, theme::BORDER)).corner_radius(8))
+}
+
+/// A chip that is on or off.
+fn chip(ui: &mut Ui, text: &str, on: bool, color: Color32) -> bool {
+    let galley = ui.painter().layout_no_wrap(text.to_string(), theme::font(12.0), theme::TEXT);
+    let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 28.0, 26.0), Sense::click());
+    let p = ui.painter();
+    p.rect_filled(rect, 13, if on { tint(color, 0.22) } else { tint(theme::CARD_HI, if resp.hovered() { 1.0 } else { 0.7 }) });
+    p.rect_stroke(rect, 13, Stroke::new(1.0, if on { color } else { theme::BORDER }), egui::StrokeKind::Inside);
+    p.circle_filled(pos2(rect.left() + 11.0, rect.center().y), 3.5, if on { color } else { tint(color, 0.55) });
+    p.galley_with_override_text_color(pos2(rect.left() + 19.0, rect.center().y - galley.size().y / 2.0), galley, if on { theme::TEXT } else { theme::DIM });
+    resp.clicked()
+}
+
+// ───────────────────────────── the bar at the top ─────────────────────────────
+
+pub(super) fn header(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
+    egui::Panel::top("header").exact_size(62.0).resizable(false).show_separator_line(false).frame(egui::Frame::new().fill(tint(theme::BG_DEEP, 0.62)).inner_margin(egui::Margin::symmetric(16, 10))).show(ui, |ui| {
+        let bar = ui.max_rect().expand2(vec2(16.0, 10.0));
+        // a line of light under the bar
+        let line = Rect::from_min_max(pos2(bar.left(), bar.bottom() - 1.0), bar.right_bottom());
+        ui.painter().rect_filled(line, 0, tint(theme::BORDER, 0.9));
+        if app.effects || app.busy() {
+            fx::sweep(ui.painter(), line.expand2(vec2(0.0, 0.5)), app.time, if app.busy() { 1.6 } else { 7.0 }, if app.busy() { theme::ACCENT } else { tint(theme::ACCENT, 0.7) });
+        }
+        ui.horizontal_centered(|ui| {
+            let (mark, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
+            fx::arrow_mark(ui.painter(), mark.center(), 34.0, theme::ACCENT, app.time, app.effects);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.add_space(2.0);
+                ui.label(RichText::new("F A R A M I R").font(theme::font(16.0)).color(theme::TEXT).strong());
+                let sub = match (&app.case_path, &app.case) {
+                    (Some(p), _) => p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
+                    _ => "persistence hunting".to_string(),
+                };
+                ui.label(RichText::new(sub).font(theme::font(11.5)).color(if app.case_path.is_some() { theme::ACCENT } else { theme::DIM }));
+            });
+            ui.add_space(26.0);
+            if !app.timeline.rows.is_empty() {
+                for (view, name) in [(View::Overview, "Overview"), (View::Timeline, "Timeline")] {
+                    let on = app.view == view;
+                    let galley = ui.painter().layout_no_wrap(name.to_string(), theme::font(14.0), theme::TEXT);
+                    let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 26.0, 36.0), Sense::click());
+                    let how = ui.ctx().animate_bool_with_time(ui.scope_id().with(("tab", name)), on, 0.18);
+                    if how > 0.0 {
+                        ui.painter().rect_filled(rect, 9, tint(theme::ACCENT, 0.13 * how));
+                        let under = Rect::from_min_max(pos2(rect.center().x - rect.width() * 0.3 * how, rect.bottom() - 2.5), pos2(rect.center().x + rect.width() * 0.3 * how, rect.bottom() - 0.5));
+                        ui.painter().rect_filled(under, 1, theme::ACCENT);
+                        fx::glow_disc(ui.painter(), under.center(), 22.0, tint(theme::ACCENT, 0.16 * how));
+                    } else if resp.hovered() {
+                        ui.painter().rect_filled(rect, 9, tint(theme::SILVER, 0.06));
+                    }
+                    ui.painter().galley_with_override_text_color(rect.center() - galley.size() / 2.0, galley, if on { theme::TEXT } else { theme::DIM });
+                    if resp.clicked() {
+                        actions.push(Action::Show(view));
+                    }
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if app.busy() {
+                    if ghost(ui, "Stop").on_hover_text("End the run. The case stays as it was before it.").clicked() {
+                        actions.push(Action::Stop);
+                    }
+                    let (r, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
+                    fx::spinner(ui.painter(), r.center(), 9.0, app.time, theme::ACCENT);
+                    ui.label(RichText::new(&app.run_phase).color(theme::DIM));
+                } else if app.case_path.is_some() {
+                    if !app.queued.is_empty() && primary(ui, &format!("Analyse {} new", app.queued.len()), app.time, app.effects) {
+                        actions.push(if app.case.is_none() { Action::OpenOptions } else { Action::Analyse });
+                    }
+                    if ghost(ui, "Options").on_hover_text("The date the investigation starts from, carving, clean hosts, the rate of false alarms.").clicked() {
+                        actions.push(Action::OpenOptions);
+                    }
+                    if app.case.is_some() && ghost(ui, "Show timeline file").on_hover_text("The CSV of the case, in its folder. It is the file agentc00pr and the other tools open.").clicked() {
+                        actions.push(Action::Reveal);
+                    }
+                    if ghost(ui, "Open case").clicked() {
+                        actions.push(Action::OpenCaseDialog);
+                    }
+                }
+            });
+        });
+    });
+}
+
+pub(super) fn status(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
+    egui::Panel::bottom("status").exact_size(28.0).resizable(false).show_separator_line(false).frame(egui::Frame::new().fill(tint(theme::BG_DEEP, 0.78)).inner_margin(egui::Margin::symmetric(14, 5))).show(ui, |ui| {
+        ui.horizontal_centered(|ui| {
+            let text = match (&app.case, app.busy()) {
+                (_, true) => format!("{} · {:.0} s", app.run_phase, app.run.as_ref().map(|r| r.started.elapsed().as_secs_f64()).unwrap_or(0.0)),
+                (Some(c), false) => {
+                    let last = c.last_run.as_ref();
+                    format!(
+                        "{} piece(s) of evidence · {} host(s) · {} row(s) · last run {} ({} s, faramir {})",
+                        c.evidence.len(),
+                        last.map(|l| l.hosts).unwrap_or(0),
+                        thousands(app.timeline.rows.len() as u64),
+                        last.map(|l| l.when.as_str()).unwrap_or("never"),
+                        last.map(|l| l.seconds).unwrap_or(0.0),
+                        last.map(|l| l.faramir.as_str()).unwrap_or("?")
+                    )
+                }
+                _ if app.case_path.is_some() => "a new case: not analysed yet".to_string(),
+                _ => "no case open".to_string(),
+            };
+            ui.label(RichText::new(text).font(theme::font(11.5)).color(theme::DIM));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(RichText::new(format!("faramir {} · drawn by {}", env!("CARGO_PKG_VERSION"), app.renderer)).font(theme::font(11.0)).color(theme::FAINT));
+                let effects = ui.add(egui::Label::new(RichText::new(if app.effects { "motion on" } else { "motion off" }).font(theme::font(11.0)).color(if app.effects { theme::ACCENT } else { theme::FAINT })).sense(Sense::click()));
+                let dot = effects.rect.left_center() - vec2(8.0, 0.0);
+                if app.effects {
+                    fx::glow_disc(ui.painter(), dot, 8.0, tint(theme::ACCENT, 0.3 * fx::pulse(app.time, 1.8)));
+                    ui.painter().circle_filled(dot, 3.0, theme::ACCENT);
+                } else {
+                    ui.painter().circle_stroke(dot, 3.0, Stroke::new(1.0, theme::FAINT));
+                }
+                ui.add_space(12.0);
+                if effects.on_hover_text("What moves in the window: the backdrop, the halos, the sweeps. Off, the window draws only when something changes (a slow remote desktop).").clicked() {
+                    actions.push(Action::ToggleEffects);
+                }
+            });
+        });
+    });
+}
+
+// ───────────────────────────── the evidence ─────────────────────────────
+
+/// What a piece of evidence looks like: a disk, a package, a folder, a file.
+fn kind_glyph(ui: &Ui, c: egui::Pos2, path: &str, is_dir: bool, color: Color32) {
+    let p = ui.painter();
+    let lower = path.to_lowercase();
+    let ext = Path::new(&lower).extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_default();
+    let stroke = Stroke::new(1.5, color);
+    if is_dir {
+        let r = Rect::from_center_size(c + vec2(0.0, 1.5), vec2(20.0, 13.0));
+        p.rect_stroke(r, 2, stroke, egui::StrokeKind::Inside);
+        p.line_segment([r.left_top() + vec2(1.0, 0.0), r.left_top() + vec2(3.0, -4.0)], stroke);
+        p.line_segment([r.left_top() + vec2(3.0, -4.0), r.left_top() + vec2(9.0, -4.0)], stroke);
+        p.line_segment([r.left_top() + vec2(9.0, -4.0), r.left_top() + vec2(11.0, 0.0)], stroke);
+    } else if ["zip", "tgz", "gz", "tar", "7z"].contains(&ext.as_str()) {
+        let r = Rect::from_center_size(c, vec2(18.0, 17.0));
+        p.rect_stroke(r, 2, stroke, egui::StrokeKind::Inside);
+        p.line_segment([pos2(r.left(), r.top() + 5.5), pos2(r.right(), r.top() + 5.5)], stroke);
+        p.line_segment([pos2(c.x, r.top() + 5.5), pos2(c.x, r.top() + 10.5)], stroke);
+    } else {
+        // a disk: a platter and its spindle
+        p.circle_stroke(c, 9.5, stroke);
+        p.circle_stroke(c, 4.0, Stroke::new(1.0, tint(color, 0.6)));
+        p.circle_filled(c, 1.4, color);
+    }
+}
+
+pub(super) fn evidence(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
+    egui::Panel::left("evidence").exact_size(312.0).resizable(false).show_separator_line(false).frame(egui::Frame::new().fill(tint(theme::PANEL, 0.74)).inner_margin(egui::Margin { left: 14, right: 12, top: 14, bottom: 10 })).show(ui, |ui| {
+        let count = app.case.as_ref().map(|c| c.evidence.len()).unwrap_or(0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("EVIDENCE").font(theme::font(11.0)).color(theme::DIM));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(RichText::new(format!("{} in the case{}", count, if app.queued.is_empty() { String::new() } else { format!(" · {} new", app.queued.len()) })).font(theme::font(11.0)).color(theme::FAINT));
+            });
+        });
+        ui.add_space(4.0);
+        let drop_h = 108.0;
+        let list_h = (ui.available_height() - drop_h - 14.0).max(60.0);
+        egui::ScrollArea::vertical().id_salt("evidence_list").auto_shrink([false, false]).max_height(list_h).show(ui, |ui| {
+            let w = ui.available_width();
+            // the pieces of the case, then what was dropped and is not read yet
+            let mut cards: Vec<(String, bool, Option<usize>)> = Vec::new();
+            if let Some(c) = &app.case {
+                cards.extend(c.evidence.iter().enumerate().map(|(i, e)| (e.path.clone(), e.is_dir, Some(i))));
+            }
+            cards.extend(app.queued.iter().map(|q| (q.path.clone(), q.is_dir, None)));
+            for (n, (path, is_dir, index)) in cards.into_iter().enumerate() {
+                let ev = index.and_then(|i| app.case.as_ref().map(|c| &c.evidence[i]));
+                let live = app.live.get(&path);
+                let name = Path::new(&path).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| path.clone());
+                let (rect, resp) = ui.allocate_exact_size(vec2(w, 60.0), Sense::hover());
+                let (color, line) = match (live, ev) {
+                    (Some(Live::Reading(_)), _) => (theme::ACCENT, "reading…".to_string()),
+                    (Some(Live::Waiting), _) => (theme::STEEL, "waiting for a worker".to_string()),
+                    (Some(Live::Done(rows)), _) => (theme::ACCENT, format!("{} row(s) read", thousands(*rows))),
+                    (Some(Live::Failed), _) => (theme::EMBER, "could not be read".to_string()),
+                    (None, Some(e)) if e.status == Status::Failed => (theme::EMBER, format!("failed · {}", e.diagnostics.iter().find(|d| d.severity == "error").map(|d| d.code.as_str()).unwrap_or("see the diagnostics"))),
+                    (None, Some(e)) if e.status == Status::Pending => (theme::AMBER, "in the case, not read yet".to_string()),
+                    (None, Some(e)) => (
+                        if e.errors() > 0 { theme::AMBER } else { theme::MOSS },
+                        format!("{} row(s) · {}{}", thousands(e.rows.len() as u64), if e.hosts.is_empty() { "no host".to_string() } else { e.hosts.join(", ") }, if e.carved { " · carved" } else { "" }),
+                    ),
+                    (None, None) => (theme::AMBER, "new · not read yet".to_string()),
+                };
+                let reading = matches!(live, Some(Live::Reading(_)));
+                let p = ui.painter();
+                let body = rect.shrink2(vec2(0.0, 3.0));
+                if reading {
+                    fx::halo(p, body, 10, theme::ACCENT, 0.5 + 0.4 * fx::pulse(app.time, 1.6));
+                }
+                p.rect_filled(body, 10, tint(if resp.hovered() { theme::CARD_HI } else { theme::CARD }, 0.92));
+                p.rect_stroke(body, 10, Stroke::new(1.0, if reading { theme::ACCENT } else if index.is_none() { tint(theme::AMBER, 0.5) } else { theme::BORDER_SOFT }), egui::StrokeKind::Inside);
+                // the state, as a line down its left edge
+                p.rect_filled(Rect::from_min_max(body.left_top() + vec2(0.0, 10.0), body.left_bottom() + vec2(3.0, -10.0)), 2, color);
+                let icon = pos2(body.left() + 26.0, body.center().y);
+                if reading {
+                    fx::spinner(p, icon, 11.0, app.time, theme::ACCENT);
+                } else {
+                    kind_glyph(ui, icon, &path, is_dir, tint(color, 0.9));
+                }
+                let text_clip = Rect::from_min_max(pos2(body.left() + 48.0, body.top()), pos2(body.right() - 26.0, body.bottom()));
+                clipped(ui, text_clip, pos2(text_clip.left(), body.top() + 17.0), Align2::LEFT_CENTER, &name, theme::font(13.0), theme::TEXT);
+                clipped(ui, text_clip, pos2(text_clip.left(), body.top() + 36.0), Align2::LEFT_CENTER, &line, theme::font(11.0), tint(color, 0.95));
+                if reading && app.effects {
+                    fx::sweep(ui.painter(), Rect::from_min_max(body.left_bottom() + vec2(10.0, -3.0), body.right_bottom() - vec2(10.0, 1.5)), app.time + n as f64 * 0.4, 1.4, theme::ACCENT);
+                }
+                // what it is and what was said of it, on hover
+                let mut tip = path.clone();
+                if let Some(e) = ev {
+                    if !e.analysed.is_empty() {
+                        tip.push_str(&format!("\nread {} in {} s", e.analysed, e.seconds));
+                    }
+                    for d in e.diagnostics.iter().filter(|d| d.severity != "info").take(8) {
+                        tip.push_str(&format!("\n{} {}: {}", d.severity, d.code, d.detail.chars().take(150).collect::<String>()));
+                    }
+                    let more = e.diagnostics.iter().filter(|d| d.severity != "info").count().saturating_sub(8);
+                    if more > 0 {
+                        tip.push_str(&format!("\n… and {more} more"));
+                    }
+                }
+                // out of the case: asked twice
+                if !app.busy() {
+                    let x = Rect::from_center_size(pos2(body.right() - 15.0, body.top() + 15.0), vec2(20.0, 20.0));
+                    let xr = ui.interact(x, ui.scope_id().with(("remove", n)), Sense::click());
+                    let asking = app.confirm_remove.as_deref() == Some(path.as_str());
+                    let c = if asking { theme::EMBER } else if xr.hovered() { theme::TEXT } else { theme::FAINT };
+                    let p = ui.painter();
+                    if asking {
+                        p.circle_filled(x.center(), 9.0, tint(theme::EMBER, 0.2));
+                    }
+                    p.line_segment([x.center() - vec2(4.0, 4.0), x.center() + vec2(4.0, 4.0)], Stroke::new(1.5, c));
+                    p.line_segment([x.center() - vec2(4.0, -4.0), x.center() + vec2(4.0, -4.0)], Stroke::new(1.5, c));
+                    let clicked = xr.clicked();
+                    xr.on_hover_text(if index.is_none() {
+                        "Not read yet: take it off the list."
+                    } else if asking {
+                        "Click again: its rows leave the timeline. The evidence itself is not touched."
+                    } else {
+                        "Take this piece, and its rows, out of the case."
+                    });
+                    if clicked {
+                        if index.is_none() {
+                            actions.push(Action::Unqueue(path.clone()));
+                        } else if asking {
+                            actions.push(Action::Remove(path.clone()));
+                        } else {
+                            app.confirm_remove = Some(path.clone());
+                        }
+                    }
+                }
+                resp.on_hover_text(tip);
+            }
+        });
+        // where evidence is dropped
+        ui.add_space(8.0);
+        let (zone, _) = ui.allocate_exact_size(vec2(ui.available_width(), drop_h - 8.0), Sense::hover());
+        let hovering = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
+        let p = ui.painter();
+        p.rect_filled(zone, 12, tint(theme::ACCENT, if hovering { 0.14 } else { 0.035 }));
+        fx::marching_border(p, zone.shrink(1.5), if app.effects || hovering { app.time } else { 0.0 }, tint(theme::ACCENT, if hovering { 1.0 } else { 0.45 }), 1.4);
+        label(ui, zone.center_top() + vec2(0.0, 22.0), Align2::CENTER_CENTER, "Drop evidence here", 13.5, theme::TEXT);
+        label(ui, zone.center_top() + vec2(0.0, 41.0), Align2::CENTER_CENTER, "images, triage packages, folders", 11.0, theme::DIM);
+        let buttons = Rect::from_center_size(zone.center_bottom() - vec2(0.0, 24.0), vec2(zone.width() - 24.0, 28.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(buttons).layout(Layout::left_to_right(Align::Center)), |ui| {
+            let half = (buttons.width() - 8.0) / 2.0;
+            if ui.add_sized([half, 26.0], egui::Button::new(RichText::new("Add files…").color(theme::SILVER)).corner_radius(8)).clicked() {
+                actions.push(Action::AddFilesDialog);
+            }
+            if ui.add_sized([half, 26.0], egui::Button::new(RichText::new("Add a folder…").color(theme::SILVER)).corner_radius(8)).clicked() {
+                actions.push(Action::AddFolderDialog);
+            }
+        });
+    });
+}
+
+// ───────────────────────────── no case yet ─────────────────────────────
+
+pub(super) fn welcome(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
+    let area = ui.available_rect_before_wrap();
+    let zone = Rect::from_center_size(area.center(), vec2(area.width().min(760.0), area.height().min(430.0)));
+    let hovering = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
+    let p = ui.painter();
+    fx::halo(p, zone, 18, theme::ACCENT, 0.25 + 0.35 * fx::pulse(app.time, 4.0) + if hovering { 0.5 } else { 0.0 });
+    p.rect_filled(zone, 18, tint(theme::CARD, 0.82));
+    fx::marching_border(p, zone.shrink(10.0), app.time, tint(theme::ACCENT, if hovering { 1.0 } else { 0.5 }), 1.6);
+    fx::arrow_mark(p, zone.center_top() + vec2(0.0, 96.0), 104.0, theme::ACCENT, app.time, app.effects);
+    label(ui, zone.center_top() + vec2(0.0, 190.0), Align2::CENTER_CENTER, "Drop evidence to start a case", 25.0, theme::TEXT);
+    label(ui, zone.center_top() + vec2(0.0, 224.0), Align2::CENTER_CENTER, "Disk images (E01, VMDK, VHDX, QCOW2, raw), triage packages (zip, tar), mounted volumes and folders.", 13.0, theme::DIM);
+    label(ui, zone.center_top() + vec2(0.0, 246.0), Align2::CENTER_CENTER, "Faramir reads what persists on each host and tells you which entries are worth your time.", 13.0, theme::DIM);
+    let row = Rect::from_center_size(zone.center_bottom() - vec2(0.0, 76.0), vec2(470.0, 36.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)), |ui| {
+        ui.spacing_mut().item_spacing.x = 12.0;
+        if primary(ui, "Add files…", app.time, app.effects) {
+            actions.push(Action::AddFilesDialog);
+        }
+        if ghost(ui, "Add a folder…").clicked() {
+            actions.push(Action::AddFolderDialog);
+        }
+        if ghost(ui, "Open a case…").clicked() {
+            actions.push(Action::OpenCaseDialog);
+        }
+    });
+    label(ui, zone.center_bottom() - vec2(0.0, 30.0), Align2::CENTER_CENTER, "The same from a terminal:  faramir --case <name> -f <evidence>", 11.5, theme::FAINT);
+}
+
+/// A case with evidence and no timeline yet: what is waiting, what is being read.
+pub(super) fn waiting(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
+    let area = ui.available_rect_before_wrap();
+    let c = area.center();
+    if app.busy() {
+        let done = app.live.values().filter(|l| matches!(l, Live::Done(_) | Live::Failed)).count();
+        let total = app.live.len().max(1);
+        let p = ui.painter();
+        fx::glow_disc(p, c, 190.0, tint(theme::ACCENT, 0.08 + 0.05 * fx::pulse(app.time, 2.0)));
+        p.circle_stroke(c, 70.0, Stroke::new(6.0, tint(theme::BORDER, 0.8)));
+        fx::arc(p, c, 70.0, 0.0, std::f32::consts::TAU * done as f32 / total as f32, Stroke::new(6.0, theme::ACCENT));
+        fx::spinner(p, c, 84.0, app.time, tint(theme::ACCENT, 0.7));
+        label(ui, c - vec2(0.0, 6.0), Align2::CENTER_CENTER, format!("{done} / {total}"), 26.0, theme::TEXT);
+        label(ui, c + vec2(0.0, 20.0), Align2::CENTER_CENTER, "pieces read", 11.5, theme::DIM);
+        label(ui, c + vec2(0.0, 122.0), Align2::CENTER_CENTER, &app.run_phase, 14.0, theme::TEXT);
+        let reading: Vec<String> = app.live.iter().filter(|(_, v)| matches!(v, Live::Reading(_))).map(|(k, _)| Path::new(k).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()).collect();
+        label(ui, c + vec2(0.0, 146.0), Align2::CENTER_CENTER, reading.join("  ·  "), 12.0, theme::DIM);
+        return;
+    }
+    fx::arrow_mark(ui.painter(), c - vec2(0.0, 70.0), 84.0, tint(theme::ACCENT, 0.8), app.time, app.effects);
+    let (title, sub) = if !app.queued.is_empty() {
+        (format!("{} piece(s) of evidence ready", app.queued.len()), "Analyse reads them, hunts the rows of the whole case and writes the timeline.")
+    } else if app.case.is_some() {
+        ("The case has no rows".to_string(), "Its evidence gave nothing that persists, or could not be read: see each piece on the left.")
+    } else {
+        ("A new case".to_string(), "Drop its evidence on the window, or add it with the buttons on the left.")
+    };
+    label(ui, c + vec2(0.0, 6.0), Align2::CENTER_CENTER, title, 22.0, theme::TEXT);
+    label(ui, c + vec2(0.0, 36.0), Align2::CENTER_CENTER, sub, 13.0, theme::DIM);
+    if !app.queued.is_empty() {
+        let row = Rect::from_center_size(c + vec2(0.0, 84.0), vec2(170.0, 36.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)), |ui| {
+            if primary(ui, &format!("Analyse {} new", app.queued.len()), app.time, app.effects) {
+                actions.push(if app.case.is_none() { Action::OpenOptions } else { Action::Analyse });
+            }
+        });
+    }
+}
+
+// ───────────────────────────── what narrows the rows ─────────────────────────────
+
+fn filter_bar(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 7.0;
+        let before = app.filter.text.clone();
+        let search = ui.add(egui::TextEdit::singleline(&mut app.filter.text).hint_text("Search every column…").desired_width(250.0));
+        if app.filter.text != before {
+            let grown = app.grown_from;
+            app.refilter();
+            // typing does not make the charts open again at every letter
+            if app.time - grown > 0.9 {
+                app.grown_from = app.time - 0.6;
+            }
+        }
+        let _ = search;
+        for slot in [4usize, 3, 0, 1, 2] {
+            let n = app.timeline.rows.iter().filter(|r| data::state_slot(r.hunt) == slot).count();
+            if n == 0 {
+                continue;
+            }
+            if chip(ui, &format!("{} {}", theme::state_label(slot), thousands(n as u64)), app.filter.states[slot], theme::STATE[slot]) {
+                actions.push(Action::Pick(Pick::State(slot)));
+            }
+        }
+        let marked = app.timeline.rows.iter().filter(|r| r.is_marked()).count();
+        if marked > 0 && chip(ui, &format!("marked {marked}"), app.filter.marked, theme::VIOLET) {
+            app.filter.marked = !app.filter.marked;
+            app.refilter();
+        }
+        if let Some(h) = app.filter.host.clone() {
+            if chip(ui, &format!("host: {h}  ×"), true, theme::SILVER) {
+                actions.push(Action::Pick(Pick::Host(h)));
+            }
+        }
+        if let Some(t) = app.filter.technique.clone() {
+            if chip(ui, &format!("{t}  ×"), true, theme::SILVER) {
+                actions.push(Action::Pick(Pick::Technique(t)));
+            }
+        }
+        if let (Some(a), Some(b)) = (app.filter.from, app.filter.to) {
+            if chip(ui, &format!("{} → {}  ×", data::format_time(a, true), data::format_time(b, true)), true, theme::SILVER) {
+                app.filter.from = None;
+                app.filter.to = None;
+                app.refilter();
+            }
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if !app.filter.is_empty() && ghost(ui, "Clear").clicked() {
+                actions.push(Action::ClearFilter);
+            }
+            if app.view == View::Timeline && chip(ui, "highest score first", app.by_score, theme::EMBER) {
+                actions.push(Action::ToggleOrder);
+            }
+            ui.label(RichText::new(format!("{} of {} row(s)", thousands(app.shown.len() as u64), thousands(app.timeline.rows.len() as u64))).font(theme::font(12.0)).color(theme::DIM));
+        });
+    });
+    ui.add_space(6.0);
+}
+
+// ───────────────────────────── the overview ─────────────────────────────
+
+/// One figure of the case, counted up as the view opens.
+#[allow(clippy::too_many_arguments)]
+fn figure(ui: &Ui, rect: Rect, name: &str, value: u64, note: &str, color: Color32, pace: Pace, lit: bool) {
+    let p = ui.painter();
+    if lit && value > 0 {
+        fx::halo(p, rect, 12, color, 0.35 + if pace.alive { 0.35 * fx::pulse(pace.time, 2.6) } else { 0.0 });
+    }
+    fx::card(p, rect, tint(theme::CARD, 0.93), if lit && value > 0 { tint(color, 0.6) } else { theme::BORDER_SOFT });
+    p.rect_filled(Rect::from_min_max(rect.left_top() + vec2(0.0, 18.0), rect.left_bottom() + vec2(3.0, -18.0)), 2, color);
+    label(ui, rect.left_top() + vec2(18.0, 14.0), Align2::LEFT_TOP, name.to_uppercase(), 10.5, theme::DIM);
+    let shown = (value as f64 * fx::ease(pace.grow) as f64).round() as u64;
+    label(ui, rect.left_top() + vec2(18.0, 31.0), Align2::LEFT_TOP, thousands(shown), 28.0, if lit && value > 0 { color } else { theme::TEXT });
+    clipped(ui, rect.shrink(6.0), rect.left_bottom() + vec2(18.0, -11.0), Align2::LEFT_BOTTOM, note, theme::font(11.0), theme::FAINT);
+}
+
+pub(super) fn overview(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
+    filter_bar(app, ui, actions);
+    let pace = pace(app);
+    egui::ScrollArea::vertical().id_salt("overview").auto_shrink([false, false]).show(ui, |ui| {
+        let w = ui.available_width() - 6.0;
+        let gap = 12.0f32;
+        let (kpi_h, time_h, mid_h, low_h, list_h) = (96.0f32, 214.0f32, 236.0f32, 300.0f32, 30.0 + 30.0 * app.figures.top.len().min(12) as f32 + 34.0);
+        let (area, _) = ui.allocate_exact_size(vec2(w, kpi_h + time_h + mid_h + low_h + list_h + gap * 4.0 + 8.0), Sense::hover());
+        let mut y = area.top();
+        let split = |y: f32, h: f32, parts: &[f32]| -> Vec<Rect> {
+            let total: f32 = parts.iter().sum();
+            let free = w - gap * (parts.len() as f32 - 1.0);
+            let mut x = area.left();
+            parts
+                .iter()
+                .map(|p| {
+                    let cw = free * p / total;
+                    let r = Rect::from_min_size(pos2(x, y), vec2(cw, h));
+                    x += cw + gap;
+                    r
+                })
+                .collect()
+        };
+
+        // the figures of the case
+        let f = &app.figures;
+        let hosts = f.hosts.len() as u64;
+        let flagged_hosts = f.hosts.iter().filter(|h| h.1[3] + h.1[4] > 0).count();
+        let evidence = app.case.as_ref().map(|c| c.evidence.len()).unwrap_or(0) as u64;
+        let cards = split(y, kpi_h, &[1.0, 1.0, 1.0, 1.0, 1.0]);
+        figure(ui, cards[0], "significant", f.states[4] as u64, "pass the bar of the hunt", theme::EMBER, pace, true);
+        figure(ui, cards[1], "candidate", f.states[3] as u64, "worth a look", theme::AMBER, pace, true);
+        figure(ui, cards[2], "rows", app.shown.len() as u64, &format!("{} habitual", thousands(f.states[0] as u64)), theme::ACCENT, pace, false);
+        figure(ui, cards[3], "hosts", hosts, &format!("{flagged_hosts} with something flagged"), theme::STEEL, pace, false);
+        figure(ui, cards[4], "evidence", evidence, &app.case.as_ref().and_then(|c| c.settings.baseline.clone()).map(|b| format!("investigated from {b}")).unwrap_or_else(|| "no baseline date".to_string()), theme::SILVER, pace, false);
+        y += kpi_h + gap;
+
+        // rows over time
+        let r = Rect::from_min_size(pos2(area.left(), y), vec2(w, time_h));
+        let note = if f.histogram.undated > 0 { format!("{} row(s) with no date are not drawn · click a bar or drag to keep a span", f.histogram.undated) } else { "click a bar or drag to keep a span".to_string() };
+        let inner = charts::card(ui, r, "Persistence over time", &note);
+        let kept = app.filter.from.zip(app.filter.to);
+        if let Some(pick) = charts::over_time(ui, inner, &f.histogram, app.baseline_instant(), kept, pace) {
+            actions.push(Action::Pick(pick));
+        }
+        y += time_h + gap;
+
+        let mid = split(y, mid_h, &[0.9, 1.15, 1.0]);
+        let inner = charts::card(ui, mid[0], "What the hunt says", "");
+        if let Some(pick) = charts::states(ui, inner, f.states, app.filter.states, pace) {
+            actions.push(Action::Pick(pick));
+        }
+        let inner = charts::card(ui, mid[1], "Techniques", &format!("{} in the rows shown", f.techniques.len()));
+        if let Some(pick) = charts::named_bars(ui, inner, &f.techniques, app.filter.technique.as_deref(), false, pace) {
+            actions.push(Action::Pick(pick));
+        }
+        let inner = charts::card(ui, mid[2], "Hosts", &format!("{}", f.hosts.len()));
+        if let Some(pick) = charts::named_bars(ui, inner, &f.hosts, app.filter.host.as_deref(), true, pace) {
+            actions.push(Action::Pick(pick));
+        }
+        y += mid_h + gap;
+
+        let low = split(y, low_h, &[1.25, 1.0, 0.8]);
+        let inner = charts::card(ui, low[0], "Where it was flagged", "host by technique · the colour is the highest score");
+        if let Some(pick) = charts::heatmap(ui, inner, &f.matrix, pace) {
+            actions.push(Action::Pick(pick));
+        }
+        let inner = charts::card(ui, low[1], "When it is written", "UTC · amber: nights and weekends");
+        charts::week(ui, inner, &f.week, pace);
+        let inner = charts::card(ui, low[2], "Scores", "of what was flagged");
+        charts::score_bars(ui, inner, f.scores, pace);
+        y += low_h + gap;
+
+        // the rows to read first
+        let r = Rect::from_min_size(pos2(area.left(), y), vec2(w, list_h));
+        let inner = charts::card(ui, r, "Read these first", "the highest scores of what was flagged · click to open the row");
+        if f.top.is_empty() {
+            charts::empty(ui, inner, "nothing flagged in the rows shown");
+        }
+        for (i, &row) in f.top.iter().take(12).enumerate() {
+            let line = Rect::from_min_size(inner.left_top() + vec2(0.0, 30.0 * i as f32), vec2(inner.width(), 28.0));
+            let resp = ui.interact(line, ui.scope_id().with(("top", i)), Sense::click());
+            let r = &app.timeline.rows[row as usize];
+            let c = theme::state_color(r.hunt);
+            let p = ui.painter();
+            let appear = fx::ease((pace.grow * 2.0 - i as f32 * 0.08).clamp(0.0, 1.0));
+            p.rect_filled(line, 6, tint(if resp.hovered() { theme::CARD_HI } else { theme::BG_DEEP }, 0.75 * appear));
+            p.rect_filled(Rect::from_min_max(line.left_top() + vec2(0.0, 5.0), line.left_bottom() + vec2(3.0, -5.0)), 2, tint(c, appear));
+            let score_r = Rect::from_min_size(line.left_top() + vec2(12.0, 5.0), vec2(40.0, 18.0));
+            p.rect_filled(score_r, 9, tint(theme::heat(r.score as f32), 0.9 * appear));
+            label(ui, score_r.center(), Align2::CENTER_CENTER, r.score, 11.5, theme::BG_DEEP);
+            let mid_y = line.center().y;
+            let mut x = line.left() + 62.0;
+            for (text, width, color, mono) in [
+                (r.cols[col::HOST].as_str(), 120.0f32, theme::TEXT, false),
+                (r.technique.as_str(), 190.0, theme::SILVER, false),
+                (r.cols[col::TIME].get(..16).unwrap_or(&r.cols[col::TIME]), 126.0, theme::DIM, true),
+            ] {
+                clipped(ui, Rect::from_min_max(pos2(x, line.top()), pos2(x + width - 8.0, line.bottom())), pos2(x, mid_y), Align2::LEFT_CENTER, text, if mono { theme::mono(11.5) } else { theme::font(12.5) }, tint(color, appear));
+                x += width;
+            }
+            clipped(ui, Rect::from_min_max(pos2(x, line.top()), line.right_bottom() - vec2(8.0, 0.0)), pos2(x, mid_y), Align2::LEFT_CENTER, &r.cols[col::COMMAND], theme::mono(11.5), tint(theme::TEXT, appear));
+            let clicked = resp.clicked();
+            resp.on_hover_text(format!("{}\n\n{}", r.cols[col::COMMAND], r.cols[col::WHY]));
+            if clicked {
+                actions.push(Action::Select(Some(row)));
+            }
+        }
+    });
+}
+
+// ───────────────────────────── the timeline ─────────────────────────────
+
+const ROW_H: f32 = 27.0;
+
+pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
+    filter_bar(app, ui, actions);
+    if let Some(row) = app.selected {
+        detail(app, ui, row, actions);
+    }
+    let pace = pace(app);
+    let w = ui.available_width();
+    // the columns: what is fixed, and the command line takes the rest
+    let fixed = [("TIME (UTC)", 150.0f32), ("HOST", 118.0), ("HUNT", 112.0), ("SCORE", 64.0), ("TECHNIQUE", 190.0), ("STATE", 96.0), ("USER", 110.0)];
+    let fixed_w: f32 = fixed.iter().map(|c| c.1).sum();
+    let (head, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
+    ui.painter().rect_filled(head, 7, tint(theme::CARD, 0.9));
+    let mut x = head.left() + 14.0;
+    for (name, cw) in fixed {
+        label(ui, pos2(x, head.center().y), Align2::LEFT_CENTER, name, 10.5, theme::DIM);
+        x += cw;
+    }
+    label(ui, pos2(x, head.center().y), Align2::LEFT_CENTER, "COMMAND", 10.5, theme::DIM);
+
+    let mut area = egui::ScrollArea::vertical().id_salt("timeline_rows").auto_shrink([false, false]);
+    if let Some(n) = app.scroll_to.take() {
+        area = area.vertical_scroll_offset((n as f32 * (ROW_H + ui.spacing().item_spacing.y) - 120.0).max(0.0));
+    }
+    let shown = &app.shown;
+    let timeline = &app.timeline;
+    let selected = app.selected;
+    ui.spacing_mut().item_spacing.y = 2.0;
+    area.show_rows(ui, ROW_H, shown.len(), |ui, range| {
+        for n in range {
+            let index = shown[n];
+            let r = &timeline.rows[index as usize];
+            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 4.0, ROW_H), Sense::click());
+            let p = ui.painter();
+            let c = theme::state_color(r.hunt);
+            let is_selected = selected == Some(index);
+            let flagged = r.hunt.is_flagged();
+            if is_selected {
+                fx::halo(p, rect, 7, theme::ACCENT, 0.55);
+                p.rect_filled(rect, 7, tint(theme::ACCENT, 0.16));
+                p.rect_stroke(rect, 7, Stroke::new(1.0, tint(theme::ACCENT, 0.8)), egui::StrokeKind::Inside);
+            } else if resp.hovered() {
+                p.rect_filled(rect, 7, tint(theme::CARD_HI, 0.95));
+            } else if flagged {
+                p.rect_filled(rect, 7, tint(c, if r.hunt == Hunt::Significant { 0.10 } else { 0.055 }));
+            } else if n % 2 == 0 {
+                p.rect_filled(rect, 7, tint(theme::CARD, 0.45));
+            }
+            if flagged {
+                let beat = if r.hunt == Hunt::Significant && pace.alive { 0.55 + 0.45 * fx::pulse(pace.time + n as f64 * 0.13, 2.0) } else { 1.0 };
+                p.rect_filled(Rect::from_min_max(rect.left_top() + vec2(0.0, 4.0), rect.left_bottom() + vec2(3.0, -4.0)), 2, tint(c, beat));
+            }
+            let y = rect.center().y;
+            let mut x = rect.left() + 14.0;
+            let quiet = !flagged && r.hunt != Hunt::None && r.hunt != Hunt::NotEvaluated;
+            let ink = if quiet { theme::DIM } else { theme::TEXT };
+            let cell = |x: f32, cw: f32| Rect::from_min_max(pos2(x, rect.top()), pos2(x + cw - 10.0, rect.bottom()));
+            clipped(ui, cell(x, fixed[0].1), pos2(x, y), Align2::LEFT_CENTER, r.cols[col::TIME].get(..19).unwrap_or(&r.cols[col::TIME]), theme::mono(11.5), if r.time.is_some() { ink } else { theme::FAINT });
+            x += fixed[0].1;
+            clipped(ui, cell(x, fixed[1].1), pos2(x, y), Align2::LEFT_CENTER, &r.cols[col::HOST], theme::font(12.5), ink);
+            x += fixed[1].1;
+            if r.hunt != Hunt::None {
+                let pill = Rect::from_min_size(pos2(x, y - 9.0), vec2(fixed[2].1 - 14.0, 18.0));
+                p.rect_filled(pill, 9, tint(c, if flagged { 0.26 } else { 0.14 }));
+                p.rect_stroke(pill, 9, Stroke::new(1.0, tint(c, if flagged { 0.9 } else { 0.4 })), egui::StrokeKind::Inside);
+                clipped(ui, pill, pill.center(), Align2::CENTER_CENTER, &theme::state_label(data::state_slot(r.hunt)).replace("not evaluated", "not eval."), theme::font(11.0), if flagged { theme::TEXT } else { theme::DIM });
+            }
+            x += fixed[2].1;
+            if r.score > 0 {
+                let track = Rect::from_min_size(pos2(x, y + 6.0), vec2(fixed[3].1 - 18.0, 3.0));
+                p.rect_filled(track, 1, tint(theme::BORDER, 0.8));
+                p.rect_filled(Rect::from_min_size(track.min, vec2(track.width() * (r.score as f32 / 60.0).min(1.0), 3.0)), 1, theme::heat(r.score as f32));
+                label(ui, pos2(x, y - 3.0), Align2::LEFT_CENTER, r.score, 12.0, theme::heat(r.score as f32));
+            }
+            x += fixed[3].1;
+            clipped(ui, cell(x, fixed[4].1), pos2(x, y), Align2::LEFT_CENTER, &r.technique, theme::font(12.5), if quiet { theme::DIM } else { theme::SILVER });
+            x += fixed[4].1;
+            let state = r.cols[col::STATE].as_str();
+            clipped(ui, cell(x, fixed[5].1), pos2(x, y), Align2::LEFT_CENTER, state, theme::font(11.5), if state == "live" { theme::FAINT } else { theme::VIOLET });
+            x += fixed[5].1;
+            clipped(ui, cell(x, fixed[6].1), pos2(x, y), Align2::LEFT_CENTER, r.user(), theme::font(12.0), theme::DIM);
+            x += fixed[6].1;
+            let mut right = rect.right() - 8.0;
+            if r.is_marked() {
+                let v = r.cols[col::VERDICT].as_str();
+                let mark = Rect::from_min_max(pos2(right - 84.0, y - 9.0), pos2(right, y + 9.0));
+                p.rect_filled(mark, 9, tint(theme::verdict_color(v), 0.22));
+                clipped(ui, mark, mark.center(), Align2::CENTER_CENTER, if v.is_empty() { "note" } else { v }, theme::font(11.0), theme::verdict_color(v));
+                right -= 92.0;
+            }
+            clipped(ui, Rect::from_min_max(pos2(x, rect.top()), pos2(right, rect.bottom())), pos2(x, y), Align2::LEFT_CENTER, &r.cols[col::COMMAND], theme::mono(11.5), ink);
+            let _ = fixed_w;
+            if resp.clicked() {
+                actions.push(Action::Select(if is_selected { None } else { Some(index) }));
+            }
+        }
+    });
+}
+
+/// The row selected: everything it has, why it was flagged, and the analyst's mark.
+fn detail(app: &mut App, ui: &mut Ui, row: u32, actions: &mut Vec<Action>) {
+    let Some(r) = app.timeline.rows.get(row as usize).cloned() else { return };
+    let c = theme::state_color(r.hunt);
+    egui::Panel::bottom("detail").exact_size(252.0).resizable(false).show_separator_line(false).frame(egui::Frame::new().fill(Color32::TRANSPARENT).inner_margin(egui::Margin { left: 0, right: 4, top: 10, bottom: 0 })).show(ui, |ui| {
+        let rect = ui.max_rect();
+        fx::halo(ui.painter(), rect, 12, c, if r.hunt.is_flagged() { 0.4 } else { 0.0 });
+        fx::card(ui.painter(), rect, tint(theme::CARD, 0.96), tint(c, 0.55));
+        let inner = rect.shrink2(vec2(16.0, 12.0));
+        let right_w = 330.0f32;
+        let left = Rect::from_min_max(inner.min, pos2(inner.right() - right_w - 18.0, inner.max.y));
+        let right = Rect::from_min_max(pos2(inner.right() - right_w, inner.top()), inner.max);
+
+        ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&r.technique).font(theme::font(16.0)).color(theme::TEXT).strong());
+                ui.label(RichText::new(format!("· {} · {}", r.cols[col::HOST], r.cols[col::STATE])).color(theme::DIM));
+                if r.hunt != Hunt::None {
+                    ui.label(RichText::new(format!("{}  {}", theme::state_label(data::state_slot(r.hunt)), r.score)).color(c).strong());
+                }
+            });
+            egui::ScrollArea::vertical().id_salt("detail_fields").auto_shrink([false, false]).show(ui, |ui| {
+                ui.style_mut().interaction.selectable_labels = true;
+                egui::Grid::new("detail_grid").num_columns(2).spacing([14.0, 5.0]).show(ui, |ui| {
+                    for (name, value, mono) in [
+                        ("command", r.cols[col::COMMAND].as_str(), true),
+                        ("why", r.cols[col::WHY].as_str(), false),
+                        ("source", r.cols[col::SOURCE].as_str(), true),
+                        ("process", r.cols[col::PROCESS].as_str(), true),
+                        ("time", r.cols[col::TIME].as_str(), true),
+                        ("user", r.user(), false),
+                        ("artifact", r.cols[col::ARTIFACT].as_str(), true),
+                    ] {
+                        if value.is_empty() {
+                            continue;
+                        }
+                        ui.label(RichText::new(name).font(theme::font(11.0)).color(theme::FAINT));
+                        let text = RichText::new(value).font(if mono { theme::mono(12.0) } else { theme::font(12.5) }).color(if name == "why" { theme::AMBER } else { theme::TEXT });
+                        ui.add(egui::Label::new(text).wrap());
+                        ui.end_row();
+                    }
+                });
+            });
+        });
+
+        ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("YOUR VERDICT").font(theme::font(10.5)).color(theme::DIM));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add(egui::Label::new(RichText::new("close ×").font(theme::font(11.5)).color(theme::FAINT)).sense(Sense::click())).clicked() {
+                        actions.push(Action::Select(None));
+                    }
+                });
+            });
+            let current = r.cols[col::VERDICT].clone();
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for v in data::VERDICTS {
+                    if chip(ui, v, current == v, theme::verdict_color(v)) {
+                        let next = if current == v { String::new() } else { v.to_string() };
+                        actions.push(Action::Mark(row, next, app.notes.clone()));
+                    }
+                }
+            });
+            ui.add_space(2.0);
+            ui.label(RichText::new("NOTES").font(theme::font(10.5)).color(theme::DIM));
+            ui.add(egui::TextEdit::multiline(&mut app.notes).desired_rows(5).desired_width(f32::INFINITY).hint_text("What you found. Kept in the timeline, and carried onto the next one written."));
+            ui.horizontal(|ui| {
+                let changed = app.notes != r.cols[col::NOTES];
+                if ui.add_enabled(changed, egui::Button::new(RichText::new("Save notes").color(if changed { theme::BG_DEEP } else { theme::FAINT })).fill(if changed { theme::ACCENT } else { theme::CARD_HI }).corner_radius(8)).clicked() {
+                    actions.push(Action::Mark(row, current.clone(), app.notes.clone()));
+                }
+                if r.is_marked() && ghost(ui, "Clear mark").clicked() {
+                    app.notes.clear();
+                    actions.push(Action::Mark(row, String::new(), String::new()));
+                }
+            });
+        });
+    });
+}
+
+// ───────────────────────────── the options of the case ─────────────────────────────
+
+/// One option, said in full: what it is, and what turning it on does.
+fn option_title(ui: &mut Ui, n: u32, title: &str, about: &str) {
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
+        ui.painter().circle_filled(r.center(), 11.0, tint(theme::ACCENT, 0.18));
+        ui.painter().circle_stroke(r.center(), 11.0, Stroke::new(1.0, theme::ACCENT));
+        label(ui, r.center(), Align2::CENTER_CENTER, n, 12.0, theme::ACCENT);
+        ui.label(RichText::new(title).font(theme::font(14.5)).color(theme::TEXT).strong());
+    });
+    ui.add(egui::Label::new(RichText::new(about).font(theme::font(12.0)).color(theme::DIM)).wrap());
+    ui.add_space(3.0);
+}
+
+pub(super) fn options(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action>) {
+    let new_case = app.case.is_none();
+    let mut close = false;
+    let frame = egui::Frame::new().fill(theme::CARD).corner_radius(16).inner_margin(egui::Margin::symmetric(26, 22)).stroke(Stroke::new(1.0, tint(theme::ACCENT, 0.45))).shadow(egui::epaint::Shadow {
+        offset: [0, 12],
+        blur: 40,
+        spread: 0,
+        color: Color32::from_black_alpha(190),
+    });
+    egui::Modal::new(egui::Id::unique("case_options")).backdrop_color(Color32::from_black_alpha(150)).frame(frame).show(ctx, |ui| {
+        ui.set_width(660.0);
+        ui.label(RichText::new(if new_case { "A new case: how it is hunted" } else { "How the case is hunted" }).font(theme::font(20.0)).color(theme::TEXT).strong());
+        ui.label(RichText::new("Each of these can be changed later; the hunt then runs again over the rows already read, without reading any evidence twice.").font(theme::font(12.0)).color(theme::DIM));
+
+        option_title(
+            ui,
+            1,
+            "The date the investigation starts from",
+            "What was written before this date is what the machines looked like when they were trusted: it becomes the reference (baseline) and is not judged. What was written after it is tested against that reference. Without a date, entries are compared between hosts instead, and with one host only the rules and the stock lists apply.",
+        );
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut app.opt_baseline).hint_text("2026-10-20  or  2026-10-20 14:30:00").desired_width(260.0));
+            ui.label(RichText::new("UTC · empty: no baseline").font(theme::font(11.5)).color(theme::FAINT));
+        });
+
+        option_title(
+            ui,
+            2,
+            "Carve registry hives out of the raw bytes",
+            "Also scans every disk image, sector by sector, for registry hives no file points to any more: deleted, in unallocated space, in the pagefile. It finds persistence an attacker removed. It reads the whole image, so it takes as long as the image is big. Rows it finds have the state \"carved\".",
+        );
+        ui.checkbox(&mut app.opt.carve, "Carve hives from disk images");
+
+        option_title(
+            ui,
+            3,
+            "Clean hosts to compare with",
+            "Timelines faramir wrote of machines you know are clean (a fresh install of the same build, a golden image). What they have is known good on every host of the case and is never flagged. One file per line.",
+        );
+        ui.add(egui::TextEdit::multiline(&mut app.opt_known_good).desired_rows(2).desired_width(f32::INFINITY).hint_text("none: one path per line").font(theme::mono(12.0)));
+        if ghost(ui, "Add a timeline…").clicked() {
+            if let Some(files) = rfd::FileDialog::new().add_filter("faramir timeline", &["csv"]).pick_files() {
+                for f in files {
+                    if !app.opt_known_good.is_empty() && !app.opt_known_good.ends_with('\n') {
+                        app.opt_known_good.push('\n');
+                    }
+                    app.opt_known_good.push_str(&f.to_string_lossy());
+                }
+            }
+        }
+
+        option_title(
+            ui,
+            4,
+            "The hunt",
+            "Alpha is the share of \"significant\" rows you accept to be false alarms: 0.05 is one in twenty. Lower it and fewer rows pass the bar. With the hunt off, the three hunt columns are left empty and the timeline is only what persists.",
+        );
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("alpha").color(theme::DIM));
+            ui.add(egui::TextEdit::singleline(&mut app.opt_alpha).desired_width(70.0));
+            ui.add_space(18.0);
+            let mut hunt = !app.opt.no_hunt;
+            ui.checkbox(&mut hunt, "Hunt the timeline");
+            app.opt.no_hunt = !hunt;
+        });
+
+        if !app.opt_error.is_empty() {
+            ui.add_space(8.0);
+            ui.label(RichText::new(&app.opt_error).color(theme::EMBER));
+        }
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            let what = match (new_case, app.queued.len()) {
+                (true, n) => format!("Create the case and analyse {n} piece(s)"),
+                (false, 0) => "Save and hunt again".to_string(),
+                (false, n) => format!("Save and analyse {n} new"),
+            };
+            if primary(ui, &what, app.time, app.effects) {
+                actions.push(Action::ApplyOptions);
+            }
+            if ghost(ui, "Cancel").clicked() {
+                close = true;
+            }
+            if !new_case && !app.busy() {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ghost(ui, "Read all the evidence again").on_hover_text("Every piece of the case is read again, not only the new ones: after a faramir update, or when the evidence changed.").clicked() {
+                        close = true;
+                        actions.push(Action::Reanalyse);
+                    }
+                });
+            }
+        });
+    });
+    if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.options_open = false;
+    }
+}
+
+// ───────────────────────────── over everything ─────────────────────────────
+
+pub(super) fn overlays(app: &mut App, ctx: &egui::Context) {
+    let screen = ctx.content_rect();
+    // evidence held over the window
+    let hovering = ctx.input(|i| i.raw.hovered_files.len());
+    if hovering > 0 {
+        let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop_overlay")));
+        p.rect_filled(screen, 0, Color32::from_black_alpha(170));
+        let zone = screen.shrink(34.0);
+        fx::halo(&p, zone, 22, theme::ACCENT, 0.6 + 0.4 * fx::pulse(app.time, 1.2));
+        p.rect_filled(zone, 22, tint(theme::ACCENT, 0.07));
+        fx::marching_border(&p, zone, app.time, theme::ACCENT, 2.4);
+        fx::arrow_mark(&p, zone.center() - vec2(0.0, 70.0), 120.0, theme::ACCENT, app.time, true);
+        p.text(zone.center() + vec2(0.0, 26.0), Align2::CENTER_CENTER, if app.case_path.is_some() { format!("Add {hovering} piece(s) of evidence to the case") } else { format!("Start a case with {hovering} piece(s) of evidence") }, theme::font(26.0), theme::TEXT);
+        p.text(zone.center() + vec2(0.0, 60.0), Align2::CENTER_CENTER, "only what is new is read; the hunt runs again over the whole case", theme::font(13.5), theme::DIM);
+        ctx.request_repaint();
+    }
+    // what the window has just done, said for a few seconds
+    if let Some((text, since, color)) = app.toast.clone() {
+        let age = (app.time - since) as f32;
+        if age > 6.0 {
+            app.toast = None;
+        } else {
+            let fade = (age / 0.25).min(1.0) * ((6.0 - age) / 0.6).min(1.0);
+            let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("toast")));
+            let galley = p.layout(text, theme::font(13.0), tint(theme::TEXT, fade), (screen.width() - 240.0).max(200.0));
+            let size = galley.size() + vec2(40.0, 22.0);
+            let rect = Rect::from_center_size(pos2(screen.center().x, screen.bottom() - 62.0 - size.y / 2.0 + (1.0 - fx::ease(fade)) * 14.0), size);
+            fx::halo(&p, rect, 12, color, 0.6 * fade);
+            p.rect_filled(rect, 12, tint(theme::BG_DEEP, 0.96 * fade));
+            p.rect_stroke(rect, 12, Stroke::new(1.0, tint(color, 0.9 * fade)), egui::StrokeKind::Inside);
+            p.circle_filled(rect.left_center() + vec2(15.0, 0.0), 4.0, tint(color, fade));
+            p.galley(rect.left_top() + vec2(28.0, 11.0), galley, theme::TEXT);
+            ctx.request_repaint();
+        }
+    }
+}
