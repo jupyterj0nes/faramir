@@ -243,13 +243,17 @@ struct Args {
     #[arg(long = "ui-view", value_name = "VIEW", help_heading = "Window")]
     ui_view: Option<String>,
 
-    /// With --ui: what draws the window. `glow` (OpenGL), `wgpu` (Direct3D, Vulkan or Metal) or `wgpu-cpu` (wgpu on the system's software rasteriser: what a server without a GPU gets). Default: OpenGL, and wgpu in a remote desktop session or when OpenGL cannot open the window
+    /// With --ui: what draws the window. `glow` (OpenGL), `software` (the CPU, with a rasteriser made for this kind of window that redraws only what changed), `wgpu` (Direct3D, Vulkan or Metal) or `wgpu-cpu` (wgpu on the system's software rasteriser). Default: OpenGL; `software` in a remote desktop session, on a machine with no GPU driver, or when OpenGL cannot open the window. The bottom right of the window says which one is drawing
     #[arg(long = "ui-renderer", value_name = "RENDERER", help_heading = "Window")]
     ui_renderer: Option<String>,
 
     /// With --ui: nothing moves (no animated backdrop, no pulsing halos). The window then draws only when something changes, which a slow remote desktop is grateful for. It can also be switched in the window, bottom right
     #[arg(long = "ui-still", help_heading = "Window")]
     ui_still: bool,
+
+    /// With --ui: everything that moves is on even when the window is drawn by the CPU (a remote desktop, no GPU driver), where it starts off to keep the window quick. The switch at the bottom right of the window does the same
+    #[arg(long = "ui-motion", conflicts_with = "ui_still", help_heading = "Window")]
+    ui_motion: bool,
 
     /// With --ui: open with this text in the search box
     #[arg(long = "ui-search", value_name = "TEXT", help_heading = "Window")]
@@ -1014,6 +1018,8 @@ fn main() -> Result<()> {
                     known_good: args.known_good.iter().map(|p| faramir::case::absolute(&p.to_string_lossy())).collect(),
                 }),
                 shot_after: args.ui_shot_after,
+                on_cpu: false,
+                motion: args.ui_motion,
             };
             if let Err(e) = faramir::ui::run(start) {
                 eprintln!("{}", faramir::errors::FaramirError::UiUnavailable(e));

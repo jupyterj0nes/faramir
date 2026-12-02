@@ -200,7 +200,7 @@ A filter can be kept as a view under a name, next to the usual questions (what t
 
 The window does nothing the command line cannot: each run is `faramir --case …` in a process of its own, so evidence that exhausts the memory ends that run and not the window, and Stop ends it. The case's CSV is the same 19 columns the other tools open.
 
-It is drawn by OpenGL, and by wgpu in a remote desktop session or where OpenGL cannot open a window (`--ui-renderer glow|wgpu|wgpu-cpu`). `--ui-still`, or the switch at the bottom right, stops everything that moves. From source the window needs the `ui` feature: `cargo build --release --features ui`.
+It is drawn by OpenGL, and by the CPU outright in a remote desktop session, on a machine with no GPU driver, or where OpenGL cannot open a window (`--ui-renderer glow|software|wgpu|wgpu-cpu`; the bottom right of the window says which). Drawn by the CPU, what moves starts off, and the switch at the bottom right, or `--ui-motion`, turns it on; `--ui-still` stops it anywhere. A window that becomes slow to draw stops what moves by itself and says so. From source the window needs the `ui` feature: `cargo build --release --features ui`.
 
 ## What a run takes from the machine
 

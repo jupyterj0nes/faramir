@@ -18,7 +18,7 @@
 - A new case is asked how it is hunted, each option said in full: the date the investigation starts from, carving, clean hosts, alpha.
 - Views: the usual questions (what the hunt flagged, significant only, no longer on the live system, what I marked) and the analyst's own, kept in the case. Notes of the case, kept there too. The case remembers how the window was left: its filter, its order, its view.
 - The case file keeps what it does not know: a key written by the window, by another tool or by a later faramir is written back as it was by every run. `case::set_key` writes one key and leaves the others.
-- Built with the `ui` feature (`cargo build --release --features ui`); the released binaries have it. Drawn by OpenGL, and by wgpu in a remote desktop session or where OpenGL cannot open a window. `--ui-still` and the switch at the bottom right stop what moves.
+- Built with the `ui` feature (`cargo build --release --features ui`); the released binaries have it. Drawn by OpenGL, and by the CPU outright (the [softwin](https://github.com/jupyterj0nes/softwin) crate: a rasteriser that redraws only what changed) in a remote desktop session, on a machine with no GPU driver, or where OpenGL cannot open a window. Drawn by the CPU, what moves starts off; `--ui-motion` or the switch at the bottom right turns it on, `--ui-still` off.
 - `--ui-view`, `--ui-search`, `--ui-flagged`, `--ui-select`, `--ui-options`, `--ui-analyse`, `--ui-renderer`, `--ui-shot` and `--ui-shot-after` open the window in a given state; the last two write a picture of it, which is how it is checked on a machine nobody sits at.
 
 ### Cases: evidence added to a timeline already made

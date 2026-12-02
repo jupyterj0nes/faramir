@@ -22,6 +22,8 @@ eframe = { version = "0.37", optional = true, default-features = false, features
 egui = { version = "0.37", optional = true }
 rfd = { version = "0.17", optional = true }
 image = { version = "0.25", optional = true, default-features = false, features = ["png"] }
+# the window drawn by the CPU, for a remote desktop or a machine without a GPU driver
+softwin = { version = "0.1.0", optional = true }
 dirtyhive = { version = "0.2.0", features = ["mmap"] }
 csv = "1"
 chrono = { version = "0.4", features = ["serde"] }
@@ -46,4 +48,4 @@ libc = "0.2"
 
 [features]
 # The window: `cargo build --release --features ui`. Without it faramir is the command line only.
-ui = ["dep:eframe", "dep:egui", "dep:rfd", "dep:image"]
+ui = ["dep:eframe", "dep:egui", "dep:rfd", "dep:image", "dep:softwin"]

@@ -37,7 +37,7 @@ pub struct StartOptions {
     pub shot: Option<PathBuf>,
     /// Draw without anything moving.
     pub still: bool,
-    /// `glow`, `wgpu` or `wgpu-cpu`; none: chosen by what the machine has.
+    /// `glow`, `software`, `wgpu` or `wgpu-cpu`; none: chosen by what the machine has.
     pub renderer: Option<String>,
     /// Text put in the search box.
     pub search: Option<String>,
@@ -57,6 +57,12 @@ pub struct StartOptions {
     pub settings: Option<Settings>,
     /// Take the picture this many seconds after the window opened, whatever it shows.
     pub shot_after: Option<f64>,
+    /// The window is drawn by the CPU: what moves starts off (each moving thing is
+    /// a piece of screen to draw and, over a remote desktop, to send). The switch
+    /// at the bottom right turns it on all the same.
+    pub on_cpu: bool,
+    /// Asked on the command line: what moves is on even when drawn by the CPU.
+    pub motion: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,7 +216,7 @@ impl App {
             opt_known_good: String::new(),
             opt_error: String::new(),
             confirm_remove: None,
-            effects: !start.still,
+            effects: !start.still && (!start.on_cpu || start.motion),
             time: 0.0,
             grown_from: 0.0,
             toast: None,
@@ -898,6 +904,12 @@ impl eframe::App for App {
     }
 }
 
+impl softwin::SoftApp for App {
+    fn frame(&mut self, ui: &mut egui::Ui) {
+        App::frame(self, ui);
+    }
+}
+
 /// Shows a file in the file manager.
 fn reveal(path: &Path) {
     #[cfg(windows)]
@@ -914,26 +926,6 @@ fn reveal(path: &Path) {
             let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
         }
     }
-}
-
-/// What draws the window when nothing is asked for: OpenGL, unless this is a
-/// remote desktop session or the only display adapter is the basic one (a
-/// server, a VM without a GPU driver). There wgpu draws, on whatever adapter
-/// the system has, the software one included.
-fn pick_renderer() -> (eframe::Renderer, String) {
-    #[cfg(windows)]
-    {
-        #[link(name = "user32")]
-        extern "system" {
-            fn GetSystemMetrics(n: i32) -> i32;
-        }
-        const SM_REMOTESESSION: i32 = 0x1000;
-        // SAFETY: a plain Win32 query with a constant argument.
-        if unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0 {
-            return (eframe::Renderer::Wgpu, "wgpu (a remote desktop session)".to_string());
-        }
-    }
-    (eframe::Renderer::Glow, "OpenGL".to_string())
 }
 
 fn window_options(renderer: eframe::Renderer, cpu: bool, shot: bool) -> eframe::NativeOptions {
@@ -960,28 +952,43 @@ fn window_options(renderer: eframe::Renderer, cpu: bool, shot: bool) -> eframe::
 }
 
 /// Opens the window and stays in it until it is closed.
+///
+/// What draws it when nothing is asked for: OpenGL, unless this is a remote
+/// desktop session or the only display adapter is the basic one (a server, a VM
+/// without a GPU driver). There OpenGL and Direct3D are the CPU emulating a GPU,
+/// and the window is drawn by the CPU outright (`softwin`), which is several
+/// times quicker over a remote desktop. The same when OpenGL cannot open it.
 pub fn run(start: StartOptions) -> Result<(), String> {
-    let (renderer, cpu, name) = match start.renderer.as_deref().unwrap_or("") {
-        "glow" | "opengl" => (eframe::Renderer::Glow, false, "OpenGL".to_string()),
-        "wgpu" => (eframe::Renderer::Wgpu, false, "wgpu".to_string()),
-        "wgpu-cpu" => (eframe::Renderer::Wgpu, true, "wgpu on the CPU".to_string()),
-        "" => {
-            let (r, n) = pick_renderer();
-            (r, false, n)
-        }
-        other => return Err(format!("--ui-renderer '{other}': glow, wgpu or wgpu-cpu")),
-    };
     let shot = start.shot.is_some();
-    let open = |renderer: eframe::Renderer, cpu: bool, name: String, start: StartOptions| {
-        eframe::run_native("Faramir", window_options(renderer, cpu, shot), Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, name, start)))))
+    let software = |why: &str, mut start: StartOptions| {
+        start.on_cpu = true;
+        let ctx = egui::Context::default();
+        let name = format!("the CPU ({}, {why})", softwin::simd_name());
+        let app = App::new(&ctx, name, start);
+        softwin::run(window_options(eframe::Renderer::Glow, false, shot).viewport, ctx, app)
     };
-    match open(renderer, cpu, name, start.clone()) {
-        Ok(()) => Ok(()),
-        // OpenGL could not open the window (a server, a VM without a GPU): wgpu can
-        Err(e) if renderer == eframe::Renderer::Glow && start.renderer.is_none() => {
-            eprintln!("OpenGL could not open the window ({e}); wgpu instead");
-            open(eframe::Renderer::Wgpu, false, "wgpu (OpenGL could not open the window)".to_string(), start).map_err(|e| e.to_string())
+    let gpu = |renderer: eframe::Renderer, cpu: bool, name: String, start: StartOptions| {
+        eframe::run_native("Faramir", window_options(renderer, cpu, shot), Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, name, start))))).map_err(|e| e.to_string())
+    };
+    match start.renderer.as_deref().unwrap_or("") {
+        "glow" | "opengl" => gpu(eframe::Renderer::Glow, false, "OpenGL".to_string(), start),
+        "wgpu" => gpu(eframe::Renderer::Wgpu, false, "wgpu".to_string(), start),
+        "wgpu-cpu" => gpu(eframe::Renderer::Wgpu, true, "wgpu on the CPU".to_string(), start),
+        "software" | "soft" | "cpu" => software("asked for", start),
+        "" => {
+            let (on_cpu, why) = softwin::should_draw_on_cpu();
+            if on_cpu {
+                return software(&why, start);
+            }
+            match gpu(eframe::Renderer::Glow, false, "OpenGL".to_string(), start.clone()) {
+                Ok(()) => Ok(()),
+                // OpenGL could not open the window (a server, a VM without a GPU): the CPU can
+                Err(e) => {
+                    eprintln!("OpenGL could not open the window ({e}); drawn by the CPU instead");
+                    software("OpenGL could not open the window", start)
+                }
+            }
         }
-        Err(e) => Err(e.to_string()),
+        other => Err(format!("--ui-renderer '{other}': glow, software, wgpu or wgpu-cpu")),
     }
 }
