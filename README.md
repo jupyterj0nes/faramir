@@ -63,7 +63,7 @@ Unzip and run. There is no installer and no runtime to install.
 Requires stable Rust (pinned by `rust-toolchain.toml`).
 
 ```bash
-git clone https://github.com/Alexgpsec/faramir.git
+git clone https://github.com/jupyterj0nes/faramir.git
 cd faramir
 cargo build --release
 # binary at target/release/faramir  (faramir.exe on Windows)
@@ -342,7 +342,7 @@ Quoting is masstin's: an empty event field is `""`, a value with a comma, a quot
 timestamp,computer,artifact,event_id,state,target_username,reserved_1,processname,reserved_2,subject_username,reserved_3,pid,commandline,source_file,hunt,hunt_score,hunt_why,verdict,notes
 2026-10-28 16:04:46.000,leo-lnx01,linux:sudoers:nopasswd,0,live,root,"",sudo,"",%Leadership,"",0,Sudoers [line 55]: %Leadership   ALL=(ALL) NOPASSWD:ALL,/etc/sudoers,candidate,29,rule H2009 (medium): sudo without password for a user [T1548.003]; written after the baseline,,
 2022-01-08 20:02:36.000,leo-lnx01,linux:cron:system_job,0,live,root,"",test,"",root,"",0,System Cron: test -e /run/systemd/system || SERVICE_MODE=1 /usr/lib/x86_64-linux-gnu/e2fsprogs/e2scrub_all_cron,/etc/cron.d/e2scrub_all,habitual,0,stock Linux entry; on the clean reference hosts,,
-2026-10-28 14:40:23.000,leo-lnx01,linux:ssh:authorized_key,0,live,c00pr,"",sshd,"",c00pr,"",0,SSH Key (ssh-rsa) Comment: DESKTOP-VJ4PTJJ\c00pr@DESKTOP-VJ4PTJJ,/home/c00pr/.ssh/authorized_keys,candidate,0,written after the baseline,,
+2026-10-28 14:40:23.000,leo-lnx01,linux:ssh:authorized_key,0,live,analyst,"",sshd,"",analyst,"",0,SSH Key (ssh-rsa) Comment: analyst@workstation01,/home/analyst/.ssh/authorized_keys,candidate,0,written after the baseline,,
 2026-11-05 09:07:31.000,carvelab,windows:persistence:group_policy_script,0,live,System,"",gpo_startup.ps1,"",System,"",0,C:\carvetest\gpo_startup.ps1 -lab,partition_0\Windows\System32\GroupPolicy\Machine\Scripts\scripts.ini [Startup],significant,33,rule H1009 (high): Script run from a user-writable folder [T1059],,
 2026-10-28 21:06:50.258,carvelab,windows:persistence:deleted:registry_run_key,0,deleted,User,"",Run,"",User,"",0,Run,partition_0\Users\bob_NTUSER.DAT:deleted key Software\Microsoft\Windows\CurrentVersion\Run,candidate,20,rule H3014 (low): No longer present on the live system [T1070]; deleted,,
 2026-10-29 01:57:39.387,carvelab,windows:persistence:removed_since_vss:registry_run_key,0,removed_since_vss,User,"",faramir_canary_20261029015739.exe,"",User,"",0,C:\carvetest\faramir_canary_20261029015739.exe,"VSS snapshot created 2026-10-29 01:57:43 UTC, gone from live volume: partition_0_vss_0\Users\mallory_NTUSER.DAT",candidate,41,rule H3013 (low): Random-looking or tiny file name [T1036]; rule H3014 (low): No longer present on the live system [T1070]; removed since VSS,,
