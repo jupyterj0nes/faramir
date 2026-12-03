@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### `--carve` reads the `$MFT` records that are outside the `$MFT`
+
+- **The records of persistence files found anywhere in the bytes are rows**: tasks (`Windows\System32\Tasks`, the old `Windows\Tasks\*.job`), the Startup folders of the machine and of each user, the Group Policy scripts. The path comes from the records of the folders, found in the same pass; a row is tagged `carved`, confidence `medium`, `recovered_from` `carved:<offset of the record>`, at the last write of the file.
+- **With what the file ran when the record has it**: the actions of a task or the text of a script that is small enough to be kept in its record. A larger file is a row by its name, which the hunt does not read as a command.
+- **Not what the volume has**: a record that is the one of a file the volume has now (same record, same last write), or a deleted record of its own `$MFT` already given, is left out. An earlier record of a file that is still there is said as that.
+- Tested with records written by hand. On a disk made on a lab server and formatted again (tasks and startup scripts written, one deleted first, then a quick format): the five files come back with their whole paths, four with what they ran. This needs a disk that keeps what is freed: with delete notifications on (the default, and what an SSD or a thin disk obeys) the same format left none of the old records. On the image of that server: 534,072 records, 142 of files in persistence folders, all of them files the volume has, no row; the pass takes 489 s (474 before).
+
 ### `--carve` puts back hives whose base block is gone
 
 - **Hive bins found on their own are kept.** A bin starts with `hbin`, says how long it is and where it was in its hive, and its cells fill it exactly. The carving pass keeps the ones that are of no hive already read and groups them by the distance between where each was found and where it says it is, which is the same for all the bins of a file in one piece.

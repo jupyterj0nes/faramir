@@ -499,9 +499,27 @@ fn carve_and_process(
     let mut logs = log_technique.map(|_| carve::evtx::Harvest::new(&carved_dir, carve::evtx::live_logs_of_image(source)));
     // so are the hive bins no base block leads to (the ones of the hives already read are known)
     let mut loose = Some(carve::bins::Loose::new(&carved_dir, extracted.map(carve::bins::bins_of_hives_under).unwrap_or_default()));
-    let mut report = carve::carve_path_with(source, &carved_dir, &known, logs.as_mut(), loose.as_mut());
+    // and the $MFT records: the ones of persistence files the evidence does not already have
+    let mut files = carve::mft::Job {
+        source: source.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+        known: extracted.map(carve::mft::Known::under).unwrap_or_default(),
+        only: action.technique().map(|t| t.label().to_string()),
+        ..Default::default()
+    };
+    let mut report = carve::carve_path_with(source, &carved_dir, &known, logs.as_mut(), loose.as_mut(), Some(&mut files));
     if !silent {
         println!("  └─ {}", carve::summary_line(&report));
+    }
+    if let Some(found) = files.report.take() {
+        if !silent && found.valid > 0 {
+            println!("  └─ {}", found.summary_line());
+        }
+        if found.over_limit > 0 {
+            diag::record(faramir::errors::FaramirError::CarveReadError(format!("{}: {} $MFT record(s) not remembered: more than the pass keeps", source.display(), found.over_limit)));
+        }
+        for p in &found.findings {
+            all_events.push(windows::persistence_to_event_in(p, hostname, Some(&carved_dir)));
+        }
     }
     if let Some(loose) = loose {
         let image_name = source.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();

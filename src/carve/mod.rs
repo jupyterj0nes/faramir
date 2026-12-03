@@ -12,6 +12,7 @@ pub mod bins;
 pub mod evtx;
 pub mod fold;
 pub mod hive;
+pub mod mft;
 pub mod scan;
 pub use blockcarve::source;
 
@@ -103,12 +104,19 @@ fn progress_bar(size: u64) -> ProgressBar {
 /// `known` holds fingerprints of hives already obtained by other means
 /// (file system, shadow copies); identical copies are reported and skipped.
 pub fn carve_hives(src: &mut dyn BlockSource, out_dir: &Path, known: &HashSet<String>) -> CarveReport {
-    carve_all(src, out_dir, known, None, None)
+    carve_all(src, out_dir, known, None, None, None)
 }
 
-/// [`carve_hives`], and in the same pass every event log chunk goes to `logs`
-/// and every hive bin that is on its own to `loose`.
-pub fn carve_all(src: &mut dyn BlockSource, out_dir: &Path, known: &HashSet<String>, mut logs: Option<&mut evtx::Harvest>, mut loose: Option<&mut bins::Loose>) -> CarveReport {
+/// [`carve_hives`], and in the same pass every event log chunk goes to `logs`,
+/// every hive bin that is on its own to `loose` and every `$MFT` record to `files`.
+pub fn carve_all(
+    src: &mut dyn BlockSource,
+    out_dir: &Path,
+    known: &HashSet<String>,
+    mut logs: Option<&mut evtx::Harvest>,
+    mut loose: Option<&mut bins::Loose>,
+    mut files: Option<&mut mft::Job>,
+) -> CarveReport {
     let label = src.label().to_string();
     let mut report = CarveReport { source: label.clone(), out_dir: out_dir.to_path_buf(), ..Default::default() };
     let mut seen: HashSet<String> = HashSet::new();
@@ -132,6 +140,14 @@ pub fn carve_all(src: &mut dyn BlockSource, out_dir: &Path, known: &HashSet<Stri
                 return scan::HitAction::SkipTo(offset + blockcarve::evtx::CHUNK_SIZE as u64);
             }
             return scan::HitAction::Continue;
+        }
+        if which == 3 {
+            other_hits += 1;
+            // a record of an $MFT: remembered, and read when the pass is over
+            return match files.as_deref_mut().and_then(|job| job.records.offer(offset, window)) {
+                Some(size) => scan::HitAction::SkipTo(offset + size as u64),
+                None => scan::HitAction::Continue,
+            };
         }
         if which == 2 {
             other_hits += 1;
@@ -196,8 +212,13 @@ pub fn carve_all(src: &mut dyn BlockSource, out_dir: &Path, known: &HashSet<Stri
     };
     let mut on_progress = |offset: u64, _size: u64| pb.set_position(offset);
 
-    let mut stats = scan::scan_many(src, &cfg, &[hive::REGF_MAGIC, blockcarve::evtx::CHUNK_MAGIC, hive::HBIN_MAGIC], &mut on_hit, &mut on_progress);
+    let mut stats = scan::scan_many(src, &cfg, &[hive::REGF_MAGIC, blockcarve::evtx::CHUNK_MAGIC, hive::HBIN_MAGIC, blockcarve::ntfs::FILE_MAGIC], &mut on_hit, &mut on_progress);
     pb.finish_and_clear();
+    // the records of files that are in a persistence folder are read now that the folders are known
+    if let Some(job) = files {
+        let records = std::mem::take(&mut job.records);
+        job.report = Some(records.finish(src, &job.source, &job.known, job.only.as_deref()));
+    }
     // `signatures` is what the summary calls regf signatures
     stats.signatures = stats.signatures.saturating_sub(other_hits);
 
@@ -214,13 +235,13 @@ pub fn carve_all(src: &mut dyn BlockSource, out_dir: &Path, known: &HashSet<Stri
 
 /// Open `path` and carve it. Errors opening the source are recorded and yield an empty report.
 pub fn carve_path(path: &Path, out_dir: &Path, known: &HashSet<String>) -> CarveReport {
-    carve_path_with(path, out_dir, known, None, None)
+    carve_path_with(path, out_dir, known, None, None, None)
 }
 
-/// [`carve_path`], collecting the event log chunks and the loose hive bins too.
-pub fn carve_path_with(path: &Path, out_dir: &Path, known: &HashSet<String>, logs: Option<&mut evtx::Harvest>, loose: Option<&mut bins::Loose>) -> CarveReport {
+/// [`carve_path`], collecting the event log chunks, the loose hive bins and the `$MFT` records too.
+pub fn carve_path_with(path: &Path, out_dir: &Path, known: &HashSet<String>, logs: Option<&mut evtx::Harvest>, loose: Option<&mut bins::Loose>, files: Option<&mut mft::Job>) -> CarveReport {
     match open_source(path) {
-        Ok(mut src) => carve_all(&mut *src, out_dir, known, logs, loose),
+        Ok(mut src) => carve_all(&mut *src, out_dir, known, logs, loose, files),
         Err(e) => {
             diag::record(e);
             CarveReport { source: path.display().to_string(), out_dir: out_dir.to_path_buf(), ..Default::default() }

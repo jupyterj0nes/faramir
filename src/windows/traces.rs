@@ -265,6 +265,18 @@ pub fn stage(fs: &dyn FileSystem, target: &Path) -> StageReport {
             traces.push(Trace { kind: KIND_USN.into(), what: how.into(), path: life.path.clone(), record: life.record, time: gone_at.clone(), created: born_at, deleted: Some(gone_at), size: 0, staged: None, offset: gone_offset });
         }
     }
+    // the files the persistence folders have now: what a record found elsewhere on the
+    // disk is compared with (`carve::mft`)
+    let mut surface_files = crate::carve::mft::SurfaceFiles::default();
+    for dir in surface_dirs(fs) {
+        surface_files.files.extend(fs.read_dir(&dir).unwrap_or_default().into_iter().filter(|e| e.kind == EntryKind::File && !e.deleted).map(|e| (e.id, e.path, stamp(e.times.modified).unwrap_or_default())));
+    }
+    if !surface_files.files.is_empty() {
+        let _ = std::fs::create_dir_all(target);
+        if let Ok(json) = serde_json::to_string(&surface_files) {
+            let _ = std::fs::write(target.join(crate::carve::mft::SURFACE_FILE), json);
+        }
+    }
     let _ = evidencefs::diag::drain();
 
     if traces.is_empty() {

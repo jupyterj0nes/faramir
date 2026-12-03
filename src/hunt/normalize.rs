@@ -504,7 +504,7 @@ pub fn normalize(index: usize, e: &Event) -> Row {
     // carries the path of that file, a task or a Startup entry: what it ran is
     // not known, and the folder it was in is where such files are, not where a
     // program was run from.
-    let file_trace = e.source_file.contains(crate::windows::traces::TRACES_FILE);
+    let file_trace = e.source_file.contains(crate::windows::traces::TRACES_FILE) || e.source_file.ends_with(crate::carve::mft::NAME_ONLY_NOTE);
     let (command, command_lower, image, image_name, image_ext, family, name_class) = if bare_task || file_trace {
         (String::new(), String::new(), String::new(), String::new(), String::new(), DirFamily::Bare, classify_name(""))
     } else {

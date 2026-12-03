@@ -319,7 +319,7 @@ fn consumer_command(text: &str) -> Option<String> {
 }
 
 /// Every action of the task XML an audit event carries.
-fn task_actions(xml: &str) -> Vec<String> {
+pub(crate) fn task_actions(xml: &str) -> Vec<String> {
     let Ok(doc) = roxmltree::Document::parse(xml.trim_start_matches('\u{feff}')) else { return Vec::new() };
     let text = |node: roxmltree::Node, tag: &str| node.children().find(|n| n.tag_name().name() == tag).and_then(|n| n.text()).map(|s| s.trim().to_string()).unwrap_or_default();
     doc.descendants()
