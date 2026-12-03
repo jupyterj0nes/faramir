@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### `--carve` puts back hives whose base block is gone
+
+- **Hive bins found on their own are kept.** A bin starts with `hbin`, says how long it is and where it was in its hive, and its cells fill it exactly. The carving pass keeps the ones that are of no hive already read and groups them by the distance between where each was found and where it says it is, which is the same for all the bins of a file in one piece.
+- **A group with the root key of its hive is written as a hive and read by every technique**, as a carved hive is: the rows are tagged `carved`, say `put back from bins found on their own`, and have confidence `low`.
+- **A group without its root key is read key by key.** A key is a row when the end of its path is the end of a persistence location (`?\Services\x (taken as ControlSet001\Services\x)`) or when it holds an `ImagePath` with a `Start` or a `Type`. Only values that run something are rows, and not the ones the evidence already has where they should be.
+- Tested with hives built by the suite and stripped of their base block. On a disk made on a lab server (saved copies of SYSTEM and SOFTWARE, 15 and 82 MB, deleted): with both base blocks wiped and 15 bins written over in each, the 20,843 bins left are put back as the two hives and give the same 1,139 rows the hives give when carved whole, among them the test service and the test Run value. On the image of that server (51 GB): 4,261 bins, 2,453 of hives already read, 1,808 on their own in 31 groups, none with a root key, no row; the pass takes what it took before (474 s).
+- **Measured: a cleared event log.** On the same server a Task Scheduler log of 909 events was cleared with `wevtutil cl`: the pass reads the 6 chunks that are left and gives back the events of 256 of the 303 test tasks. The first chunks are written over by the log that starts again in the same file. A log of a single chunk leaves nothing.
+
 ### WMI event subscriptions are read from the repository
 
 - **New technique, `get-wmi-subscriptions` (T1546.003), part of `all`.** `Windows\System32\wbem\Repository\OBJECTS.DATA` is read page by page: the class definitions, and with them the instances of `__EventFilter`, `__FilterToConsumerBinding` and the consumers. A subscription whose consumer runs something is a row with the command line or the script, the query of its filter and the namespace it watches, at the time the binding was written. A consumer that runs something and that nothing binds is a row too, and so is the binding of a consumer of a class that is not one of Windows.

@@ -974,6 +974,7 @@ fn carved_hive_at(path: &str, offset: u64, written: u64) -> CarvedHive {
     h[0x0c..0x14].copy_from_slice(&written.to_le_bytes());
     let header = HiveHeader::parse(&h, "h").unwrap();
     CarvedHive {
+        rebuilt: false,
         source: "img.raw".into(),
         offset,
         header,

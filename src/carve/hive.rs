@@ -82,6 +82,9 @@ pub struct CarvedHive {
     pub complete: bool,
     pub fingerprint: String,
     pub path: PathBuf,
+    /// Put back from hive bins found on their own (`carve::bins`): its base block
+    /// was written by faramir and bins can be missing anywhere in it.
+    pub rebuilt: bool,
 }
 
 impl CarvedHive {
@@ -95,7 +98,13 @@ impl CarvedHive {
 
     /// One-line description for logs and the finding path.
     pub fn describe(&self) -> String {
-        let state = if self.complete { "complete" } else { "truncated" };
+        let state = if self.rebuilt {
+            "put back from bins found on their own"
+        } else if self.complete {
+            "complete"
+        } else {
+            "truncated"
+        };
         let written = self.written();
         let written = if written.is_empty() { "unknown date".to_string() } else { written };
         format!(
@@ -146,6 +155,7 @@ pub fn write_carved(out_dir: &Path, source: &str, offset: u64, header: &HiveHead
         complete: raw.complete,
         fingerprint: fp,
         path,
+        rebuilt: false,
     })
 }
 

@@ -497,9 +497,31 @@ fn carve_and_process(
     // when what is asked for can come out of them
     let log_technique = log_technique(action);
     let mut logs = log_technique.map(|_| carve::evtx::Harvest::new(&carved_dir, carve::evtx::live_logs_of_image(source)));
-    let report = carve::carve_path_with(source, &carved_dir, &known, logs.as_mut());
+    // so are the hive bins no base block leads to (the ones of the hives already read are known)
+    let mut loose = Some(carve::bins::Loose::new(&carved_dir, extracted.map(carve::bins::bins_of_hives_under).unwrap_or_default()));
+    let mut report = carve::carve_path_with(source, &carved_dir, &known, logs.as_mut(), loose.as_mut());
     if !silent {
         println!("  └─ {}", carve::summary_line(&report));
+    }
+    if let Some(loose) = loose {
+        let image_name = source.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let found = loose.read(&carved_dir, &image_name, live, action.technique().map(|t| t.label()));
+        if !silent && found.valid > 0 {
+            println!("  └─ {}", found.summary_line());
+        }
+        if found.over_limit > 0 {
+            diag::record(faramir::errors::FaramirError::CarveReadError(format!(
+                "{}: {} hive bin(s) not kept: more than {} MB of them are of no hive already read",
+                source.display(),
+                found.over_limit,
+                carve::bins::MAX_KEPT_BYTES >> 20
+            )));
+        }
+        for p in &found.findings {
+            all_events.push(windows::persistence_to_event_in(p, hostname, Some(&carved_dir)));
+        }
+        // the ones written as hives are read with the hives carved whole
+        report.hives.extend(found.rebuilt);
     }
     if let (Some(harvest), Some(only)) = (logs, log_technique) {
         let logged = harvest.read(&source.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), only);
@@ -532,7 +554,12 @@ fn carve_and_process(
         return;
     }
     let findings = run_windows(&mut set, action, &carved_dir);
-    let (tagged, fold) = carve::tag_and_fold(live, findings, &report.hives);
+    let (mut tagged, fold) = carve::tag_and_fold(live, findings, &report.hives);
+    // a hive put back from bins found on their own can lack any part and mix two moments
+    let rebuilt: Vec<String> = report.hives.iter().filter(|h| h.rebuilt).map(|h| h.path.to_string_lossy().to_string()).collect();
+    for p in tagged.iter_mut().filter(|p| rebuilt.contains(&p.origin)) {
+        p.confidence = faramir::csv_out::CONFIDENCE_LOW.to_string();
+    }
     if !silent {
         println!(
             "🔪 {} carved persistence item(s) kept ({} already present live, {} repeated across carved hives)",

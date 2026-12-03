@@ -290,6 +290,40 @@ pub fn locate_deleted_path(path: &str, kind: HiveKind) -> Option<(TechniqueId, &
     best.map(|(root_len, id, access)| (id, access, path[root_len..].split('\\').filter(|c| !c.is_empty()).count()))
 }
 
+/// The location the end of a path belongs to, when the keys above it are not
+/// there (a key read from a hive bin found on its own): `CurrentVersion\Run\x`
+/// is the end of `Microsoft\Windows\CurrentVersion\Run\x`. What is left of
+/// the location must say something: its last two keys at least, or all of a
+/// location of the SYSTEM hive but its control set (`Services\x`). Returns the
+/// technique, the access and the whole path the tail is taken as.
+pub fn locate_tail(tail: &str) -> Option<(TechniqueId, &'static str, String)> {
+    let tail = tail.strip_prefix("?\\").unwrap_or(tail);
+    let mut roots: Vec<(String, bool)> = SYSTEM_LOCATIONS.iter().map(|(location, _)| (format!("ControlSet001\\{location}"), true)).collect();
+    for id in TechniqueId::ALL {
+        roots.extend(id.roots().iter().filter(|kr| kr.root != Root::System && !kr.path.is_empty()).map(|kr| (kr.path.to_string(), false)));
+    }
+    let mut best: Option<(usize, TechniqueId, &'static str, String)> = None;
+    for (root, system) in &roots {
+        let keys: Vec<&str> = root.split('\\').collect();
+        for missing in 1..keys.len() {
+            let left = keys.len() - missing;
+            if left < 2 && !(*system && missing == 1) {
+                continue;
+            }
+            if !path_under(tail, &keys[missing..].join("\\")) {
+                continue;
+            }
+            let whole = format!("{}\\{tail}", keys[..missing].join("\\"));
+            if let Some((id, access, _)) = locate_deleted_path(&whole, HiveKind::Unknown) {
+                if best.as_ref().is_none_or(|b| left > b.0) {
+                    best = Some((left, id, access, whole));
+                }
+            }
+        }
+    }
+    best.map(|(_, id, access, whole)| (id, access, whole))
+}
+
 /// Techniques rooted at a wide subtree (`Microsoft\Office`, `Classes`) only
 /// claim a deleted key when the path shows the persistence location itself.
 fn deleted_path_marker_ok(id: TechniqueId, path: &str) -> bool {
@@ -305,7 +339,7 @@ fn deleted_path_marker_ok(id: TechniqueId, path: &str) -> bool {
     }
 }
 
-fn looks_executable(data: &str) -> bool {
+pub(crate) fn looks_executable(data: &str) -> bool {
     let d = data.trim().to_lowercase();
     if d.is_empty() {
         return false;
