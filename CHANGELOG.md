@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### WMI event subscriptions are read from the repository
+
+- **New technique, `get-wmi-subscriptions` (T1546.003), part of `all`.** `Windows\System32\wbem\Repository\OBJECTS.DATA` is read page by page: the class definitions, and with them the instances of `__EventFilter`, `__FilterToConsumerBinding` and the consumers. A subscription whose consumer runs something is a row with the command line or the script, the query of its filter and the namespace it watches, at the time the binding was written. A consumer that runs something and that nothing binds is a row too, and so is the binding of a consumer of a class that is not one of Windows.
+- **The subscription every Windows has is not a row**: a consumer that writes to the event log or to a file, or sends a mail, runs nothing.
+- **Deleted subscriptions.** The mapping files say which pages of the repository are the current ones. An object in a page they no longer name, or left outside the records of its page, is a row tagged `deleted`, confidence `low`, `recovered_from` `wmi_page:<page>`. What a consumer that is still there ran before is said the same way.
+- **The event log and the repository are read together**: a 5861 event of a subscription the repository has is no longer a row of its own, and the binding of a consumer of Windows that runs nothing is not a row, from a log or from carved chunks.
+- A disk image has `OBJECTS.DATA` and the mapping files of each volume copied out (not the ones of its shadow copies).
+- A file that is not a repository gives nothing; no mapping file that can be read is said (`ERR_ING_WMI_REPOSITORY_UNREADABLE`, 2044) and every page then counts as current.
+- Tested with repositories written record by record. On the repository of a lab server (3,667 pages, 9,297 class definitions) the one subscription of Windows is read and left out, in about a second. **Not yet tried on a real repository holding a subscription that runs a command**, on a real mapping file of Windows 7, or on a real deleted subscription; Windows XP repositories are not read.
+
 ### The event logs are read for what was installed and is there no more
 
 - **A service or a task that was removed is still in the log that recorded it.** The System, Security, Task Scheduler, WMI-Activity and Sysmon logs of the evidence are now read in every run for the same events `--carve` looks for in raw bytes: a service installed (7045, 4697), a task created, updated or deleted (4698, 4702, 4699; 106, 140, 141) and a WMI consumer bound to a filter (5861; Sysmon 19, 20, 21). An event about a service or a task the system no longer has becomes a row at the time of the event, with what it ran when the event says it: state `logged`, artifact `windows:persistence:logged:…`, `recovered_from` `eventlog:<record id>`, and the log file in `source_file`.

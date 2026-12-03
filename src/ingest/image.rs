@@ -279,9 +279,17 @@ fn stage_logs(fs: &dyn FileSystem, dest: &Path) -> usize {
 /// `UsrClass.dat` (named `<user>_…`, as a collector does), the scheduled tasks,
 /// the Startup folders, the Group Policy scripts and the browsers' profiles and
 /// policy files. Returns how many files were copied.
-fn stage_windows(fs: &dyn FileSystem, part_dir: &Path) -> usize {
+fn stage_windows(fs: &dyn FileSystem, part_dir: &Path, snapshot: bool) -> usize {
     let _ = fs::create_dir_all(part_dir);
     let mut total = 0;
+
+    // the WMI repository: its objects and the files that say which of its pages count
+    // (of the volume as it is now: the one of a shadow copy is not read)
+    if !snapshot {
+        use crate::windows::wmi;
+        let dest = wmi::STAGED_REPOSITORY.iter().fold(part_dir.to_path_buf(), |p, c| p.join(c));
+        total += copy_matching(fs, "/Windows/System32/wbem/Repository", &dest, |name| name.eq_ignore_ascii_case(wmi::OBJECTS_FILE) || wmi::MAPPING_FILES.iter().any(|m| m.eq_ignore_ascii_case(name)));
+    }
 
     // the system hives and their logs (Windows\System32\config)
     let hive_or_log = |name: &str| {
@@ -413,7 +421,7 @@ pub fn unpack_disk_image(image_path: &Path, dest_staging: &Path, silent: bool) -
         match &mount.source {
             MountSource::Volume(v) if v.kind == VolumeKind::Ntfs => {
                 let n = windows_number(v.index);
-                let count = stage_windows(fs_of, &out_dir.join(partition_dir_name(n, None)));
+                let count = stage_windows(fs_of, &out_dir.join(partition_dir_name(n, None)), false);
                 total += count;
                 log_message(silent, &format!("  ├─ Partition {}: extracted {} artifacts (hives, tasks, startup, browser profiles)", n + 1, count));
                 // what the volume still says of persistence files that are gone
@@ -435,7 +443,7 @@ pub fn unpack_disk_image(image_path: &Path, dest_staging: &Path, silent: bool) -
                 let dir = partition_dir_name(n, Some(snapshot.index));
                 let created = snapshot.created.map(|t| format!("{} UTC", t.to_human().trim_end_matches(" UTC"))).unwrap_or_else(|| "unknown".to_string());
                 log_message(silent, &format!("  ├─ VSS store {} (created {created}): extracting artifacts...", snapshot.index));
-                let count = stage_windows(fs_of, &out_dir.join(&dir));
+                let count = stage_windows(fs_of, &out_dir.join(&dir), true);
                 total += count;
                 let _ = fs::write(out_dir.join(&dir).join(VSS_INFO_FILE), format!("store={}\npartition={n}\ncreated={created}\nsequence={}\n", snapshot.index, snapshot.sequence));
                 log_message(silent, &format!("  │    {count} artifacts extracted from VSS store {}", snapshot.index));

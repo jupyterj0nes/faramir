@@ -40,6 +40,7 @@ blockcarve = "0.1.4"
 # thread: the chunks are read one by one in a child process.
 evtx = { version = "0.11.2", default-features = false }
 roxmltree = "0.20"
+sha2 = "0.10"
 indicatif = "0.17"
 ewf = "0.4"
 

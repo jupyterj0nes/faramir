@@ -32,6 +32,8 @@ enum Action {
     GetChmHelperDll,
     GetStartupPrograms,
     GetScheduledTasks,
+    /// WMI event subscriptions, read from the WMI repository (OBJECTS.DATA): what a CommandLineEventConsumer or an ActiveScriptEventConsumer runs, with the query that starts it; also the ones that were deleted and are still in an old page of the repository
+    GetWmiSubscriptions,
     GetWindowsServices,
     GetUserInitMprScript,
     GetHhCtrlHijacking,
@@ -91,6 +93,7 @@ impl Action {
             Action::GetChmHelperDll => TechniqueId::ChmHelperDll,
             Action::GetStartupPrograms => TechniqueId::StartupPrograms,
             Action::GetScheduledTasks => TechniqueId::ScheduledTasks,
+            Action::GetWmiSubscriptions => TechniqueId::WmiSubscriptions,
             Action::GetWindowsServices => TechniqueId::WindowsServices,
             Action::GetUserInitMprScript => TechniqueId::UserInitMprScript,
             Action::GetHhCtrlHijacking => TechniqueId::HhCtrlHijacking,
@@ -323,6 +326,7 @@ fn log_technique(action: &Action) -> Option<Option<&'static str>> {
         Action::All => Some(None),
         Action::GetWindowsServices => Some(Some(windows::techniques::TechniqueId::WindowsServices.label())),
         Action::GetScheduledTasks => Some(Some(windows::techniques::TechniqueId::ScheduledTasks.label())),
+        Action::GetWmiSubscriptions => Some(Some(windows::techniques::TechniqueId::WmiSubscriptions.label())),
         _ => None,
     }
 }

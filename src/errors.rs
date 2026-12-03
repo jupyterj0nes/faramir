@@ -127,6 +127,8 @@ pub enum FaramirError {
     XfsParseError(String),
     /// Event logs: a chunk of a log could not be read and was left out, or the reader could not be started (2043)
     EventLogUnreadable(String),
+    /// WMI: the repository, or a part of it, could not be read (2044)
+    WmiRepositoryUnreadable(String),
 
     // ─── 3000..3999: Windows Registry & Persistence ─────────────────────────
     /// Failed to open registry hive (3001)
@@ -398,6 +400,7 @@ impl FaramirError {
             Self::ExtDeletedContentReused(_) => "ERR_ING_EXT_DELETED_CONTENT_REUSED",
             Self::XfsParseError(_) => "ERR_ING_XFS_PARSE",
             Self::EventLogUnreadable(_) => "ERR_ING_EVENT_LOG_UNREADABLE",
+            Self::WmiRepositoryUnreadable(_) => "ERR_ING_WMI_REPOSITORY_UNREADABLE",
 
             Self::HiveOpenFailed(_) => "ERR_WIN_HIVE_OPEN",
             Self::HiveCorrupt(_) => "ERR_WIN_HIVE_CORRUPT",
@@ -560,6 +563,7 @@ impl FaramirError {
             Self::ExtDeletedContentReused(_) => 2041,
             Self::XfsParseError(_) => 2042,
             Self::EventLogUnreadable(_) => 2043,
+            Self::WmiRepositoryUnreadable(_) => 2044,
 
             Self::HiveOpenFailed(_) => 3001,
             Self::HiveCorrupt(_) => 3002,
@@ -696,6 +700,7 @@ impl FaramirError {
             | Self::HiveDiscoveryIoError(_)
             | Self::CarveReadError(_)
             | Self::EventLogUnreadable(_)
+            | Self::WmiRepositoryUnreadable(_)
             | Self::CarveReadStalled(_)
             | Self::CarveHiveTruncated(_)
             | Self::CarveHiveRejected(_)
@@ -805,6 +810,7 @@ impl FaramirError {
             | Self::ExtDeletedContentReused(s)
             | Self::XfsParseError(s)
             | Self::EventLogUnreadable(s)
+            | Self::WmiRepositoryUnreadable(s)
             | Self::HiveOpenFailed(s)
             | Self::HiveCorrupt(s)
             | Self::HiveDirtyNoLogs(s)
@@ -963,6 +969,7 @@ impl FaramirError {
             Self::ExtDeletedContentReused(e()),
             Self::XfsParseError(e()),
             Self::EventLogUnreadable(e()),
+            Self::WmiRepositoryUnreadable(e()),
             Self::HiveOpenFailed(e()),
             Self::HiveCorrupt(e()),
             Self::HiveDirtyNoLogs(e()),
@@ -1122,6 +1129,7 @@ impl fmt::Display for FaramirError {
             Self::ExtDeletedContentReused(e) => write!(f, "Deleted file named but its blocks are reused, no content: {}", e),
             Self::XfsParseError(e) => write!(f, "Cannot read XFS volume: {}", e),
             Self::EventLogUnreadable(e) => write!(f, "Event log not read in full: {}", e),
+            Self::WmiRepositoryUnreadable(e) => write!(f, "WMI repository not read in full: {}", e),
 
             Self::HiveOpenFailed(p) => write!(f, "Failed to open hive: {}", p),
             Self::HiveCorrupt(p) => write!(f, "Registry hive is corrupt: {}", p),

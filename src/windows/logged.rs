@@ -110,11 +110,16 @@ fn is_chunk(bytes: &[u8]) -> bool {
     bytes.starts_with(blockcarve::evtx::CHUNK_MAGIC)
 }
 
+/// Is this entry looked at when the evidence is walked for logs (or for the WMI
+/// repository)? Everything but the folders of [`NOT_WALKED`] under the evidence.
+pub fn is_walked(e: &walkdir::DirEntry) -> bool {
+    e.depth() == 0 || !e.file_type().is_dir() || !NOT_WALKED.iter().any(|n| e.file_name().to_string_lossy().eq_ignore_ascii_case(n))
+}
+
 /// The log files under `root`, the ones of the volume as it is now before the
 /// ones of its shadow copies.
 pub fn find_logs(root: &Path) -> Vec<PathBuf> {
-    let walked = |e: &walkdir::DirEntry| e.depth() == 0 || !e.file_type().is_dir() || !NOT_WALKED.iter().any(|n| e.file_name().to_string_lossy().eq_ignore_ascii_case(n));
-    let mut found: Vec<PathBuf> = WalkDir::new(root).into_iter().filter_entry(walked).flatten().filter(|e| e.file_type().is_file() && is_wanted_log(&e.file_name().to_string_lossy())).map(|e| e.into_path()).collect();
+    let mut found: Vec<PathBuf> = WalkDir::new(root).into_iter().filter_entry(is_walked).flatten().filter(|e| e.file_type().is_file() && is_wanted_log(&e.file_name().to_string_lossy())).map(|e| e.into_path()).collect();
     // what the folder of the evidence is called says nothing: only what is under it
     let shadow = |p: &Path| p.strip_prefix(root).unwrap_or(p).to_string_lossy().contains("_vss_");
     found.sort_by_key(|p| (shadow(p), p.clone()));
@@ -135,6 +140,8 @@ pub struct Present {
     images: HashSet<String>,
     /// Paths of tasks (`\Microsoft\Windows\X\Y`).
     tasks: HashSet<String>,
+    /// WMI consumers a subscription of the repository has, as `class="name"`.
+    consumers: HashSet<String>,
 }
 
 impl Present {
@@ -159,7 +166,14 @@ impl Present {
                     }
                 }
             }
-            if p.technique == service {
+            if p.technique == eventlog::TECHNIQUE_WMI {
+                // `WMI subscription: consumer Class="Name" bound to filter …`
+                if let Some(rest) = lower.split_once("consumer ").map(|(_, rest)| rest) {
+                    if let Some(end) = rest.find("\" bound to filter").or_else(|| rest.find("\" not bound")) {
+                        present.consumers.insert(rest[..end + 1].to_string());
+                    }
+                }
+            } else if p.technique == service {
                 present.images.insert(plain(&p.value));
             } else if p.technique == task {
                 // `…\TaskCache\Tree\Name (\Path\Of\Task)`
@@ -185,7 +199,9 @@ impl Present {
                 self.services.contains(&plain(e.field("ServiceName"))) || (!image.is_empty() && self.images.contains(&image))
             }
             4698 | 4699 | 4702 | 106 | 140 | 141 => self.tasks.contains(&plain(e.field("TaskName"))),
-            // no technique reads the WMI repository: nothing to compare with
+            // `CommandLineEventConsumer="Name"`, as the repository row names it
+            5861 => self.consumers.contains(&e.field("CONSUMER").trim().to_lowercase()),
+            // Sysmon names the consumer another way: always said
             _ => false,
         }
     }
@@ -384,8 +400,11 @@ mod tests {
             assert!(p.has(&event(140, &[("TaskName", name)])) && p.has(&event(4698, &[("TaskName", name)])), "{name}");
         }
         assert!(!p.has(&event(141, &[("TaskName", r"\Evil")])));
-        // nothing reads the WMI repository: a binding is always said
+        // a binding of a consumer no subscription of the repository has is said
         assert!(!p.has(&event(5861, &[("CONSUMER", "x")])));
+        let p = Present::of(&[finding("WMI Event Subscription", "WMI subscription: consumer CommandLineEventConsumer=\"Upd\" bound to filter \"F\" (q; in root\\cimv2)", "x.exe", "")]);
+        assert!(p.has(&event(5861, &[("CONSUMER", "CommandLineEventConsumer=\"Upd\"")])));
+        assert!(!p.has(&event(5861, &[("CONSUMER", "CommandLineEventConsumer=\"Other\"")])));
     }
 
     #[test]

@@ -387,6 +387,11 @@ pub fn rows_of(e: &LogEvent) -> Vec<(&'static str, String, String)> {
         }
         (WMI, 5861) => {
             let consumer = e.field("CONSUMER");
+            // a consumer of Windows that runs nothing (the subscription every Windows has
+            // writes to the event log) is not a row, here as in the repository
+            if super::wmi::QUIET_CONSUMERS.iter().any(|c| consumer.trim().to_lowercase().starts_with(&format!("{}=", c.to_lowercase()))) {
+                return Vec::new();
+            }
             let cause = e.field("PossibleCause");
             let value = consumer_command(cause).unwrap_or_else(|| consumer.to_string());
             one(TECHNIQUE_WMI, format!("WMI consumer {consumer} bound to filter {} in {}", e.field("ESS"), e.field("Namespace")), &value)

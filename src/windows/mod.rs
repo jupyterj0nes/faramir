@@ -19,6 +19,7 @@ pub mod techniques;
 pub mod traces;
 pub mod txlog;
 pub mod vss;
+pub mod wmi;
 
 pub use hives::{classify_hive, discover_hives, open_hive, HiveInfo, HiveKind, RecoveryReport};
 pub use techniques::{run_all, run_technique, HiveSet, KeyRoot, Persistence, Root, TechniqueId};

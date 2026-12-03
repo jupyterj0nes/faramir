@@ -309,6 +309,8 @@ pub enum TechniqueId {
     ChmHelperDll,
     StartupPrograms,
     ScheduledTasks,
+    /// Not in the registry: the WMI repository (`wmi`).
+    WmiSubscriptions,
     WindowsServices,
     UserInitMprScript,
     HhCtrlHijacking,
@@ -346,7 +348,7 @@ pub enum TechniqueId {
 }
 
 impl TechniqueId {
-    pub const ALL: [TechniqueId; 53] = [
+    pub const ALL: [TechniqueId; 54] = [
         TechniqueId::Run,
         TechniqueId::RunOnce,
         TechniqueId::RunEx,
@@ -368,6 +370,7 @@ impl TechniqueId {
         TechniqueId::ChmHelperDll,
         TechniqueId::StartupPrograms,
         TechniqueId::ScheduledTasks,
+        TechniqueId::WmiSubscriptions,
         TechniqueId::WindowsServices,
         TechniqueId::UserInitMprScript,
         TechniqueId::HhCtrlHijacking,
@@ -425,6 +428,7 @@ impl TechniqueId {
             TechniqueId::ChmHelperDll => "CHMHelperDll",
             TechniqueId::StartupPrograms => "Startup Folder",
             TechniqueId::ScheduledTasks => "Scheduled Task",
+            TechniqueId::WmiSubscriptions => "WMI Event Subscription",
             TechniqueId::WindowsServices => "Windows Service",
             TechniqueId::UserInitMprScript => "User Init Mpr Logon Script",
             TechniqueId::HhCtrlHijacking => "Hijacking of hhctrl.ocx",
@@ -484,6 +488,7 @@ impl TechniqueId {
             TechniqueId::ChmHelperDll => CHM_HELPER_ROOTS,
             TechniqueId::StartupPrograms => &[],
             TechniqueId::ScheduledTasks => TASKCACHE_ROOTS,
+            TechniqueId::WmiSubscriptions => &[],
             TechniqueId::WindowsServices => SYSTEM_ONLY,
             TechniqueId::UserInitMprScript => ENVIRONMENT_ROOTS,
             TechniqueId::HhCtrlHijacking => HHCTRL_ROOTS,
@@ -1891,6 +1896,7 @@ pub fn run_technique(id: TechniqueId, set: &mut HiveSet, source: Option<&Path>) 
             get_startup_programs(&files)
         }
         TechniqueId::ScheduledTasks => get_scheduled_tasks(set, source),
+        TechniqueId::WmiSubscriptions => super::wmi::get_wmi_subscriptions(source),
         TechniqueId::WindowsServices => get_windows_services(set),
         TechniqueId::UserInitMprScript => get_user_init_mpr_script(set),
         TechniqueId::HhCtrlHijacking => get_hhctrl_hijacking(set),
