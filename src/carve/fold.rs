@@ -73,6 +73,11 @@ pub fn tag_and_fold(live: &[Persistence], findings: Vec<Persistence>, hives: &[C
         let was_deleted = p.source == SOURCE_DELETED;
         let mut tagged = p.clone();
         tagged.source = source_tag(hive, was_deleted);
+        // a carved hive is the part of a hive that was still in one piece: what it
+        // holds is read as a hive is, and the rest of it may be missing
+        tagged.confidence = if p.confidence == crate::csv_out::CONFIDENCE_LOW { p.confidence.clone() } else { crate::csv_out::CONFIDENCE_MEDIUM.to_string() };
+        let at = hive.map(|h| format!("carved:{:#x}", h.offset)).unwrap_or_else(|| "carved:?".to_string());
+        tagged.recovered_from = if p.recovered_from.is_empty() { at } else { format!("{at}/{}", p.recovered_from) };
         tagged.path = match hive {
             Some(h) => format!("carved {}: {}", h.describe(), p.path),
             None => format!("carved: {}", p.path),

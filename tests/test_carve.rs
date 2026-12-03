@@ -965,6 +965,7 @@ fn finding(technique: &str, value: &str, access: &str, origin: &str, source: &st
         access_gained: access.into(),
         source: source.into(),
         origin: origin.into(),
+        ..Default::default()
     }
 }
 

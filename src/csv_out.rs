@@ -14,14 +14,29 @@
 //! | 4 | `event_id` | event_id | `0` |
 //! | 5 | `state` | logon_type | `live`, `deleted`, `removed_since_vss`, `carved`, `carved_deleted`, `previous_version` |
 //! | 6 | `target_username` | target_user_name | the account the entry runs as |
-//! | 7 | `reserved_1` | target_domain_name | empty |
+//! | 7 | `confidence` | target_domain_name | how sure an entry that is not `live` is: `high`, `medium`, `low`; empty for `live` |
 //! | 8 | `processname` | src_computer | image name |
-//! | 9 | `reserved_2` | src_ip | empty |
+//! | 9 | `recovered_from` | src_ip | where an entry that is not `live` was found: `<kind>:<place>`; empty for `live` |
 //! | 10 | `subject_username` | subject_user_name | the same account |
 //! | 11 | `reserved_3` | subject_domain_name | empty |
 //! | 12 | `pid` | logon_id | process id when known (running processes), `0` otherwise |
 //! | 13 | `commandline` | detail | what runs |
 //! | 14 | `source_file` | log_filename | the file the entry was read from, and the key inside it |
+//!
+//! `confidence` says how much of an entry that is gone was still there to
+//! read. `high`: a structure that proves itself, with all it needs around it
+//! (a deleted key that is still a cell of its own under a path that reaches
+//! the root, a deleted file whose record and content are both there, a record
+//! of the change journal under a directory that is still that directory).
+//! `medium`: the structure proves itself and part of what is around it is
+//! lost (a key found inside a free cell, a path that no longer reaches the
+//! root, a value of no key, a file name with no content). `low`: what was
+//! read out of bytes with no structure of their own (text inside a binary
+//! value). A date on such a row is the date the recovered copy carries, not
+//! the date it was deleted, unless the row says so.
+//!
+//! Timelines written before these two columns had `reserved_1` and
+//! `reserved_2` there, always empty: they are still read.
 //!
 //! Then the analysis tail shared by masstin, caarea, faramir and allymacb:
 //! `hunt`, `hunt_score`, `hunt_why` written by the hunt; `verdict`, `notes`
@@ -45,9 +60,9 @@ pub const BASE_COLUMNS: [&str; 14] = [
     "event_id",
     "state",
     "target_username",
-    "reserved_1",
+    "confidence",
     "processname",
-    "reserved_2",
+    "recovered_from",
     "subject_username",
     "reserved_3",
     "pid",
@@ -62,7 +77,47 @@ pub const TAIL_COLUMNS: [&str; 5] = ["hunt", "hunt_score", "hunt_why", "verdict"
 pub const COLUMNS: usize = 19;
 
 /// The header, as written (bare).
-pub const HEADER: &str = "timestamp,computer,artifact,event_id,state,target_username,reserved_1,processname,reserved_2,subject_username,reserved_3,pid,commandline,source_file,hunt,hunt_score,hunt_why,verdict,notes";
+pub const HEADER: &str = "timestamp,computer,artifact,event_id,state,target_username,confidence,processname,recovered_from,subject_username,reserved_3,pid,commandline,source_file,hunt,hunt_score,hunt_why,verdict,notes";
+
+/// The header of the timelines written before `confidence` and
+/// `recovered_from`: the same columns, those two named `reserved_1` and
+/// `reserved_2` and always empty.
+pub const LEGACY_HEADER: &str = "timestamp,computer,artifact,event_id,state,target_username,reserved_1,processname,reserved_2,subject_username,reserved_3,pid,commandline,source_file,hunt,hunt_score,hunt_why,verdict,notes";
+
+/// The names the 14 event columns had before `confidence` and `recovered_from`.
+pub const LEGACY_BASE_COLUMNS: [&str; 14] = [
+    "timestamp",
+    "computer",
+    "artifact",
+    "event_id",
+    "state",
+    "target_username",
+    "reserved_1",
+    "processname",
+    "reserved_2",
+    "subject_username",
+    "reserved_3",
+    "pid",
+    "commandline",
+    "source_file",
+];
+
+/// Is `header` (the first line of a timeline, trimmed) one faramir wrote, now or before?
+pub fn is_header(header: &str) -> bool {
+    header == HEADER || header == LEGACY_HEADER
+}
+
+/// Are these the names of the 14 event columns, as written now or before?
+pub fn is_base_header<S: AsRef<str>>(names: &[S]) -> bool {
+    names.len() >= 14 && (names.iter().take(14).zip(BASE_COLUMNS).all(|(a, b)| a.as_ref() == b) || names.iter().take(14).zip(LEGACY_BASE_COLUMNS).all(|(a, b)| a.as_ref() == b))
+}
+
+/// The `confidence` column: an entry that proves itself, with all it needs around it.
+pub const CONFIDENCE_HIGH: &str = "high";
+/// The entry proves itself and part of what is around it is lost.
+pub const CONFIDENCE_MEDIUM: &str = "medium";
+/// Read out of bytes with no structure of their own.
+pub const CONFIDENCE_LOW: &str = "low";
 
 /// Empty tail, as written after a row nothing was said about.
 pub const EMPTY_TAIL: &str = ",,,,,";
@@ -97,9 +152,9 @@ pub fn base_fields(e: &Event) -> [String; 14] {
         e.event_id.to_string(),
         state_of(&e.artifact).to_string(),
         e.target_username.clone(),
-        String::new(),
+        e.confidence.clone(),
         e.processname.clone(),
-        String::new(),
+        e.recovered_from.clone(),
         e.subject_username.clone(),
         String::new(),
         e.pid.to_string(),
@@ -196,6 +251,7 @@ mod tests {
             processname: "malware.exe".to_string(),
             commandline: Some("C:\\Users\\Admin\\malware.exe -d".to_string()),
             source_file: "C:\\Windows\\System32\\config\\SOFTWARE:Microsoft\\Windows\\CurrentVersion\\Run".to_string(),
+            ..Default::default()
         }
     }
 
@@ -225,7 +281,16 @@ mod tests {
         assert_eq!(&cols[..14], &BASE_COLUMNS);
         assert_eq!(&cols[14..], &TAIL_COLUMNS);
         assert_eq!(EMPTY_TAIL.matches(',').count(), TAIL_COLUMNS.len());
-        assert_eq!(HEADER, "timestamp,computer,artifact,event_id,state,target_username,reserved_1,processname,reserved_2,subject_username,reserved_3,pid,commandline,source_file,hunt,hunt_score,hunt_why,verdict,notes");
+        assert_eq!(HEADER, "timestamp,computer,artifact,event_id,state,target_username,confidence,processname,recovered_from,subject_username,reserved_3,pid,commandline,source_file,hunt,hunt_score,hunt_why,verdict,notes");
+        // a timeline written before the two columns had a name is still one of faramir's
+        assert!(is_header(HEADER) && is_header(LEGACY_HEADER) && !is_header("timestamp,computer"));
+        assert_eq!(LEGACY_HEADER.replace("reserved_1", "confidence").replace("reserved_2", "recovered_from"), HEADER);
+        let now: Vec<&str> = HEADER.split(',').collect();
+        let before: Vec<&str> = LEGACY_HEADER.split(',').collect();
+        assert!(is_base_header(&now) && is_base_header(&before) && !is_base_header(&now[..13]));
+        let mut other = now.clone();
+        other[6] = "reserved_2";
+        assert!(!is_base_header(&other));
         // the same verticals as masstin, never masstin's names (except the one both tools spell alike)
         for (f, m) in BASE_COLUMNS.iter().zip(MASSTIN_COLUMNS) {
             assert!(f == &m || !MASSTIN_COLUMNS.contains(f), "{f} is a masstin name in another vertical");
@@ -272,7 +337,7 @@ mod tests {
     }
 
     #[test]
-    fn base_fields_fill_faramirs_slots_and_leave_the_reserved_ones_empty() {
+    fn base_fields_fill_faramirs_slots_and_the_two_of_a_recovered_row() {
         let mut e = event();
         e.pid = 4242;
         let b = base_fields(&e);
@@ -287,10 +352,19 @@ mod tests {
         assert_eq!(b[11], "4242", "pid");
         assert_eq!(b[12], "C:\\Users\\Admin\\malware.exe -d", "commandline");
         assert_eq!(b[13], "C:\\Windows\\System32\\config\\SOFTWARE:Microsoft\\Windows\\CurrentVersion\\Run", "source_file");
+        // a live entry says nothing of how it was recovered; the last reserved slot is empty
         for k in [6, 8, 10] {
-            assert_eq!(b[k], "", "{} is reserved", BASE_COLUMNS[k]);
-            assert!(BASE_COLUMNS[k].starts_with("reserved_"));
+            assert_eq!(b[k], "", "{} is empty for a live entry", BASE_COLUMNS[k]);
         }
+        assert_eq!((BASE_COLUMNS[6], BASE_COLUMNS[8], BASE_COLUMNS[10]), ("confidence", "recovered_from", "reserved_3"));
+        // a recovered one says how sure it is and where it was found
+        e.artifact = "windows:persistence:deleted:windows_service".into();
+        e.confidence = CONFIDENCE_MEDIUM.into();
+        e.recovered_from = "hive_free_space:0x9bc0b8".into();
+        let r = base_fields(&e);
+        assert_eq!((r[4].as_str(), r[6].as_str(), r[8].as_str(), r[10].as_str()), ("deleted", "medium", "hive_free_space:0x9bc0b8", ""));
+        let mut e = event();
+        e.pid = 4242;
         // every field of the event reaches the CSV: nothing is dropped
         let joined = b.join("\x1f");
         for v in [e.timestamp.as_str(), e.computer.as_str(), e.artifact.as_str(), e.target_username.as_str(), e.processname.as_str(), e.subject_username.as_str(), "4242", e.commandline.as_deref().unwrap(), e.source_file.as_str()] {
@@ -344,6 +418,7 @@ mod tests {
             processname: "x".to_string(),
             commandline: None,
             source_file: "/etc/cron.d/x".to_string(),
+            ..Default::default()
         }];
         export_timeline(&events, &[], &Marks::default(), &test_csv, true).expect("export");
         let content = std::fs::read_to_string(&test_csv).unwrap();

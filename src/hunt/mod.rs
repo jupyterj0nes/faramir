@@ -434,6 +434,7 @@ mod tests {
             processname: String::new(),
             commandline: Some(cmd.into()),
             source_file: "x".into(),
+            ..Default::default()
         }
     }
 

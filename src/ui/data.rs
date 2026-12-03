@@ -226,7 +226,7 @@ impl Timeline {
     pub fn load(path: &Path) -> Result<Timeline, String> {
         let mut reader = csv::ReaderBuilder::new().has_headers(true).flexible(true).from_path(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let header = reader.headers().map_err(|e| format!("{}: {e}", path.display()))?.iter().collect::<Vec<_>>().join(",");
-        if header != csv_out::HEADER {
+        if !csv_out::is_header(&header) {
             return Err(format!("{}: not a faramir timeline (its first line is not faramir's 19 columns)", path.display()));
         }
         let mut rows = Vec::new();
@@ -700,6 +700,7 @@ mod tests {
                 processname: "a.exe".into(),
                 commandline: Some(format!("C:\\a{i}.exe \"quoted, with a comma\"")),
                 source_file: "SOFTWARE".into(),
+                ..Default::default()
             })
             .collect();
         crate::csv_out::export_timeline(&events, &[], &Default::default(), &path, true).unwrap();

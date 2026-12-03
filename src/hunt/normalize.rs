@@ -495,7 +495,13 @@ pub fn normalize(index: usize, e: &Event) -> Row {
     // path (`\Microsoft\Windows\X\Y`), not a command: nothing is known to run,
     // so no rule reads it as one. The identity keeps the path.
     let bare_task = os == Os::Windows && technique == "scheduled_task" && command.starts_with('\\') && image_ext.is_empty();
-    let (command, command_lower, image, image_name, image_ext, family, name_class) = if bare_task {
+    // A row of what the volume says of a file that is gone (its name in the change
+    // journal, in a deleted record with no content, in the slack of an index)
+    // carries the path of that file, a task or a Startup entry: what it ran is
+    // not known, and the folder it was in is where such files are, not where a
+    // program was run from.
+    let file_trace = e.source_file.contains(crate::windows::traces::TRACES_FILE);
+    let (command, command_lower, image, image_name, image_ext, family, name_class) = if bare_task || file_trace {
         (String::new(), String::new(), String::new(), String::new(), String::new(), DirFamily::Bare, classify_name(""))
     } else {
         (command, command_lower, image, image_name, image_ext, family, name_class)
@@ -525,6 +531,33 @@ pub fn normalize(index: usize, e: &Event) -> Row {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The name of a deleted task file is not a command run from the Tasks folder.
+    #[test]
+    fn a_file_trace_is_not_read_as_a_command() {
+        let trace = Event {
+            timestamp: "2026-11-10 08:33:31.252".into(),
+            computer: "SRV".into(),
+            artifact: "windows:persistence:deleted:scheduled_task__xml_".into(),
+            target_username: "System".into(),
+            subject_username: "System".into(),
+            processname: "Evil Task".into(),
+            commandline: Some("\\Windows\\System32\\Tasks\\Evil Task".into()),
+            source_file: "partition_0.traces\\faramir_traces.json:file deleted, change journal; created 2026-11-10 08:33:16.175".into(),
+            confidence: "high".into(),
+            recovered_from: "usn:0x22a7d6f0".into(),
+            ..Default::default()
+        };
+        let r = normalize(0, &trace);
+        assert_eq!((r.state, r.technique.as_str()), (State::Deleted, "scheduled_task__xml_"));
+        assert!(r.image.is_empty() && r.command.is_empty() && r.image_ext.is_empty());
+        assert_eq!(r.family, DirFamily::Bare);
+        assert!(r.raw_lower.contains("evil task"), "the name is still what the row is known by");
+        // the same text read from a task file that was recovered is a command line
+        let parsed = Event { commandline: Some("C:\\Windows\\Temp\\evil.exe -q".into()), source_file: "partition_0.traces\\77\\Windows\\System32\\Tasks\\Evil Task".into(), ..trace.clone() };
+        let r = normalize(0, &parsed);
+        assert!(r.image.ends_with("evil.exe") && r.image_ext == ".exe");
+    }
 
     #[test]
     fn artifact_split() {
@@ -688,6 +721,7 @@ mod tests {
             processname: String::new(),
             commandline: Some(r"\Microsoft\Windows\Workplace Join\Automatic-Device-Join".into()),
             source_file: String::new(),
+            ..Default::default()
         };
         let r = normalize(0, &e);
         assert!(r.image.is_empty() && r.command.is_empty(), "{r:?}");
@@ -727,6 +761,7 @@ mod tests {
             processname: String::new(),
             commandline: Some(cmd.into()),
             source_file: "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run".into(),
+            ..Default::default()
         }
     }
 

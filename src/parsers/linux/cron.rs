@@ -77,6 +77,7 @@ pub fn parse_cron_system_file(file_path: &Path, computer_name: &str) -> Result<V
             processname: proc_name,
             commandline: Some(format!("System Cron: {}", command)),
             source_file: super::evidence_path(file_path),
+            ..Default::default()
         });
     }
 
@@ -137,6 +138,7 @@ pub fn parse_cron_spool_file(file_path: &Path, computer_name: &str) -> Result<Ve
                 processname: proc_name,
                 commandline: Some(format!("User Cron {}: {}", tokens[0], command)),
                 source_file: super::evidence_path(file_path),
+                ..Default::default()
             });
         } else {
             // min hour dom mon dow command
@@ -157,6 +159,7 @@ pub fn parse_cron_spool_file(file_path: &Path, computer_name: &str) -> Result<Ve
                 processname: proc_name,
                 commandline: Some(format!("User Cron: {}", command)),
                 source_file: super::evidence_path(file_path),
+                ..Default::default()
             });
         }
     }
@@ -223,6 +226,7 @@ pub fn parse_anacrontab_file(file_path: &Path, computer_name: &str) -> Result<Ve
             processname: proc_name,
             commandline: Some(format!("Anacron [{}] (Period: {}d, Delay: {}m): {}", job_id, period, delay, command)),
             source_file: super::evidence_path(file_path),
+            ..Default::default()
         });
     }
 
@@ -259,5 +263,6 @@ pub fn parse_cron_periodic_script(file_path: &Path, computer_name: &str) -> Resu
         processname: filename.to_string(),
         commandline: Some(format!("Periodic Cron Script: {}", super::evidence_path(file_path))),
         source_file: super::evidence_path(file_path),
+        ..Default::default()
     }])
 }

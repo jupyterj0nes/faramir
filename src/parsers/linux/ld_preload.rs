@@ -60,6 +60,7 @@ pub fn parse_ld_so_preload(file_path: &Path, computer_name: &str) -> Result<Vec<
                 processname: proc_name,
                 commandline: Some(format!("Preloaded Dynamic Library: {}", lib)),
                 source_file: super::evidence_path(file_path),
+                ..Default::default()
             });
         }
     }

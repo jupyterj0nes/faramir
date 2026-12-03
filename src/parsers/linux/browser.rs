@@ -43,6 +43,7 @@ fn to_event(e: &ExtensionRecord, computer_name: &str) -> Event {
         processname: e.browser.to_lowercase(),
         commandline: Some(format!("{} [profile {}] {}", e.summary(), e.profile, super::evidence_path(Path::new(&e.file)))),
         source_file: super::evidence_path(Path::new(&e.file)),
+        ..Default::default()
     }
 }
 

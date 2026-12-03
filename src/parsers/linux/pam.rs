@@ -91,6 +91,7 @@ pub fn parse_pam_file(file_path: &Path, computer_name: &str) -> Result<Vec<Event
                 processname: "pam_exec.so".to_string(),
                 commandline: Some(format!("PAM [line {}]: {} {} {} {}", line_idx + 1, module_type, control, module_path, args)),
                 source_file: super::evidence_path(file_path),
+                ..Default::default()
             });
         } else if module_path.contains("pam_permit.so")
             && (module_type == "auth" || module_type == "account")
@@ -107,6 +108,7 @@ pub fn parse_pam_file(file_path: &Path, computer_name: &str) -> Result<Vec<Event
                 processname: "pam_permit.so".to_string(),
                 commandline: Some(format!("PAM Bypass [line {}]: {} {} {}", line_idx + 1, module_type, control, module_path)),
                 source_file: super::evidence_path(file_path),
+                ..Default::default()
             });
         } else if module_path.starts_with('/') && !module_path.starts_with("/lib/security")
             && !module_path.starts_with("/lib64/security")
@@ -124,6 +126,7 @@ pub fn parse_pam_file(file_path: &Path, computer_name: &str) -> Result<Vec<Event
                 processname: module_path.to_string(),
                 commandline: Some(format!("PAM Rogue Module [line {}]: {}", line_idx + 1, trimmed)),
                 source_file: super::evidence_path(file_path),
+                ..Default::default()
             });
         }
     }

@@ -134,6 +134,7 @@ pub fn parse_shell_script(file_path: &Path, computer_name: &str) -> Result<Vec<E
                     processname: proc_name,
                     commandline: Some(format!("rc.local [line {}]: {}", line_idx + 1, trimmed)),
                     source_file: super::evidence_path(file_path),
+                    ..Default::default()
                 });
             }
         } else if let Some(indicator) = evaluate_shell_line(trimmed) {
@@ -149,6 +150,7 @@ pub fn parse_shell_script(file_path: &Path, computer_name: &str) -> Result<Vec<E
                 processname: proc_name,
                 commandline: Some(format!("{} [line {}]: {}", filename, line_idx + 1, trimmed)),
                 source_file: super::evidence_path(file_path),
+                ..Default::default()
             });
         }
     }

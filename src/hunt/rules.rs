@@ -824,6 +824,7 @@ mod tests {
             processname: String::new(),
             commandline: Some(cmd.into()),
             source_file: "where".into(),
+            ..Default::default()
         };
         normalize(0, &e)
     }
@@ -940,6 +941,7 @@ mod tests {
             processname: String::new(),
             commandline: Some("C:\\ProgramData\\upd\\upd.exe".into()),
             source_file: "\\Upd".into(),
+            ..Default::default()
         };
         let r = normalize(0, &e);
         assert!(matching(&r).iter().any(|x| x.id == "H1015"));
@@ -1035,6 +1037,25 @@ mod tests {
             assert!(high.is_empty(), "{cmd}: {high:?}");
             assert!(!fired.contains(&"H3011"), "{cmd}: {fired:?}");
         }
+    }
+
+    /// A deleted task file known by its name is flagged for being gone, not for
+    /// where task files are kept.
+    #[test]
+    fn a_file_trace_is_flagged_only_for_being_gone() {
+        let e = Event {
+            timestamp: "2026-11-10 08:33:31.252".into(),
+            computer: "H".into(),
+            artifact: "windows:persistence:deleted:scheduled_task__xml_".into(),
+            target_username: "System".into(),
+            subject_username: "System".into(),
+            commandline: Some("\\Windows\\System32\\Tasks\\x".into()),
+            source_file: "partition_0.traces\\faramir_traces.json:file deleted, change journal; created before the journal starts".into(),
+            ..Default::default()
+        };
+        let r = normalize(0, &e);
+        let hit: Vec<&str> = matching(&r).iter().map(|x| x.id).collect();
+        assert_eq!(hit, vec!["H3014"], "{hit:?}");
     }
 
     #[test]

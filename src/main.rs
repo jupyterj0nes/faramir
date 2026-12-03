@@ -306,6 +306,18 @@ fn run_windows(set: &mut HiveSet, action: &Action, source: &Path) -> Vec<windows
     }
 }
 
+/// The Windows findings of an evidence folder: what the techniques read, with
+/// what only a shadow copy has folded in, the findings read from deleted files
+/// marked as such, and what the volume says of persistence files that are gone.
+fn windows_findings(set: &mut HiveSet, action: &Action, path: &Path) -> Vec<windows::Persistence> {
+    let mut found = windows::fold_vss_findings(run_windows(set, action, path));
+    windows::traces::tag_recovered(&mut found);
+    if action.technique().is_none() {
+        found.extend(windows::traces::rows(path));
+    }
+    found
+}
+
 /// Analyse one evidence directory. Returns the Windows findings so a carving
 /// pass over the same image can fold what the live registry already shows.
 fn process_target_directory(
@@ -380,7 +392,7 @@ fn process_target_directory(
         if !silent {
             println!("🪟 Detected Windows target [{}]: {} ({} hive(s))", hostname, path.display(), set.len());
         }
-        let persistences = windows::fold_vss_findings(run_windows(&mut set, action, path));
+        let persistences = windows_findings(&mut set, action, path);
         for p in &persistences {
             all_events.push(windows::persistence_to_event_in(p, &hostname, Some(path)));
         }
@@ -412,7 +424,7 @@ fn process_target_directory(
         if !silent {
             println!("🪟 Detected Windows target [{}]: {} ({} hive(s))", hostname, path.display(), set.len());
         }
-        let persistences = windows::fold_vss_findings(run_windows(&mut set, action, path));
+        let persistences = windows_findings(&mut set, action, path);
         let removed = persistences.iter().filter(|p| p.source.starts_with("vss:")).count();
         if removed > 0 && !silent {
             println!("🕰️  {} persistence item(s) exist only in Volume Shadow Copies (removed from the live volume)", removed);

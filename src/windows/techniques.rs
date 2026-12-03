@@ -37,6 +37,12 @@ pub struct Persistence {
     pub source: String,
     /// File the finding was read from (hive, task XML, profile…), stamped by the engine.
     pub origin: String,
+    /// How sure a finding that is no longer on the live system is (`high`,
+    /// `medium`, `low`); empty for a live one.
+    pub confidence: String,
+    /// Where a finding that is no longer on the live system was found
+    /// (`hive_cell:0x9bc0b8`, `mft_record:1234`); empty for a live one.
+    pub recovered_from: String,
 }
 
 /// Logical registry root a key path is relative to.
@@ -898,6 +904,8 @@ pub(crate) fn persist(ts: String, technique: &str, path: String, value: String, 
         access_gained: access.to_string(),
         source: String::new(),
         origin: String::new(),
+        confidence: String::new(),
+        recovered_from: String::new(),
     }
 }
 
@@ -1275,12 +1283,11 @@ pub fn get_scheduled_tasks(set: &mut HiveSet, source_evidence: Option<&Path>) ->
         for entry in WalkDir::new(source).into_iter().flatten() {
             let path = entry.path();
             // `Tasks\X`, `Tasks\Microsoft\Windows\X\Y`: any folder of the tree under a `Tasks`
-            // folder inside the evidence (most Microsoft tasks are nested)
-            let in_tasks = path
-                .ancestors()
-                .skip(1)
-                .take_while(|p| *p != source)
-                .any(|p| p.file_name().map(|n| n.to_string_lossy().eq_ignore_ascii_case("Tasks")).unwrap_or(false));
+            // folder inside the evidence (most Microsoft tasks are nested), or under the
+            // `System32_Tasks` a disk image's tasks are staged in
+            let in_tasks = path.ancestors().skip(1).take_while(|p| *p != source).any(|p| {
+                p.file_name().map(|n| n.to_string_lossy()).is_some_and(|n| n.eq_ignore_ascii_case("Tasks") || n.eq_ignore_ascii_case(crate::ingest::image::STAGED_TASKS_DIR))
+            });
             if !path.is_file() || !in_tasks {
                 continue;
             }
@@ -1321,7 +1328,7 @@ pub fn get_scheduled_tasks(set: &mut HiveSet, source_evidence: Option<&Path>) ->
             let shown = path.to_string_lossy().replace('/', "\\");
             let lower = shown.to_ascii_lowercase();
             // the task's path is what follows the Tasks folder (the system one when it is there)
-            let at = ["\\system32\\tasks\\", "\\syswow64\\tasks\\"].iter().find_map(|m| lower.find(m).map(|i| i + m.len() - 1)).or_else(|| lower.find("\\tasks\\").map(|i| i + 6));
+            let at = ["\\system32\\tasks\\", "\\syswow64\\tasks\\", "\\system32_tasks\\"].iter().find_map(|m| lower.find(m).map(|i| i + m.len() - 1)).or_else(|| lower.find("\\tasks\\").map(|i| i + 6));
             if let Some(i) = at {
                 commands.insert(lower[i..].to_string(), all_actions.clone());
             }

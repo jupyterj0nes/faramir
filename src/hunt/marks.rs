@@ -60,7 +60,8 @@ impl Marks {
                     continue;
                 }
             };
-            if header.len() < BASE_COLUMNS.len() || header.iter().take(BASE_COLUMNS.len()).zip(BASE_COLUMNS).any(|(a, b)| a != b) {
+            // (a timeline written before two of the columns had a name is read too)
+            if !crate::csv_out::is_base_header(&header) {
                 errors.push(FaramirError::HuntMarksNotTimeline(format!("{shown}: the header does not start with the 14 event columns (timestamp … source_file)")));
                 continue;
             }

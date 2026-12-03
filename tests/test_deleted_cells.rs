@@ -187,6 +187,11 @@ fn deleted_run_values_in_user_hive_are_reported_with_user_access() {
     assert_eq!(f[0].timestamp, "2024-01-17 21:20:00.000");
     let e = persistence_to_event(&f[0], "H");
     assert_eq!(e.artifact, "windows:persistence:deleted:registry_run_key");
+    // the two columns of a recovered row go with it into the timeline
+    assert_eq!((e.confidence.as_str(), e.recovered_from.as_str()), ("high", f[0].recovered_from.as_str()));
+    assert!(e.recovered_from.starts_with("hive_cell:0x"));
+    assert_eq!(faramir::csv_out::base_fields(&e)[6], "high");
+    assert_eq!(faramir::csv_out::base_fields(&e)[8], e.recovered_from);
 }
 
 #[test]
@@ -215,6 +220,150 @@ fn deleted_key_without_string_values_is_reported_by_name() {
     assert_eq!(f[0].technique, "Image file execution options");
 }
 
+/// Every string of a deleted `REG_MULTI_SZ` is read, and the paths a deleted
+/// `REG_BINARY` carries (the actions of a task in the TaskCache), said to be `low`.
+#[test]
+fn deleted_multi_string_and_binary_values_give_their_text() {
+    let d = TempDir::new("del_types");
+    let mut sys = HiveBuilder::system();
+    sys.dword("Select", "Current", 1)
+        .multi_sz(r"ControlSet001\Control\Session Manager", "BootExecute", &["autocheck autochk *", r"C:\boot\evil.exe"])
+        .delete_key(r"ControlSet001\Control\Session Manager");
+    let f = findings(&d, "SYSTEM", &sys);
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0].value, r"autocheck autochk * | C:\boot\evil.exe");
+    assert_eq!((f[0].confidence.as_str(), f[0].source.as_str()), ("high", SOURCE_DELETED));
+    assert!(f[0].recovered_from.starts_with("hive_cell:0x"), "{}", f[0].recovered_from);
+
+    let d = TempDir::new("del_binary");
+    let mut actions = vec![3u8, 0, 0x0c, 0, 0, 0];
+    actions.extend("Author".encode_utf16().flat_map(|u| u.to_le_bytes()));
+    actions.extend([0x66u8, 0x66, 0, 0, 0, 0, 0x2a, 0, 0, 0]);
+    actions.extend(r"C:\Users\Public\run.exe".encode_utf16().flat_map(|u| u.to_le_bytes()));
+    actions.extend([0u8, 0, 4, 0, 0, 0]);
+    actions.extend("-q".encode_utf16().flat_map(|u| u.to_le_bytes()));
+    let task = r"Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tasks\{11111111-2222-3333-4444-555555555555}";
+    let mut sw = HiveBuilder::software();
+    sw.binary(task, "Actions", &actions).binary(task, "Hash", &[7u8; 32]).delete_key(task);
+    let f = findings(&d, "SOFTWARE", &sw);
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0].value, r"C:\Users\Public\run.exe");
+    assert_eq!(f[0].confidence, "low", "text read out of binary data");
+    assert!(f[0].path.ends_with("\\Actions"));
+    // a binary value of no key is not read for text
+    let mut sw = HiveBuilder::software();
+    sw.binary(RUN, "Blob", &actions).delete_value(RUN, "Blob");
+    assert!(findings(&d, "SOFTWARE2", &sw).is_empty());
+}
+
+#[test]
+fn text_inside_binary_data_is_found_at_either_alignment() {
+    let utf16 = |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(|u| u.to_le_bytes()).collect() };
+    let mut even = vec![1u8, 0, 2, 0];
+    even.extend(utf16(r"C:\a\tool.exe /x"));
+    even.extend([0u8, 0, 9, 9]);
+    even.extend(utf16("short"));
+    even.extend([0u8, 0]);
+    even.extend(utf16(r"%windir%\system32\x.dll"));
+    assert_eq!(binary_paths(&even).as_deref(), Some(r"C:\a\tool.exe /x ; %windir%\system32\x.dll"));
+    let mut odd = vec![1u8];
+    odd.extend(utf16(r"C:\odd\place.ps1"));
+    assert_eq!(binary_paths(&odd).as_deref(), Some(r"C:\odd\place.ps1"));
+    assert_eq!(binary_paths(&[7u8; 64]), None);
+    assert_eq!(binary_paths(&utf16("no path in this text at all")), None);
+    assert_eq!(binary_paths(&[]), None);
+    // the same text twice is said once
+    let mut twice = utf16(r"C:\a\b.exe");
+    twice.extend([0u8, 0]);
+    twice.extend(utf16(r"C:\a\b.exe"));
+    assert_eq!(binary_paths(&twice).as_deref(), Some(r"C:\a\b.exe"));
+}
+
+/// A key found inside a merged free cell is `medium`: it is a row by its name
+/// when it is an entry of a persistence location, and what it ran comes back
+/// as a value of no known key.
+#[test]
+fn a_key_inside_a_free_cell_is_less_certain() {
+    let d = TempDir::new("del_interior");
+    let mut sys = HiveBuilder::system();
+    sys.dword("Select", "Current", 1)
+        .sz(r"ControlSet001\Services\AaaFirst", "ImagePath", r"C:\first.exe")
+        .sz(r"ControlSet001\Services\BbbSecond", "ImagePath", r"C:\second.exe")
+        .dword(r"ControlSet001\Services\CccEmpty\Parameters", "Start", 2)
+        .delete_key(r"ControlSet001\Services\AaaFirst")
+        .delete_key(r"ControlSet001\Services\BbbSecond")
+        .delete_key(r"ControlSet001\Services\CccEmpty");
+    let path = sys.write(&d.join("SYSTEM"));
+    let before = scan_path(&path).unwrap();
+    assert_eq!(before.deleted_keys.len(), 4);
+    assert!(before.deleted_keys.iter().all(|k| !k.key.interior));
+    // one free cell from the first freed cell of the hive to the end of the last one:
+    // everything deleted but its first record is now inside it
+    let mut bytes = std::fs::read(&path).unwrap();
+    let mut free: Vec<(usize, usize)> = Vec::new();
+    let mut c = 4096 + 32;
+    while c + 4 <= bytes.len() {
+        let size = i32::from_le_bytes(bytes[c..c + 4].try_into().unwrap());
+        if size == 0 {
+            break;
+        }
+        if size > 0 {
+            free.push((c, size as usize));
+        }
+        c += size.unsigned_abs() as usize;
+    }
+    // (the last free cell is the unused rest of the bin)
+    free.pop();
+    let (first, last) = (free[0], *free.last().unwrap());
+    assert!(free.windows(2).all(|w| w[0].0 + w[0].1 == w[1].0), "the freed cells are side by side in the builder's layout");
+    bytes[first.0..first.0 + 4].copy_from_slice(&((last.0 + last.1 - first.0) as i32).to_le_bytes());
+    std::fs::write(&path, &bytes).unwrap();
+    let after = scan_path(&path).unwrap();
+    assert_eq!(after.deleted_keys.len(), 4, "nothing is lost by the merge");
+    let inside: Vec<&DeletedKey> = after.deleted_keys.iter().filter(|k| k.key.interior).collect();
+    assert!(inside.len() >= 3, "all but the record the free cell starts with");
+    assert!(inside.iter().all(|k| k.values.is_empty()), "a key that old is not given values");
+    let info = classify_hive(&path, &d.path).unwrap();
+    let f = findings_for_hive(&info, &after);
+    assert!(f.iter().all(|p| !p.confidence.is_empty() && !p.recovered_from.is_empty() && p.source == SOURCE_DELETED));
+    // every service that is inside the free cell is a row by its name, less certain
+    for k in inside.iter().filter(|k| k.path.matches('\\').count() == 2) {
+        let row = f.iter().find(|p| p.value == k.key.name).unwrap_or_else(|| panic!("{} is a row by its name: {f:?}", k.path));
+        assert_eq!((row.technique.as_str(), row.confidence.as_str()), ("Windows Service", "medium"));
+        assert!(row.recovered_from.starts_with("hive_free_space:0x"));
+        assert_eq!(row.path, format!("deleted key {}", k.path));
+    }
+    // what is inside an entry is not a row by its name
+    let deep = after.deleted_keys.iter().find(|k| k.key.name == "Parameters").unwrap();
+    assert_eq!(f.iter().any(|p| p.value == "Parameters"), !deep.key.interior);
+    // what each service ran is there: with its key while the key is a cell of its
+    // own, as a value of no known key otherwise
+    for (name, image) in [("AaaFirst", r"C:\first.exe"), ("BbbSecond", r"C:\second.exe")] {
+        let key = after.deleted_keys.iter().find(|k| k.key.name == name).unwrap();
+        let row = f.iter().find(|p| p.value == image).unwrap_or_else(|| panic!("{image} is recovered: {f:?}"));
+        if key.key.interior {
+            assert_eq!((row.technique.as_str(), row.confidence.as_str()), ("Deleted Registry Persistence", "medium"));
+            assert!(row.path.contains("key unknown"));
+        } else {
+            assert_eq!((row.technique.as_str(), row.confidence.as_str()), ("Windows Service", "high"));
+        }
+    }
+}
+
+#[test]
+fn a_deleted_key_is_placed_under_its_location() {
+    let at = |p: &str, kind| locate_deleted_path(p, kind).map(|(id, _, below)| (id, below));
+    assert_eq!(at(r"ControlSet001\Services", HiveKind::System), Some((TechniqueId::WindowsServices, 0)));
+    assert_eq!(at(r"ControlSet001\Services\Evil", HiveKind::System), Some((TechniqueId::WindowsServices, 1)));
+    assert_eq!(at(r"?\ControlSet002\Services\Evil\Parameters\x", HiveKind::System), Some((TechniqueId::WindowsServices, 3)));
+    assert_eq!(at(r"ControlSet001\Control\Session Manager\Environment", HiveKind::System), Some((TechniqueId::CorProfiler, 0)));
+    assert_eq!(at(&format!(r"{RUN}\Sub"), HiveKind::Software).map(|(_, below)| below), Some(1));
+    assert_eq!(at(RUN, HiveKind::Software).map(|(_, below)| below), Some(0));
+    assert_eq!(at(r"Microsoft\Nothing\Here", HiveKind::Software), None);
+    // the public classifier says the same technique
+    assert_eq!(classify_deleted_path(r"ControlSet001\Services\Evil", HiveKind::System).map(|(id, _)| id), Some(TechniqueId::WindowsServices));
+}
+
 #[test]
 fn orphan_values_only_when_they_look_executable() {
     let d = TempDir::new("del_orphan");
@@ -228,6 +377,8 @@ fn orphan_values_only_when_they_look_executable() {
     v.sort();
     assert_eq!(v, vec![r"C:\Users\Public\d.exe -s", r"wscript.exe C:\t\x.vbs"]);
     assert!(f.iter().all(|p| p.technique == "Deleted Registry Persistence" && p.access_gained == "Unknown"));
+    // a value of no key: what it ran is known, where from is not
+    assert!(f.iter().all(|p| p.confidence == "medium" && p.recovered_from.starts_with("hive_cell:0x")));
     assert!(f[0].path.contains("key unknown"));
 }
 

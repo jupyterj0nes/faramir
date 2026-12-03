@@ -634,6 +634,27 @@ fn scheduled_tasks_registry_and_xml() {
     assert!(diag::has("ERR_WIN_TASK_XML_PARSE"));
 }
 
+/// The tasks of a disk image are staged under `System32_Tasks`: they are read
+/// there as under a `Tasks` folder, and the registry row of each carries its command.
+#[test]
+fn scheduled_tasks_staged_from_a_disk_image_are_read() {
+    let d = TempDir::new("t_tasks_staged");
+    let mut sw = HiveBuilder::software();
+    sw.sz(r"Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tasks\{T1}", "Path", r"\Microsoft\Windows\Evil\Task");
+    let mut set = set_with(&d, &[("SOFTWARE", &sw)]);
+    let xml = br#"<?xml version="1.0"?><Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><Actions><Exec><Command>C:\staged.exe</Command></Exec></Actions></Task>"#;
+    d.write("partition_0/System32_Tasks/Microsoft/Windows/Evil/Task", xml);
+    d.write("partition_0/System32_Tasks/Top", br#"<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><Actions><Exec><Command>C:\top.exe</Command><Arguments>/s</Arguments></Exec></Actions></Task>"#);
+    // a file beside the folder is not a task
+    d.write("partition_0/config/notes.xml", xml);
+    diag::clear();
+    let p = run_technique(TechniqueId::ScheduledTasks, &mut set, Some(&d.path));
+    assert_eq!(p.len(), 3, "{p:?}");
+    assert!(p.iter().any(|x| x.technique == "Scheduled Task (XML)" && x.value == r"C:\staged.exe" && x.origin.contains("System32_Tasks")));
+    assert!(p.iter().any(|x| x.technique == "Scheduled Task (XML)" && x.value == r"C:\top.exe /s"));
+    assert!(p.iter().any(|x| x.technique == "Scheduled Task" && x.value == r"C:\staged.exe"), "the registry row carries the command of its file: {p:?}");
+}
+
 // ─── Filesystem techniques ───────────────────────────────────────────────────
 
 #[test]
@@ -942,6 +963,7 @@ fn persistence_to_event_mapping() {
         access_gained: "System".into(),
         source: String::new(),
         origin: String::new(),
+        ..Default::default()
     };
     let e = faramir::windows::persistence_to_event(&p, "HOST01");
     assert_eq!(e.computer, "HOST01");

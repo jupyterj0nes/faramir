@@ -14,7 +14,7 @@ nt_hive2 = "4"
 # clean hives memory-mapped.
 # Evidence read in place: disk images and their formats, partitions, file systems,
 # archives and triage packages.
-evidencefs = "0.2.1"
+evidencefs = "0.2.2"
 # The scale the hunts of the tools share: tail probabilities and their correction,
 # hunt_score, the words of the hunt column, families of folders and shapes of names.
 huntscale = "0.1.0"
@@ -28,14 +28,14 @@ image = { version = "0.25", optional = true, default-features = false, features 
 softwin = { version = "0.1.0", optional = true }
 memchr = { version = "2", optional = true }
 rayon = { version = "1", optional = true }
-dirtyhive = { version = "0.2.0", features = ["mmap"] }
+dirtyhive = { version = "0.2.1", features = ["mmap"] }
 csv = "1"
 chrono = { version = "0.4", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 walkdir = "2"
 anyhow = "1"
-blockcarve = "0.1.2"
+blockcarve = "0.1.3"
 roxmltree = "0.20"
 indicatif = "0.17"
 ewf = "0.4"

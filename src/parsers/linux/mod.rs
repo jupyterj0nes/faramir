@@ -186,6 +186,7 @@ pub fn process_recovered(dir: &Path, computer_name: &str) -> Vec<Event> {
                     if e.content_recovered { "" } else if e.blocks_reused { ", content blocks reused" } else { ", content not recovered" }
                 )),
                 source_file: "ext4 journal".into(),
+                ..Default::default()
             });
         } else {
             for ev in &mut events {

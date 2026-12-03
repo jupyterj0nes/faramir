@@ -51,6 +51,7 @@ pub fn parse_sudoers_file(file_path: &Path, computer_name: &str) -> Result<Vec<E
                 processname: "sudo".to_string(),
                 commandline: Some(format!("Sudoers [line {}]: {}", line_idx + 1, trimmed)),
                 source_file: super::evidence_path(file_path),
+                ..Default::default()
             });
         } else if trimmed.starts_with("Defaults") && (trimmed.contains("env_keep") || trimmed.contains("!lecture")) {
             events.push(Event {
@@ -64,6 +65,7 @@ pub fn parse_sudoers_file(file_path: &Path, computer_name: &str) -> Result<Vec<E
                 processname: "sudo".to_string(),
                 commandline: Some(format!("Sudoers Defaults [line {}]: {}", line_idx + 1, trimmed)),
                 source_file: super::evidence_path(file_path),
+                ..Default::default()
             });
         }
     }

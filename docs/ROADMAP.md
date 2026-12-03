@@ -18,6 +18,8 @@ What is known to be missing or imperfect, in the order it is likely to matter. E
 
 ## Carving and images
 
+- **`$LogFile`.** The NTFS log is not read. Version 2.0 of it, which Windows 10 and later write, lays its records out in its own way (redo-only and undo-only records); it needs its own study before a name is taken from it.
+- **Deleted files beyond the persistence folders.** The change journal, the deleted `$MFT` records and the index slack are read for the Tasks, Startup and Group Policy script folders; a dropped binary elsewhere on the volume is not followed.
 - **Linux content carving** in free space once the ext4 journal has rotated.
 - **`--carve-unalloc`**: scan only unallocated clusters (`$Bitmap` on NTFS, group bitmaps on ext4) instead of the whole image.
 - **Dirty hives under memory pressure.** A dirty hive is replayed in memory and costs its size while its host is analysed. Writing the replayed copy to the staging folder and mapping it, as clean hives are mapped, would make a 1 GB `SOFTWARE` cost pages, not RAM.

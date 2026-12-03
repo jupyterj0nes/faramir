@@ -3,7 +3,7 @@
 <p align="center">
 <img src="https://img.shields.io/badge/Rust-stable-orange?logo=rust" alt="Rust">
 <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-blue" alt="Platform">
-<img src="https://img.shields.io/badge/tests-1130%20passing-brightgreen" alt="Tests">
+<img src="https://img.shields.io/badge/tests-1141%20passing-brightgreen" alt="Tests">
 <img src="https://img.shields.io/badge/license-AGPL--3.0-lightgrey" alt="License">
 </p>
 
@@ -36,7 +36,7 @@ It is the Rust successor of [Boromir](https://github.com/Alexgpsec/Persistence_B
 - **Rebuilds dirty hives.** Finds `.LOG1`/`.LOG2` wherever the collector left them, checks they belong to the hive, validates every entry and replays them, Windows 7 / 8 logs (old `DIRT` format) included. Verified byte for byte against `rla.exe`, and against the hive Windows 7 recovered itself. The hive reader is the [dirtyhive](https://github.com/jupyterj0nes/dirtyhive) crate, shared with the other tools of the family.
 - **52 Windows techniques**, each read from the hive it lives in: HKLM `SOFTWARE`/`SYSTEM`, every `NTUSER.DAT`, `DEFAULT` and `UsrClass.dat`, including `Wow6432Node` variants.
 - **Linux persistence**: cron, systemd, shell profiles, SSH, sudoers, PAM, udev, kernel modules, package hooks, `ld.so.preload` and live-process anomalies.
-- **Deleted persistence**: keys and values recovered from freed hive cells, plus anything that existed in a Volume Shadow Copy but is gone from the live volume. On ext4, the jbd2 journal gives back deleted crontabs, units and keys with their name, dates and content, and the previous content of files that were rewritten.
+- **Deleted persistence**: keys and values recovered from freed hive cells, also the ones merged into a larger free cell, plus anything that existed in a Volume Shadow Copy but is gone from the live volume. On NTFS, the scheduled tasks, Startup entries and Group Policy scripts that were deleted: from the `$MFT` record while it lasts, from the slack of the folder's index, and from the change journal (`$UsnJrnl`), which says when each one was created and when it was deleted. Every recovered row says how sure it is (`confidence`) and where it was found (`recovered_from`). On ext4, the jbd2 journal gives back deleted crontabs, units and keys with their name, dates and content, and the previous content of files that were rewritten.
 - **Carving, when you ask for it.** `--carve` scans the raw bytes of an image, a pagefile or a memory dump for whole registry hives that no file system points to any more, and runs every technique on them. Off by default; every finding it adds is tagged `carved`. The scanner and the hive-bin chain reader are the [blockcarve](https://github.com/jupyterj0nes/blockcarve) crate shared with masstin, allymacb and caarea.
 - **Every row flagged.** Two engines look at each finding: a catalogue of what known-bad persistence looks like (LOLBins fetching URLs, encoded PowerShell, `ld.so.preload`, reverse shells, system names outside their folders, scratch folders…) against what a stock Windows or Linux ships with, and a statistical test, the one masstin's graph-hunt uses, that asks how unusual the entry is compared with the rest of the run: on how many hosts it appears, how common its folder and its name are among its peers, whether it was written in a burst with other techniques. `--baseline <date>` makes everything before the date the reference and puts what came after to the test. Result: `significant`, `candidate`, `habitual`, `baseline` or `not_evaluated`, the same words masstin, caarea and allymacb write, with a 0 to 100 score and the reasons, each one saying whether a rule or the test spoke.
 - **One CSV timeline, 19 columns in [masstin](https://github.com/jupyterj0nes/masstin)'s verticals.** As wide as masstin's timeline, every faramir field in the same column as the masstin field that means the same thing (`timestamp` under `time_created`, `artifact` under `event_type`, `commandline` under `detail`, `source_file` under `log_filename`…), three `reserved_` columns where persistence has nothing to say, and the analysis tail the four tools share (`hunt`, `hunt_score`, `hunt_why` from the hunt, `verdict`, `notes` from the analyst). Persistence and lateral movement from the same case line up column by column, and each tool keeps a header that says what it is.
@@ -292,6 +292,7 @@ Hives are recognised by name **and** by header, so `bob_NTUSER.DAT`, `HOST-SOFTW
 | | `get-service-failure-command` | `FailureCommand` of every service | T1543.003 |
 | | `get-safe-boot-alternate-shell` | SafeBoot `AlternateShell` | T1547 |
 | **Removed** | `get-deleted-persistence` | Keys and values recovered from freed hive cells, placed back on their path and matched against the locations above | |
+| | *(automatic on images)* | Scheduled tasks, Startup entries and Group Policy scripts deleted from an NTFS volume: read from the `$MFT` record when its content is still there, named from the slack of the folder's index, and dated from the change journal (created, deleted, renamed away) | |
 | | *(automatic on images)* | Items present in a Volume Shadow Copy but gone from the live volume | |
 | | *(`--carve`)* | Every technique above, run on hives carved from the raw bytes of the image and absent from the live registry | |
 | | *(automatic on ext4 images)* | Linux files deleted or rewritten under the persistence surface, recovered through the jbd2 journal and run through the Linux techniques | |
@@ -367,9 +368,9 @@ One CSV, 19 columns: as wide as masstin's timeline, every faramir field in the s
 | 4 | `event_id` | `event_id` | `0` |
 | 5 | `state` | `logon_type` | How the entry was obtained: `live`, `deleted`, `removed_since_vss`, `carved`, `carved_deleted`, `previous_version` |
 | 6 | `target_username` | `target_user_name` | `System`, `User`, `root`, the account of the crontab or the SSH key |
-| 7 | `reserved_1` | `target_domain_name` | empty |
+| 7 | `confidence` | `target_domain_name` | How sure an entry that is not `live` is: `high`, `medium`, `low`; empty for `live` |
 | 8 | `processname` | `src_computer` | The image name: `updater.exe`, `run.sh`, `/usr/bin/snap` |
-| 9 | `reserved_2` | `src_ip` | empty |
+| 9 | `recovered_from` | `src_ip` | Where an entry that is not `live` was found: `hive_cell:0x9bc0b8`, `hive_free_space:0x3d3328`, `usn:0x22a7d6f0`, `mft_record:1234`, `i30_slack:1234`, `vss:0`, `carved:0x1f400000`; empty for `live` |
 | 10 | `subject_username` | `subject_user_name` | the same account |
 | 11 | `reserved_3` | `subject_domain_name` | empty |
 | 12 | `pid` | `logon_id` | The process id when the row is a running process (`linux:process:…`), `0` otherwise |
@@ -389,13 +390,13 @@ The three `reserved_` columns exist so the columns line up with masstin's (its d
 Quoting is masstin's: an empty event field is `""`, a value with a comma, a quote or a line break is quoted, the rest is bare, and the tail is bare when empty (`,,,,,`). Rows from a real Ubuntu triage and from the carving lab image:
 
 ```
-timestamp,computer,artifact,event_id,state,target_username,reserved_1,processname,reserved_2,subject_username,reserved_3,pid,commandline,source_file,hunt,hunt_score,hunt_why,verdict,notes
+timestamp,computer,artifact,event_id,state,target_username,confidence,processname,recovered_from,subject_username,reserved_3,pid,commandline,source_file,hunt,hunt_score,hunt_why,verdict,notes
 2026-10-28 16:04:46.000,leo-lnx01,linux:sudoers:nopasswd,0,live,root,"",sudo,"",%Leadership,"",0,Sudoers [line 55]: %Leadership   ALL=(ALL) NOPASSWD:ALL,/etc/sudoers,candidate,29,rule H2009 (medium): sudo without password for a user [T1548.003]; written after the baseline,,
 2022-01-08 20:02:36.000,leo-lnx01,linux:cron:system_job,0,live,root,"",test,"",root,"",0,System Cron: test -e /run/systemd/system || SERVICE_MODE=1 /usr/lib/x86_64-linux-gnu/e2fsprogs/e2scrub_all_cron,/etc/cron.d/e2scrub_all,habitual,0,stock Linux entry; on the clean reference hosts,,
 2026-10-28 14:40:23.000,leo-lnx01,linux:ssh:authorized_key,0,live,analyst,"",sshd,"",analyst,"",0,SSH Key (ssh-rsa) Comment: analyst@workstation01,/home/analyst/.ssh/authorized_keys,candidate,0,written after the baseline,,
 2026-11-05 09:07:31.000,carvelab,windows:persistence:group_policy_script,0,live,System,"",gpo_startup.ps1,"",System,"",0,C:\carvetest\gpo_startup.ps1 -lab,partition_0\Windows\System32\GroupPolicy\Machine\Scripts\scripts.ini [Startup],significant,33,rule H1009 (high): Script run from a user-writable folder [T1059],,
-2026-10-28 21:06:50.258,carvelab,windows:persistence:deleted:registry_run_key,0,deleted,User,"",Run,"",User,"",0,Run,partition_0\Users\bob_NTUSER.DAT:deleted key Software\Microsoft\Windows\CurrentVersion\Run,candidate,20,rule H3014 (low): No longer present on the live system [T1070]; deleted,,
-2026-10-29 01:57:39.387,carvelab,windows:persistence:removed_since_vss:registry_run_key,0,removed_since_vss,User,"",faramir_canary_20261029015739.exe,"",User,"",0,C:\carvetest\faramir_canary_20261029015739.exe,"VSS snapshot created 2026-10-29 01:57:43 UTC, gone from live volume: partition_0_vss_0\Users\mallory_NTUSER.DAT",candidate,41,rule H3013 (low): Random-looking or tiny file name [T1036]; rule H3014 (low): No longer present on the live system [T1070]; removed since VSS,,
+2026-10-28 21:06:50.258,carvelab,windows:persistence:deleted:registry_run_key,0,deleted,User,high,Run,hive_cell:0x2a5e0,User,"",0,Run,partition_0\Users\bob_NTUSER.DAT:deleted key Software\Microsoft\Windows\CurrentVersion\Run,candidate,20,rule H3014 (low): No longer present on the live system [T1070]; deleted,,
+2026-10-29 01:57:39.387,carvelab,windows:persistence:removed_since_vss:registry_run_key,0,removed_since_vss,User,high,faramir_canary_20261029015739.exe,vss:0,User,"",0,C:\carvetest\faramir_canary_20261029015739.exe,"VSS snapshot created 2026-10-29 01:57:43 UTC, gone from live volume: partition_0_vss_0\Users\mallory_NTUSER.DAT",candidate,41,rule H3013 (low): Random-looking or tiny file name [T1036]; rule H3014 (low): No longer present on the live system [T1070]; removed since VSS,,
 ```
 
 ## Diagnostics
@@ -422,7 +423,11 @@ The catalogue is in `src/errors.rs`: `1xxx` system, `2xxx` ingestion, `3xxx` Win
 
 **Right hive, right root.** Each technique declares the registry root its paths belong to. A Run key is read from `NTUSER.DAT` as `SOFTWARE\Microsoft\...` and from the `SOFTWARE` hive as `Microsoft\...`, never the other way round. A hive of unknown kind is tried against every root.
 
-**Deleted cells.** When a key or value is deleted, Windows only flips the sign of its cell size. Faramir walks every hive bin with its own bounds-checked parser, puts deleted keys back on their path through the parent chain, and reports the ones under a persistence location, plus orphan values whose data looks like a command line.
+**Deleted cells.** When a key or value is deleted, Windows only flips the sign of its cell size. Faramir walks every hive bin with its own bounds-checked parser, puts deleted keys back on their path through the parent chain, and reports the ones under a persistence location, plus orphan values whose data looks like a command line. A free cell is read whole: neighbours that are freed are merged into one, and what was a key or a value keeps its bytes inside it. What is found there passes stricter checks and is `medium`: such a key comes back by its path and its time alone, because the list that tied its values to it may have been another key's since, and its values come back as values of no known key. Text is read from every type that holds it: the strings of a `REG_MULTI_SZ`, and the paths inside the binary actions of a deleted task (`low`).
+
+**Files that are gone (NTFS).** A scheduled task, a Startup entry or a Group Policy script is a file, and deleting it leaves three traces. Its `$MFT` record, until it is used again: the name, the times and, while the clusters are free or when the file fitted in the record, the content, which is then read by the technique that reads such files. Its name in the slack of the folder's index (`$I30`), with the times the index had. And the records of the change journal (`$UsnJrnl`), the one place that says when it was deleted: a file created and removed is two rows, each at its own time. The part of the journal that is no longer on the disk is skipped, not read as zeros.
+
+**How sure a recovered row is.** `confidence` is `high` when the structure proves itself and all it needs is around it (a deleted key that is still a cell of its own under a path that reaches the root, a record of the change journal under a directory that is still that directory, a deleted file with its record and its content, a shadow copy), `medium` when part of what is around it is lost (a key inside a free cell, a path that no longer reaches the root, a value of no key, a file name with no content, a carved hive) and `low` for text read out of bytes with no structure of their own. `recovered_from` is where it was found, as `<kind>:<place>`, so the bytes can be looked at again. A date on a recovered row is the date the copy carries, not the date it was deleted, unless the row says so.
 
 **Shadow copies.** Every snapshot of an NTFS partition goes through the same extraction as the live volume. A finding that exists only in a snapshot is reported once, with the snapshot's creation time.
 

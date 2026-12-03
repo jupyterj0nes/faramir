@@ -181,6 +181,9 @@ pub fn partition_dir_name(part_idx: usize, vss_store: Option<usize>) -> String {
     }
 }
 
+/// Folder of a staged volume that holds its scheduled tasks (`Windows\System32\Tasks`).
+pub const STAGED_TASKS_DIR: &str = "System32_Tasks";
+
 /// Sidecar written next to the artifacts of a shadow copy.
 pub const VSS_INFO_FILE: &str = "VSS_INFO.txt";
 
@@ -295,7 +298,7 @@ fn stage_windows(fs: &dyn FileSystem, part_dir: &Path) -> usize {
     }
 
     // the scheduled tasks (Windows\System32\Tasks)
-    total += copy_tree(fs, "/Windows/System32/Tasks", &part_dir.join("System32_Tasks"), 0);
+    total += copy_tree(fs, "/Windows/System32/Tasks", &part_dir.join(STAGED_TASKS_DIR), 0);
 
     // machine-wide Startup folder, Group Policy scripts, browser policy files
     let machine_trees: &[&[&str]] = &[
@@ -391,6 +394,19 @@ pub fn unpack_disk_image(image_path: &Path, dest_staging: &Path, silent: bool) -
                 let count = stage_windows(fs_of, &out_dir.join(partition_dir_name(n, None)));
                 total += count;
                 log_message(silent, &format!("  ├─ Partition {}: extracted {} artifacts (hives, tasks, startup, browser profiles)", n + 1, count));
+                // what the volume still says of persistence files that are gone
+                let traces_dir = format!("{}{}", partition_dir_name(n, None), crate::windows::traces::TRACES_SUFFIX);
+                let t = crate::windows::traces::stage(fs_of, &out_dir.join(traces_dir));
+                total += t.with_content;
+                if t.total() > 0 {
+                    log_message(
+                        silent,
+                        &format!(
+                            "  │    files that are gone: {} deleted $MFT record(s) ({} with content), {} name(s) left in folder indexes, {} row(s) from {} change-journal record(s)",
+                            t.records, t.with_content, t.slack_names, t.journal, t.journal_records
+                        ),
+                    );
+                }
             }
             MountSource::Snapshot { volume, snapshot } => {
                 let n = windows_number(volume.index);

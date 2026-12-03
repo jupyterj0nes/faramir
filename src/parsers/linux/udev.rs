@@ -54,6 +54,7 @@ pub fn parse_udev_rule_file(file_path: &Path, computer_name: &str) -> Result<Vec
                 processname: proc_name,
                 commandline: Some(format!("Udev [line {}]: {}", line_idx + 1, trimmed)),
                 source_file: super::evidence_path(file_path),
+                ..Default::default()
             });
         }
     }

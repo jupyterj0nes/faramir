@@ -21,6 +21,7 @@ fn ev(host: &str, artifact: &str, cmd: &str, ts: &str) -> Event {
         processname: String::new(),
         commandline: Some(cmd.into()),
         source_file: "where".into(),
+        ..Default::default()
     }
 }
 
@@ -121,7 +122,7 @@ fn cli_writes_nineteen_columns_in_masstins_verticals_and_flags_the_cron_backdoor
     assert!(stdout.contains("Hunt:"), "{stdout}");
     let h = header(&out);
     assert_eq!(h.len(), 19);
-    assert_eq!(h.join(","), "timestamp,computer,artifact,event_id,state,target_username,reserved_1,processname,reserved_2,subject_username,reserved_3,pid,commandline,source_file,hunt,hunt_score,hunt_why,verdict,notes", "faramir's names, masstin's 19 verticals");
+    assert_eq!(h.join(","), "timestamp,computer,artifact,event_id,state,target_username,confidence,processname,recovered_from,subject_username,reserved_3,pid,commandline,source_file,hunt,hunt_score,hunt_why,verdict,notes", "faramir's names, masstin's 19 verticals");
     assert_eq!(std::fs::read_to_string(&out).unwrap().lines().next().unwrap(), h.join(","), "header written bare");
     let rows = csv_rows(&out);
     assert!(!rows.is_empty());

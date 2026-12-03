@@ -60,6 +60,7 @@ pub fn parse_apt_hook_file(file_path: &Path, computer_name: &str) -> Result<Vec<
                 processname: proc_name,
                 commandline: Some(format!("APT Hook [line {}]: {}", line_idx + 1, trimmed)),
                 source_file: super::evidence_path(file_path),
+                ..Default::default()
             });
         }
     }

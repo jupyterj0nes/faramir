@@ -112,6 +112,12 @@ pub fn fold_vss_findings(findings: Vec<Persistence>) -> Vec<Persistence> {
         };
         let mut tagged = p.clone();
         tagged.source = tag;
+        // a snapshot is a whole volume as it was: what is read from it is as sure as live
+        tagged.confidence = crate::csv_out::CONFIDENCE_HIGH.to_string();
+        tagged.recovered_from = match &snap {
+            Some(s) => format!("vss:{}", s.store),
+            None => "vss:?".to_string(),
+        };
         tagged.path = format!("VSS snapshot created {created}, gone from live volume: {}", p.path);
         match seen_removed.get(&id) {
             Some(&idx) => {

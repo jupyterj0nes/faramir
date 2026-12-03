@@ -131,6 +131,7 @@ impl From<&Row> for Event {
             processname: r.7.clone(),
             commandline: r.8.clone(),
             source_file: r.9.clone(),
+            ..Default::default()
         }
     }
 }
@@ -437,6 +438,7 @@ mod tests {
             processname: "x.exe".into(),
             commandline: Some(cmd.into()),
             source_file: "SOFTWARE".into(),
+            ..Default::default()
         }
     }
 

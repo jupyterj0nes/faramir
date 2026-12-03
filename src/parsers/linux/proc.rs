@@ -69,6 +69,7 @@ pub fn parse_running_processes_file(file_path: &Path, computer_name: &str) -> Re
                         processname: target.split_whitespace().next().unwrap_or(target).to_string(),
                         commandline: Some(format!("Executing Binary Link: {}", target)),
                         source_file: super::evidence_path(file_path),
+                        ..Default::default()
                     });
                 }
             }

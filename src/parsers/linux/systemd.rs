@@ -92,6 +92,7 @@ pub fn parse_systemd_service(file_path: &Path, computer_name: &str) -> Result<Ve
             processname: proc_name,
             commandline: Some(format!("Systemd Unit: {} (Desc: {}, Exec: {})", filename, description, exec)),
             source_file: super::evidence_path(file_path),
+            ..Default::default()
         });
     }
 
@@ -175,6 +176,7 @@ pub fn parse_systemd_timer(file_path: &Path, computer_name: &str) -> Result<Vec<
         processname: target.clone(),
         commandline: Some(format!("Systemd Timer: {} -> {} ({})", filename, target, schedule)),
         source_file: super::evidence_path(file_path),
+        ..Default::default()
     }])
 }
 
@@ -249,6 +251,7 @@ pub fn parse_systemd_socket_or_path(file_path: &Path, computer_name: &str) -> Re
         processname: filename.to_string(),
         commandline: Some(format!("Systemd Activation [{}]: {}", filename, trigger)),
         source_file: super::evidence_path(file_path),
+        ..Default::default()
     }])
 }
 
@@ -281,5 +284,6 @@ pub fn parse_systemd_generator(file_path: &Path, computer_name: &str) -> Result<
         processname: filename.to_string(),
         commandline: Some(format!("Systemd Generator Executable: {}", super::evidence_path(file_path))),
         source_file: super::evidence_path(file_path),
+        ..Default::default()
     }])
 }

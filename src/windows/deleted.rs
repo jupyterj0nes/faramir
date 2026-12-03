@@ -7,6 +7,18 @@
 //! rebuilds the path of each deleted key through the parent chain, and reports
 //! the ones that live under a persistence location, plus orphan deleted values
 //! whose data looks like a command line.
+//!
+//! A free cell is read whole: the keys and values that were merged into it,
+//! or left behind when part of it was used again, are recovered too and said
+//! to be less certain (`medium`). A key found that way comes back by its path
+//! and its time alone (the list that tied its values to it may have been
+//! another key's since), so it is a row only when it is itself an entry of a
+//! persistence location (a service, a debugger target), and its values are
+//! rows as values of no known key. Text is taken from every type that holds
+//! it: `REG_SZ`, `REG_EXPAND_SZ`, each string of a `REG_MULTI_SZ`, and the
+//! paths a `REG_BINARY` carries (the actions of a scheduled task in
+//! `TaskCache`), which are `low`: they are read out of bytes with no
+//! structure of their own.
 
 use std::path::Path;
 
@@ -30,6 +42,8 @@ pub struct RawKey {
     pub values_count: u32,
     pub values_list: u32,
     pub is_root: bool,
+    /// Found inside a free cell, not as a cell of its own.
+    pub interior: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,8 +52,14 @@ pub struct RawValue {
     pub allocated: bool,
     pub name: String,
     pub data_type: u32,
-    /// Text of a `REG_SZ` / `REG_EXPAND_SZ` value.
+    /// Text of the value: a `REG_SZ` / `REG_EXPAND_SZ`, the strings of a
+    /// `REG_MULTI_SZ` joined with ` | `, the paths found in a `REG_BINARY`
+    /// joined with ` ; `.
     pub data: Option<String>,
+    /// Found inside a free cell, not as a cell of its own.
+    pub interior: bool,
+    /// The text was read out of binary data.
+    pub from_binary: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,8 +80,9 @@ pub struct DeletedScan {
     pub orphan_values: Vec<RawValue>,
 }
 
-fn key_from(k: blockcarve::hive_cells::RawKey) -> RawKey {
+fn key_from(k: blockcarve::hive_cells::RawKey, interior: bool) -> RawKey {
     RawKey {
+        interior,
         offset: k.offset,
         allocated: k.allocated,
         name: k.name,
@@ -73,10 +94,48 @@ fn key_from(k: blockcarve::hive_cells::RawKey) -> RawKey {
     }
 }
 
-fn value_from(v: blockcarve::hive_cells::RawValue) -> RawValue {
-    use blockcarve::hive_cells::{REG_EXPAND_SZ, REG_SZ};
-    let data = if matches!(v.data_type, REG_SZ | REG_EXPAND_SZ) { v.text() } else { None };
-    RawValue { offset: v.offset, allocated: v.allocated, name: v.name, data_type: v.data_type, data }
+fn value_from(v: blockcarve::hive_cells::RawValue, interior: bool) -> RawValue {
+    use blockcarve::hive_cells::{REG_BINARY, REG_EXPAND_SZ, REG_MULTI_SZ, REG_SZ};
+    let (data, from_binary) = match v.data_type {
+        REG_SZ | REG_EXPAND_SZ => (v.text(), false),
+        REG_MULTI_SZ => (v.text().map(|t| t.replace('|', " | ")), false),
+        REG_BINARY => (v.data.as_deref().and_then(binary_paths), true),
+        _ => (None, false),
+    };
+    RawValue { offset: v.offset, allocated: v.allocated, name: v.name, data_type: v.data_type, data, interior, from_binary }
+}
+
+/// Paths and command lines found as UTF-16 text inside binary data, joined
+/// with ` ; `; `None` when it holds none. The actions of a scheduled task are
+/// kept this way in `TaskCache`.
+pub fn binary_paths(data: &[u8]) -> Option<String> {
+    let mut found: Vec<String> = Vec::new();
+    let mut run: Vec<u16> = Vec::new();
+    let flush = |run: &mut Vec<u16>, found: &mut Vec<String>| {
+        if run.len() >= 6 {
+            let text = String::from_utf16_lossy(run);
+            if looks_executable(&text) && !found.contains(&text) && found.len() < 8 {
+                found.push(text);
+            }
+        }
+        run.clear();
+    };
+    // both alignments: the text of a blob starts where its header ends
+    for start in 0..2usize.min(data.len()) {
+        for c in data[start..].chunks_exact(2) {
+            let u = u16::from_le_bytes([c[0], c[1]]);
+            if (0x20..0x7f).contains(&u) || (0xa0..0xd800).contains(&u) {
+                run.push(u);
+                if run.len() > 1024 {
+                    flush(&mut run, &mut found);
+                }
+            } else {
+                flush(&mut run, &mut found);
+            }
+        }
+        flush(&mut run, &mut found);
+    }
+    (!found.is_empty()).then(|| found.join(" ; "))
 }
 
 /// Bounds-checked view over a hive's bytes. The cell walker is
@@ -125,6 +184,7 @@ impl HiveImage {
     /// Walk every hive bin and classify its cells.
     pub fn scan(&self) -> DeletedScan {
         let s = self.image().scan();
+        let inside = s.interior;
         DeletedScan {
             bins: s.bins,
             cells: s.cells,
@@ -132,9 +192,19 @@ impl HiveImage {
             deleted_keys: s
                 .deleted_keys
                 .into_iter()
-                .map(|dk| DeletedKey { key: key_from(dk.key), path: dk.path, values: dk.values.into_iter().map(value_from).collect() })
+                .map(|dk| {
+                    let interior = inside.contains(&dk.key.offset);
+                    DeletedKey { key: key_from(dk.key, interior), path: dk.path, values: dk.values.into_iter().map(|v| value_from(v, interior)).collect() }
+                })
                 .collect(),
-            orphan_values: s.orphan_values.into_iter().map(value_from).collect(),
+            orphan_values: s
+                .orphan_values
+                .into_iter()
+                .map(|v| {
+                    let interior = inside.contains(&v.offset);
+                    value_from(v, interior)
+                })
+                .collect(),
         }
     }
 }
@@ -178,13 +248,22 @@ fn path_under(path: &str, root: &str) -> bool {
 
 /// Which technique a deleted key path belongs to, for a hive of `kind`.
 pub fn classify_deleted_path(path: &str, kind: HiveKind) -> Option<(TechniqueId, &'static str)> {
+    locate_deleted_path(path, kind).map(|(id, access, _)| (id, access))
+}
+
+/// The technique a deleted key path belongs to, the access it gives and how
+/// many keys below the persistence location the key is: 0 for the location
+/// itself, 1 for an entry of it (`Services\EvilSvc`), more for what is inside
+/// an entry.
+pub fn locate_deleted_path(path: &str, kind: HiveKind) -> Option<(TechniqueId, &'static str, usize)> {
     let path = path.strip_prefix("?\\").unwrap_or(path);
+    let below = |rest: &str, root: &str| rest[root.len()..].split('\\').filter(|c| !c.is_empty()).count();
     if kind == HiveKind::System || kind == HiveKind::Unknown {
         if let Some(rel) = strip_control_set(path) {
             // the longest location that holds it: `Session Manager\Environment` is not
             // `Session Manager`
-            if let Some((_, id)) = SYSTEM_LOCATIONS.iter().filter(|(loc, _)| path_under(rel, loc)).max_by_key(|(loc, _)| loc.len()) {
-                return Some((*id, "System"));
+            if let Some((loc, id)) = SYSTEM_LOCATIONS.iter().filter(|(loc, _)| path_under(rel, loc)).max_by_key(|(loc, _)| loc.len()) {
+                return Some((*id, "System", below(rel, loc)));
             }
         }
     }
@@ -202,7 +281,7 @@ pub fn classify_deleted_path(path: &str, kind: HiveKind) -> Option<(TechniqueId,
             }
         }
     }
-    best.map(|(_, id, access)| (id, access))
+    best.map(|(root_len, id, access)| (id, access, path[root_len..].split('\\').filter(|c| !c.is_empty()).count()))
 }
 
 /// Techniques rooted at a wide subtree (`Microsoft\Office`, `Classes`) only
@@ -229,15 +308,41 @@ fn looks_executable(data: &str) -> bool {
     ext.iter().any(|e| d.contains(e)) || (d.contains(":\\") && d.len() > 4)
 }
 
+/// Where a recovered cell was: a free cell of its own, or the inside of one.
+fn cell_place(offset: u32, interior: bool) -> String {
+    format!("{}:{offset:#x}", if interior { "hive_free_space" } else { "hive_cell" })
+}
+
+/// How sure a recovered key is: `high` when it is still a cell of its own and
+/// its path reaches the root, `medium` otherwise; `low` for text read out of
+/// binary data.
+fn key_confidence(dk: &DeletedKey, from_binary: bool) -> &'static str {
+    use crate::csv_out::{CONFIDENCE_HIGH, CONFIDENCE_LOW, CONFIDENCE_MEDIUM};
+    if from_binary {
+        CONFIDENCE_LOW
+    } else if dk.key.interior || dk.path.starts_with("?\\") {
+        CONFIDENCE_MEDIUM
+    } else {
+        CONFIDENCE_HIGH
+    }
+}
+
 /// Deleted persistence found in one hive, as findings.
 pub fn findings_for_hive(info: &HiveInfo, scan: &DeletedScan) -> Vec<Persistence> {
     let origin = info.path.to_string_lossy().to_string();
     let mut out = Vec::new();
     for dk in &scan.deleted_keys {
-        let Some((id, access)) = classify_deleted_path(&dk.path, info.kind) else { continue };
+        let Some((id, access, below)) = locate_deleted_path(&dk.path, info.kind) else { continue };
         let ts = filetime_to_string(dk.key.timestamp_filetime);
+        let place = cell_place(dk.key.offset, dk.key.interior);
         let strings: Vec<&RawValue> = dk.values.iter().filter(|v| v.data.as_deref().is_some_and(|d| !d.trim().is_empty())).collect();
         if strings.is_empty() {
+            // A key with nothing to run in it is a row by its name alone. One found
+            // inside a free cell is that only when it is an entry of the location (a
+            // service, a debugger target): what is deeper is the inside of an entry.
+            if dk.key.interior && below != 1 {
+                continue;
+            }
             out!("\t[deleted key] {}", dk.path);
             out.push(Persistence {
                 timestamp: ts,
@@ -247,6 +352,8 @@ pub fn findings_for_hive(info: &HiveInfo, scan: &DeletedScan) -> Vec<Persistence
                 access_gained: access.to_string(),
                 source: SOURCE_DELETED.to_string(),
                 origin: origin.clone(),
+                confidence: key_confidence(dk, false).to_string(),
+                recovered_from: place.clone(),
             });
             continue;
         }
@@ -261,12 +368,15 @@ pub fn findings_for_hive(info: &HiveInfo, scan: &DeletedScan) -> Vec<Persistence
                 access_gained: access.to_string(),
                 source: SOURCE_DELETED.to_string(),
                 origin: origin.clone(),
+                confidence: key_confidence(dk, v.from_binary).to_string(),
+                recovered_from: place.clone(),
             });
         }
     }
     for v in &scan.orphan_values {
         let Some(data) = &v.data else { continue };
-        if !looks_executable(data) {
+        // (text read out of binary data is taken only where a key says what it is)
+        if v.from_binary || !looks_executable(data) {
             continue;
         }
         out!("\t[deleted value] {} = {}", v.name, data);
@@ -278,6 +388,9 @@ pub fn findings_for_hive(info: &HiveInfo, scan: &DeletedScan) -> Vec<Persistence
             access_gained: "Unknown".to_string(),
             source: SOURCE_DELETED.to_string(),
             origin: origin.clone(),
+            // a value of no key: what it ran is there, where it ran from is not
+            confidence: if v.from_binary { crate::csv_out::CONFIDENCE_LOW } else { crate::csv_out::CONFIDENCE_MEDIUM }.to_string(),
+            recovered_from: cell_place(v.offset, v.interior),
         });
     }
     out

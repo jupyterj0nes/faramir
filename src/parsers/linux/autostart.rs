@@ -84,5 +84,6 @@ pub fn parse_xdg_desktop_file(file_path: &Path, computer_name: &str) -> Result<V
         processname: proc_name,
         commandline: Some(format!("XDG Autostart: {} ({}) -> {}", filename, name, exec)),
         source_file: super::evidence_path(file_path),
+        ..Default::default()
     }])
 }

@@ -16,6 +16,7 @@ fn p(technique: &str, value: &str, path: &str) -> Persistence {
         access_gained: "System".into(),
         source: String::new(),
         origin: String::new(),
+        ..Default::default()
     }
 }
 

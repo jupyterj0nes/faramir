@@ -14,6 +14,7 @@ pub mod diag;
 pub mod extra;
 pub mod hives;
 pub mod techniques;
+pub mod traces;
 pub mod txlog;
 pub mod vss;
 
@@ -139,6 +140,8 @@ pub fn persistence_to_event_in(p: &Persistence, computer_name: &str, root: Optio
         processname,
         commandline: Some(p.value.clone()),
         source_file: source_file_of(p, root),
+        confidence: p.confidence.clone(),
+        recovered_from: p.recovered_from.clone(),
     }
 }
 

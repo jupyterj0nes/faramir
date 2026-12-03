@@ -1002,6 +1002,7 @@ impl KnownGood {
                     processname: String::new(),
                     commandline: Some(cmd.to_string()),
                     source_file: ci_parent.and_then(|c| rec.get(c)).unwrap_or("").to_string(),
+                    ..Default::default()
                 };
                 let row = super::normalize::normalize(0, &e);
                 into.insert(row.canon);
@@ -1030,6 +1031,7 @@ mod tests {
             processname: String::new(),
             commandline: Some(cmd.into()),
             source_file: location.into(),
+            ..Default::default()
         };
         normalize(0, &e)
     }

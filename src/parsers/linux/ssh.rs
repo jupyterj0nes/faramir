@@ -82,6 +82,7 @@ pub fn parse_ssh_authorized_keys(file_path: &Path, computer_name: &str) -> Resul
                 processname: "sshd".to_string(),
                 commandline: Some(details),
                 source_file: super::evidence_path(file_path),
+                ..Default::default()
             });
         } else {
             // one line that is not a key must not hide the keys of the file
@@ -144,6 +145,7 @@ pub fn parse_sshd_config(file_path: &Path, computer_name: &str) -> Result<Vec<Ev
                 processname: tokens.get(1).unwrap_or(&"sshd").to_string(),
                 commandline: Some(format!("sshd_config [line {}]: AuthorizedKeysCommand {}", line_idx + 1, val)),
                 source_file: super::evidence_path(file_path),
+                ..Default::default()
             });
         } else if key.eq_ignore_ascii_case("ForceCommand") && !val.eq_ignore_ascii_case("none") {
             events.push(Event {
@@ -157,6 +159,7 @@ pub fn parse_sshd_config(file_path: &Path, computer_name: &str) -> Result<Vec<Ev
                 processname: tokens.get(1).unwrap_or(&"sshd").to_string(),
                 commandline: Some(format!("sshd_config [line {}]: ForceCommand {}", line_idx + 1, val)),
                 source_file: super::evidence_path(file_path),
+                ..Default::default()
             });
         }
     }
