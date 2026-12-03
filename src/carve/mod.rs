@@ -1,12 +1,14 @@
 //! Registry carving from raw bytes: disk images, pagefiles, memory dumps,
 //! any blob. Opt-in (`--carve`), never part of the default run, and every
-//! finding it produces is tagged `carved`.
+//! finding it produces is tagged `carved`. The same pass collects the event
+//! log chunks that are in no log any more ([`evtx`]).
 //!
 //! The scan engine, the guarded block sources and the hive-bin chain reader
 //! come from the `blockcarve` crate shared with masstin, allymacb and caarea;
 //! the registry side ([`hive`]) keeps faramir's header type, error codes and
 //! sidecars.
 
+pub mod evtx;
 pub mod fold;
 pub mod hive;
 pub mod scan;
@@ -100,11 +102,17 @@ fn progress_bar(size: u64) -> ProgressBar {
 /// `known` holds fingerprints of hives already obtained by other means
 /// (file system, shadow copies); identical copies are reported and skipped.
 pub fn carve_hives(src: &mut dyn BlockSource, out_dir: &Path, known: &HashSet<String>) -> CarveReport {
+    carve_all(src, out_dir, known, None)
+}
+
+/// [`carve_hives`], and in the same pass every event log chunk goes to `logs`.
+pub fn carve_all(src: &mut dyn BlockSource, out_dir: &Path, known: &HashSet<String>, mut logs: Option<&mut evtx::Harvest>) -> CarveReport {
     let label = src.label().to_string();
     let mut report = CarveReport { source: label.clone(), out_dir: out_dir.to_path_buf(), ..Default::default() };
     let mut seen: HashSet<String> = HashSet::new();
     let pb = progress_bar(src.size());
-    let cfg = scan::ScanConfig { window: hive::WINDOW, ..Default::default() };
+    let cfg = scan::ScanConfig { window: hive::WINDOW.max(blockcarve::evtx::CHUNK_SIZE), ..Default::default() };
+    let mut log_chunks = 0usize;
 
     let mut hives: Vec<CarvedHive> = Vec::new();
     let mut rejected_headers = 0usize;
@@ -113,7 +121,15 @@ pub fn carve_hives(src: &mut dyn BlockSource, out_dir: &Path, known: &HashSet<St
     let mut matches_extracted = 0usize;
     let mut truncated = 0usize;
 
-    let mut on_hit = |src: &mut dyn BlockSource, offset: u64, window: &[u8]| -> scan::HitAction {
+    let mut on_hit = |src: &mut dyn BlockSource, offset: u64, window: &[u8], which: usize| -> scan::HitAction {
+        if which == 1 {
+            // an event log chunk: nothing of a hive is inside one that verifies
+            if logs.as_deref_mut().is_some_and(|h| h.offer(offset, window)) {
+                log_chunks += 1;
+                return scan::HitAction::SkipTo(offset + blockcarve::evtx::CHUNK_SIZE as u64);
+            }
+            return scan::HitAction::Continue;
+        }
         let header = match hive::validate_base_block(window, offset, &label) {
             Ok(h) => h,
             Err(e) => {
@@ -165,8 +181,10 @@ pub fn carve_hives(src: &mut dyn BlockSource, out_dir: &Path, known: &HashSet<St
     };
     let mut on_progress = |offset: u64, _size: u64| pb.set_position(offset);
 
-    let stats = scan::scan_signatures(src, &cfg, hive::REGF_MAGIC, &mut on_hit, &mut on_progress);
+    let mut stats = scan::scan_many(src, &cfg, &[hive::REGF_MAGIC, blockcarve::evtx::CHUNK_MAGIC], &mut on_hit, &mut on_progress);
     pb.finish_and_clear();
+    // `signatures` is what the summary calls regf signatures
+    stats.signatures = stats.signatures.saturating_sub(log_chunks);
 
     report.hives = hives;
     report.stats = stats;
@@ -181,8 +199,13 @@ pub fn carve_hives(src: &mut dyn BlockSource, out_dir: &Path, known: &HashSet<St
 
 /// Open `path` and carve it. Errors opening the source are recorded and yield an empty report.
 pub fn carve_path(path: &Path, out_dir: &Path, known: &HashSet<String>) -> CarveReport {
+    carve_path_with(path, out_dir, known, None)
+}
+
+/// [`carve_path`], collecting the event log chunks too.
+pub fn carve_path_with(path: &Path, out_dir: &Path, known: &HashSet<String>, logs: Option<&mut evtx::Harvest>) -> CarveReport {
     match open_source(path) {
-        Ok(mut src) => carve_hives(&mut *src, out_dir, known),
+        Ok(mut src) => carve_all(&mut *src, out_dir, known, logs),
         Err(e) => {
             diag::record(e);
             CarveReport { source: path.display().to_string(), out_dir: out_dir.to_path_buf(), ..Default::default() }

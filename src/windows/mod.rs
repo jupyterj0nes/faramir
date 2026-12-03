@@ -11,6 +11,7 @@ macro_rules! out {
 
 pub mod deleted;
 pub mod diag;
+pub mod eventlog;
 pub mod extra;
 pub mod hives;
 pub mod techniques;

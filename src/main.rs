@@ -166,7 +166,15 @@ struct Args {
     /// Also carve registry hives out of the raw bytes of every disk image, and
     /// of plain files given with -f that are not hives (pagefile, memory dump,
     /// unallocated-space dump). Reads the whole image; off by default. Every
-    /// finding it produces is tagged "carved".
+    /// finding it produces is tagged "carved". The same pass reads the event
+    /// log chunks that are in no log any more (a log that was cleared, a log
+    /// file that was deleted) and adds the persistence events in them: a
+    /// service installed (7045, 4697), a task created, updated or deleted
+    /// (4698, 4702, 4699; 106, 140, 141 of the scheduler, which name the task
+    /// only) and a WMI consumer bound to a filter (5861; Sysmon 19, 20, 21).
+    /// Their recovered_from is evtx:<offset of the chunk>:<record id>. With an
+    /// action other than all, get-windows-services or get-scheduled-tasks the
+    /// chunks are not read.
     #[arg(long = "carve")]
     carve: bool,
 
@@ -460,9 +468,41 @@ fn carve_and_process(
     }
     let known = extracted.map(carve::fingerprints_under).unwrap_or_default();
     let carved_dir = staging.join("carved");
-    let report = carve::carve_path(source, &carved_dir, &known);
+    // the event log chunks that are in no log any more are collected in the same pass,
+    // when what is asked for can come out of them
+    let log_technique = match action {
+        Action::All => Some(None),
+        Action::GetWindowsServices => Some(Some(windows::techniques::TechniqueId::WindowsServices.label())),
+        Action::GetScheduledTasks => Some(Some(windows::techniques::TechniqueId::ScheduledTasks.label())),
+        _ => None,
+    };
+    let mut logs = log_technique.map(|_| carve::evtx::Harvest::new(&carved_dir, carve::evtx::live_logs_of_image(source)));
+    let report = carve::carve_path_with(source, &carved_dir, &known, logs.as_mut());
     if !silent {
         println!("  └─ {}", carve::summary_line(&report));
+    }
+    if let (Some(harvest), Some(only)) = (logs, log_technique) {
+        let logged = harvest.read(&source.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), only);
+        if !silent {
+            println!("  └─ {}", logged.summary_line());
+        }
+        if let Some(why) = &logged.failed {
+            diag::record(faramir::errors::FaramirError::CarveReadError(format!("{}: the event log chunks could not be read: {why}", source.display())));
+        }
+        for offset in &logged.unreadable {
+            diag::record(faramir::errors::FaramirError::CarveReadError(format!("{}: event log chunk at {offset:#x} could not be read (left out)", source.display())));
+        }
+        if logged.over_limit > 0 {
+            diag::record(faramir::errors::FaramirError::CarveReadError(format!(
+                "{}: {} event log chunk(s) not read: more than {} hold persistence events",
+                source.display(),
+                logged.over_limit,
+                carve::evtx::MAX_CHUNKS
+            )));
+        }
+        for p in &logged.findings {
+            all_events.push(windows::persistence_to_event_in(p, hostname, Some(&carved_dir)));
+        }
     }
     if report.hives.is_empty() {
         return;
@@ -999,6 +1039,12 @@ fn install_panic_hook() {
 }
 
 fn main() -> Result<()> {
+    // started by faramir itself to read event log chunks found in raw bytes: a chunk
+    // that is not what it claims can end the process, and this one may end
+    if let Some(path) = std::env::var_os(windows::eventlog::CHILD_ENV) {
+        let from = std::env::var(windows::eventlog::CHILD_FROM_ENV).ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+        std::process::exit(windows::eventlog::child_main(Path::new(&path), from));
+    }
     // started with a double click (a console of its own and nothing asked for): the window
     #[cfg(all(feature = "ui", windows))]
     if std::env::args_os().len() == 1 && own_console() {

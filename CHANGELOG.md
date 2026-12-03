@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### `--carve` reads the event log chunks that are in no log any more
+
+- **A log that is cleared leaves its chunks where they were.** Each 64 KiB chunk carries two checksums and all it takes to read its records, so the pass that looks for hives now also keeps every chunk that verifies, that is not a chunk of a log still on the volume and that can hold one of the events Windows writes when a persistence is put in place. They become rows tagged `carved`, at the time of the event, with `recovered_from` `evtx:<offset of the chunk>:<record id>`:
+  - a service installed: 7045 of the Service Control Manager and 4697 of the audit trail, with its image, start type and account;
+  - a scheduled task created, updated or deleted: 4698, 4702 and 4699 of the audit trail, one row for each action of the XML they carry; 106, 140 and 141 of the scheduler's own log, which name the task and nothing else (the rows of one task and one verb are one row, saying how many events there were and when the last one was);
+  - a WMI consumer bound to a filter: 5861 of WMI-Activity, with what the consumer runs when the text has it, and 19, 20 and 21 of Sysmon.
+- **What a log still has is not said as recovered.** A chunk that is byte for byte one of a log on the volume is passed over; so is every event that is not older than the oldest record the log of its channel has today, which is what an earlier copy of a chunk the log has written again since holds.
+- **A chunk cannot end the run.** A chunk that is not what it claims can make the parser ask for gigabytes, which ends a process and cannot be caught. The chunks are read by faramir started again as a reader; a chunk that kills it, or that it does not finish in 20 seconds, is left out and said, and the reading goes on after it.
+- Only chunks with one of the texts those events have are read at all (27 of the 627 chunks of the logs of a lab server, none of the 17 that hold such an event left out). At most 8,192 chunks are read in one run; more than that is said.
+- Tested with chunks written by hand, record by record, laid in a blob and read through the binary. On a lab image the 1,606 chunks of the logs on the volume are told apart from the 5 that are in no log; none of those 5 holds a persistence event, so the recovery itself is not yet measured on a real cleared log.
+
 ### What a hive held before: its transaction logs are read as history
 
 - **Every entry of a transaction log that verifies is read, not only the ones a dirty hive still needs.** Windows writes a log from its start again and again, and the entries of earlier rounds stay where the latest round has not reached. Each is authenticated by its two hashes, so it is a set of pages of the hive exactly as they were written once. On the SYSTEM hive of a lab server the two logs hold 24 such entries; replaying the hive needs 5 of them.

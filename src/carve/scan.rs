@@ -3,7 +3,7 @@
 //! sink under faramir's error codes, so the end-of-run report lists them.
 
 pub use blockcarve::scan::{
-    HitAction, HitFn, ProgressFn, ScanConfig, ScanStats, BLOCK_SIZE, ERROR_SKIP, MAX_CONSECUTIVE_ERRORS, SECTOR, STALL_SKIP,
+    HitAction, HitFn, MultiHitFn, ProgressFn, ScanConfig, ScanStats, BLOCK_SIZE, ERROR_SKIP, MAX_CONSECUTIVE_ERRORS, SECTOR, STALL_SKIP,
 };
 use blockcarve::source::{BlockError, BlockSource};
 
@@ -63,9 +63,15 @@ pub fn scan_signatures(
     on_hit: &mut HitFn<'_>,
     progress: &mut ProgressFn<'_>,
 ) -> ScanStats {
+    let mut hit = |src: &mut dyn BlockSource, offset: u64, window: &[u8], _which: usize| on_hit(src, offset, window);
+    scan_many(src, cfg, &[signature], &mut hit, progress)
+}
+
+/// The same for several signatures in one pass: the callback is told which one it is.
+pub fn scan_many(src: &mut dyn BlockSource, cfg: &ScanConfig, signatures: &[&[u8]], on_hit: &mut MultiHitFn<'_>, progress: &mut ProgressFn<'_>) -> ScanStats {
     let label = src.label().to_string();
     let mut diagnosed = Diagnosing::new(src);
-    let stats = blockcarve::scan::scan_signatures(&mut diagnosed, cfg, signature, on_hit, progress);
+    let stats = blockcarve::scan::scan_many(&mut diagnosed, cfg, signatures, on_hit, progress, None);
     for note in &stats.notes {
         if note.contains("consecutive failures") {
             diag::record(FaramirError::CarveReadError(note.clone()));

@@ -998,7 +998,7 @@ pub(super) fn options(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Acti
             ui,
             2,
             "Carve registry hives out of the raw bytes",
-            "Also scans every disk image, sector by sector, for registry hives no file points to any more: deleted, in unallocated space, in the pagefile. It finds persistence an attacker removed. It reads the whole image, so it takes as long as the image is big. Rows it finds have the state \"carved\".",
+            "Also scans every disk image, sector by sector, for registry hives no file points to any more: deleted, in unallocated space, in the pagefile. It finds persistence an attacker removed. The same pass reads the pieces of event logs that are in no log any more (a log that was cleared) and adds the services, tasks and WMI subscriptions they say were installed. It reads the whole image, so it takes as long as the image is big. Rows it finds have the state \"carved\".",
         );
         ui.checkbox(&mut app.opt.carve, "Carve hives from disk images");
 
