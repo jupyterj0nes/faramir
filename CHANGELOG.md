@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### What a hive held before: its transaction logs are read as history
+
+- **Every entry of a transaction log that verifies is read, not only the ones a dirty hive still needs.** Windows writes a log from its start again and again, and the entries of earlier rounds stay where the latest round has not reached. Each is authenticated by its two hashes, so it is a set of pages of the hive exactly as they were written once. On the SYSTEM hive of a lab server the two logs hold 24 such entries; replaying the hive needs 5 of them.
+- **A value of a persistence location that held other data is a row of its own**, state `previous_version` (`windows:persistence:previous_version:…`): `earlier value of ControlSet001\Services\X\ImagePath, transaction log entry 476`. A value or a service that is gone and whose cell has been used again, which no free cell has any more, is a `deleted` row. `recovered_from` is `txlog:<sequence>`; the time is the last write of the key as the log has it.
+- Nothing is tied together across a page the logs do not have as it was at that moment: the data of a value is given only when it is in the value cell or in a page carried by an entry of the same unbroken run of sequence numbers, and the key a value belonged to is named only when the list that ties them is in such a page or the hive of today still gives that value to that key. A finding the live system or a free cell already gives is not said twice.
+- Reading the entries and comparing them with the hive is blockcarve 0.1.4 (`hive_logs::log_entries`, `hive_history`).
+
 ### What is gone: more of it comes back, and each row says how sure it is
 
 - **A free cell of the registry is read whole.** When neighbouring cells are freed Windows merges them into one, and a free cell that is used again in part leaves the rest behind: the keys and values that were there keep their bytes inside it. They are recovered too, under stricter checks than a cell of its own needs (a time in range, a parent inside the hive, a type Windows defines), and so is the rest of a bin whose chain of cells breaks. On the SYSTEM hive of a lab server this is 817 deleted keys where there were 21. A key found that way comes back by its path and its time alone, and is a row when it is itself an entry of a persistence location (a deleted service, a debugger target); its values, when they are still there, are rows as values of no known key, because the list that tied them to it may have been another key's since. A deleted key that is still a cell of its own keeps its values only when its list cell is free and has room for them and each value is free: a value in use is never given to a deleted key.

@@ -31,6 +31,12 @@ const HBIN_HEADER: usize = 32;
 
 /// Marker placed in [`Persistence::source`] for recovered findings.
 pub const SOURCE_DELETED: &str = "deleted";
+/// Marker for what a slot held before: the value is still there, with other data.
+pub const SOURCE_PREVIOUS: &str = "previous";
+/// What `recovered_from` starts with for a finding read from a transaction log.
+pub const PLACE_TXLOG: &str = "txlog";
+/// Largest transaction log read for what the hive held before.
+pub const MAX_LOG_BYTES: u64 = 256 << 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawKey {
@@ -396,6 +402,106 @@ pub fn findings_for_hive(info: &HiveInfo, scan: &DeletedScan) -> Vec<Persistence
     out
 }
 
+/// What the transaction logs of a hive still carry of it and the hive no
+/// longer has, as findings: a value of a persistence location that held other
+/// data (`previous`), one that is gone, a key that is gone. Each entry of a
+/// log is authenticated by its hashes, so what it carries is the hive as it
+/// was written once; the row says which entry (`txlog:<sequence>`).
+pub fn past_findings(info: &HiveInfo, history: &blockcarve::hive_history::History) -> Vec<Persistence> {
+    use crate::csv_out::{CONFIDENCE_HIGH, CONFIDENCE_LOW, CONFIDENCE_MEDIUM};
+    use blockcarve::hive_history::Fate;
+    let origin = info.path.to_string_lossy().to_string();
+    let mut out = Vec::new();
+    for v in &history.values {
+        let place = format!("{PLACE_TXLOG}:{}", v.sequence);
+        let read = value_from(v.value.clone(), false);
+        let Some(data) = read.data.filter(|d| !d.trim().is_empty()) else { continue };
+        match &v.key_path {
+            Some(key) => {
+                // a value of the location, of an entry of it or of the key under an entry
+                // (`Services\X\Parameters`): what is deeper is the inside of an entry
+                let Some((id, access, 0..=2)) = locate_deleted_path(key, info.kind) else { continue };
+                let (what, source) = match v.fate {
+                    Fate::Changed => ("earlier value of", SOURCE_PREVIOUS),
+                    Fate::Gone => ("deleted value", SOURCE_DELETED),
+                };
+                let confidence = if read.from_binary {
+                    CONFIDENCE_LOW
+                } else if key.starts_with("?\\") {
+                    CONFIDENCE_MEDIUM
+                } else {
+                    CONFIDENCE_HIGH
+                };
+                out!("\t[{what}] {key} \\ {} = {data}", read.name);
+                out.push(Persistence {
+                    timestamp: v.key_timestamp.map(filetime_to_string).unwrap_or_default(),
+                    technique: id.label().to_string(),
+                    path: format!("{what} {key}\\{}, transaction log entry {}", read.name, v.sequence),
+                    value: data,
+                    access_gained: access.to_string(),
+                    source: source.to_string(),
+                    origin: origin.clone(),
+                    confidence: confidence.to_string(),
+                    recovered_from: place,
+                });
+            }
+            // a value of no known key: as with free cells, only what looks like a command
+            None if v.fate == Fate::Gone && !read.from_binary && looks_executable(&data) => {
+                out!("\t[deleted value] {} = {data}", read.name);
+                out.push(Persistence {
+                    timestamp: String::new(),
+                    technique: TechniqueId::DeletedRegistry.label().to_string(),
+                    path: format!("deleted value {} (key unknown), transaction log entry {}", read.name, v.sequence),
+                    value: data,
+                    access_gained: "Unknown".to_string(),
+                    source: SOURCE_DELETED.to_string(),
+                    origin: origin.clone(),
+                    confidence: CONFIDENCE_MEDIUM.to_string(),
+                    recovered_from: place,
+                });
+            }
+            None => {}
+        }
+    }
+    for k in &history.keys {
+        // a key by its name alone: only an entry of a location (a service, a debugger target)
+        let Some((id, access, 1)) = locate_deleted_path(&k.path, info.kind) else { continue };
+        out!("\t[deleted key] {}", k.path);
+        out.push(Persistence {
+            timestamp: filetime_to_string(k.key.timestamp_filetime),
+            technique: id.label().to_string(),
+            path: format!("deleted key {}, transaction log entry {}", k.path, k.sequence),
+            value: k.key.name.clone(),
+            access_gained: access.to_string(),
+            source: SOURCE_DELETED.to_string(),
+            origin: origin.clone(),
+            confidence: CONFIDENCE_MEDIUM.to_string(),
+            recovered_from: format!("{PLACE_TXLOG}:{}", k.sequence),
+        });
+    }
+    out
+}
+
+/// The transaction logs of a hive: the ones its opening found, else the ones
+/// beside it. Read whole, each up to [`MAX_LOG_BYTES`].
+fn logs_of(info: &HiveInfo, recovery: Option<&super::hives::RecoveryReport>) -> Vec<Vec<u8>> {
+    let mut paths: Vec<std::path::PathBuf> = recovery.map(|r| r.log1.iter().chain(r.log2.iter()).cloned().collect()).unwrap_or_default();
+    if paths.is_empty() {
+        paths = blockcarve::hive_logs::logs_beside(&info.path);
+    }
+    paths.iter().filter(|p| p.metadata().is_ok_and(|m| m.len() <= MAX_LOG_BYTES)).filter_map(|p| std::fs::read(p).ok()).collect()
+}
+
+/// Drops the findings read from a transaction log that say nothing new: the
+/// same technique and the same value on the live system (the value moved to
+/// another cell), or already recovered from a free cell.
+pub fn fold_past(findings: Vec<Persistence>) -> Vec<Persistence> {
+    let from_log = |p: &Persistence| p.recovered_from.starts_with(PLACE_TXLOG);
+    let id = |p: &Persistence| (p.technique.clone(), p.value.to_lowercase());
+    let mut seen: std::collections::HashSet<(String, String)> = findings.iter().filter(|p| !from_log(p)).map(id).collect();
+    findings.into_iter().filter(|p| !from_log(p) || seen.insert(id(p))).collect()
+}
+
 /// Scan one hive file.
 pub fn scan_hive(info: &HiveInfo) -> Result<DeletedScan, FaramirError> {
     let image = HiveImage::from_info(info)?;
@@ -409,6 +515,25 @@ pub fn scan_set(set: &mut HiveSet) -> Vec<Persistence> {
     for idx in 0..set.len() {
         let Some(info) = set.info(idx).cloned() else { continue };
         let Some(bytes) = set.hive_bytes(idx) else { continue };
+        // what the transaction logs still carry of the hive as it was
+        let logs = logs_of(&info, set.recovery(idx));
+        if !logs.is_empty() {
+            let slices: Vec<&[u8]> = logs.iter().map(|l| l.as_slice()).collect();
+            if let Some(history) = blockcarve::hive_history::history(&bytes, &slices) {
+                if !history.values.is_empty() || !history.keys.is_empty() {
+                    out!(
+                        "\t{}: {} log entr(ies) (sequences {} to {}), {} earlier or deleted value(s), {} deleted key(s)",
+                        info.path.display(),
+                        history.read,
+                        history.from_seq,
+                        history.to_seq,
+                        history.values.len(),
+                        history.keys.len()
+                    );
+                }
+                out.extend(past_findings(&info, &history));
+            }
+        }
         match std::panic::catch_unwind(move || HiveImage::new(bytes).map(|img| img.scan())) {
             Ok(Ok(scan)) => {
                 if !scan.deleted_keys.is_empty() || !scan.orphan_values.is_empty() {

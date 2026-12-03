@@ -125,6 +125,8 @@ pub fn persistence_to_event_in(p: &Persistence, computer_name: &str, root: Optio
         format!("windows:persistence:removed_since_vss:{}", clean_tech)
     } else if p.source == deleted::SOURCE_DELETED {
         format!("windows:persistence:deleted:{}", clean_tech)
+    } else if p.source == deleted::SOURCE_PREVIOUS {
+        format!("windows:persistence:previous_version:{}", clean_tech)
     } else {
         format!("windows:persistence:{}", clean_tech)
     };

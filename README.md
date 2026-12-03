@@ -3,7 +3,7 @@
 <p align="center">
 <img src="https://img.shields.io/badge/Rust-stable-orange?logo=rust" alt="Rust">
 <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-blue" alt="Platform">
-<img src="https://img.shields.io/badge/tests-1141%20passing-brightgreen" alt="Tests">
+<img src="https://img.shields.io/badge/tests-1143%20passing-brightgreen" alt="Tests">
 <img src="https://img.shields.io/badge/license-AGPL--3.0-lightgrey" alt="License">
 </p>
 
@@ -292,6 +292,7 @@ Hives are recognised by name **and** by header, so `bob_NTUSER.DAT`, `HOST-SOFTW
 | | `get-service-failure-command` | `FailureCommand` of every service | T1543.003 |
 | | `get-safe-boot-alternate-shell` | SafeBoot `AlternateShell` | T1547 |
 | **Removed** | `get-deleted-persistence` | Keys and values recovered from freed hive cells, placed back on their path and matched against the locations above | |
+| | `get-deleted-persistence` | What the transaction logs still carry and the hive no longer has: the earlier data of a value of a persistence location, values and keys that are gone and whose cells were used again | |
 | | *(automatic on images)* | Scheduled tasks, Startup entries and Group Policy scripts deleted from an NTFS volume: read from the `$MFT` record when its content is still there, named from the slack of the folder's index, and dated from the change journal (created, deleted, renamed away) | |
 | | *(automatic on images)* | Items present in a Volume Shadow Copy but gone from the live volume | |
 | | *(`--carve`)* | Every technique above, run on hives carved from the raw bytes of the image and absent from the live registry | |
@@ -370,7 +371,7 @@ One CSV, 19 columns: as wide as masstin's timeline, every faramir field in the s
 | 6 | `target_username` | `target_user_name` | `System`, `User`, `root`, the account of the crontab or the SSH key |
 | 7 | `confidence` | `target_domain_name` | How sure an entry that is not `live` is: `high`, `medium`, `low`; empty for `live` |
 | 8 | `processname` | `src_computer` | The image name: `updater.exe`, `run.sh`, `/usr/bin/snap` |
-| 9 | `recovered_from` | `src_ip` | Where an entry that is not `live` was found: `hive_cell:0x9bc0b8`, `hive_free_space:0x3d3328`, `usn:0x22a7d6f0`, `mft_record:1234`, `i30_slack:1234`, `vss:0`, `carved:0x1f400000`; empty for `live` |
+| 9 | `recovered_from` | `src_ip` | Where an entry that is not `live` was found: `hive_cell:0x9bc0b8`, `hive_free_space:0x3d3328`, `txlog:476`, `usn:0x22a7d6f0`, `mft_record:1234`, `i30_slack:1234`, `vss:0`, `carved:0x1f400000`; empty for `live` |
 | 10 | `subject_username` | `subject_user_name` | the same account |
 | 11 | `reserved_3` | `subject_domain_name` | empty |
 | 12 | `pid` | `logon_id` | The process id when the row is a running process (`linux:process:…`), `0` otherwise |
@@ -424,6 +425,8 @@ The catalogue is in `src/errors.rs`: `1xxx` system, `2xxx` ingestion, `3xxx` Win
 **Right hive, right root.** Each technique declares the registry root its paths belong to. A Run key is read from `NTUSER.DAT` as `SOFTWARE\Microsoft\...` and from the `SOFTWARE` hive as `Microsoft\...`, never the other way round. A hive of unknown kind is tried against every root.
 
 **Deleted cells.** When a key or value is deleted, Windows only flips the sign of its cell size. Faramir walks every hive bin with its own bounds-checked parser, puts deleted keys back on their path through the parent chain, and reports the ones under a persistence location, plus orphan values whose data looks like a command line. A free cell is read whole: neighbours that are freed are merged into one, and what was a key or a value keeps its bytes inside it. What is found there passes stricter checks and is `medium`: such a key comes back by its path and its time alone, because the list that tied its values to it may have been another key's since, and its values come back as values of no known key. Text is read from every type that holds it: the strings of a `REG_MULTI_SZ`, and the paths inside the binary actions of a deleted task (`low`).
+
+**What a hive held before.** A transaction log is written from its start again and again, and the entries of earlier rounds stay where the latest round has not reached. Every entry that verifies by its hashes is read, not only the ones a dirty hive still needs, and laid over the hive oldest first: a value of a persistence location that held other data then is a `previous_version` row, a value or a key that is gone and whose cell has been used again is a `deleted` one, each with the entry it was read from (`txlog:476`). Nothing is tied together across a page the logs do not have as it was at that moment.
 
 **Files that are gone (NTFS).** A scheduled task, a Startup entry or a Group Policy script is a file, and deleting it leaves three traces. Its `$MFT` record, until it is used again: the name, the times and, while the clusters are free or when the file fitted in the record, the content, which is then read by the technique that reads such files. Its name in the slack of the folder's index (`$I30`), with the times the index had. And the records of the change journal (`$UsnJrnl`), the one place that says when it was deleted: a file created and removed is two rows, each at its own time. The part of the journal that is no longer on the disk is skipped, not read as zeros.
 

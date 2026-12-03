@@ -310,7 +310,7 @@ fn run_windows(set: &mut HiveSet, action: &Action, source: &Path) -> Vec<windows
 /// what only a shadow copy has folded in, the findings read from deleted files
 /// marked as such, and what the volume says of persistence files that are gone.
 fn windows_findings(set: &mut HiveSet, action: &Action, path: &Path) -> Vec<windows::Persistence> {
-    let mut found = windows::fold_vss_findings(run_windows(set, action, path));
+    let mut found = windows::deleted::fold_past(windows::fold_vss_findings(run_windows(set, action, path)));
     windows::traces::tag_recovered(&mut found);
     if action.technique().is_none() {
         found.extend(windows::traces::rows(path));

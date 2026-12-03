@@ -340,9 +340,9 @@ dependencies = [
 
 [[package]]
 name = "blockcarve"
-version = "0.1.3"
+version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "615a5f624813a49e9e05f1b5ff1ce8b759e72eb37675563416b6f385817afd65"
+checksum = "ef87bfd653f59d13474ea9ceb2db427ce031d61e44e83c0ef6ea4e1a8d6c5396"
 dependencies = [
  "mft",
  "walkdir",

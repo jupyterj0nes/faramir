@@ -350,6 +350,72 @@ fn a_key_inside_a_free_cell_is_less_certain() {
     }
 }
 
+/// What a transaction log still carries: a Run value that ran something else
+/// before, a service that is gone, each tied to the entry it was read from.
+#[test]
+fn what_the_transaction_logs_carry_becomes_findings() {
+    use blockcarve::hive_history::history;
+    use blockcarve::hive_logs::synthetic_log;
+    let d = TempDir::new("del_txlog");
+    // the same cells then and now: the image of one service was another (of the same
+    // length, so its data cell is the same one), and the other service has been deleted
+    let build = |updater: &str, dropper_deleted: bool| {
+        let mut sw = HiveBuilder::system();
+        sw.dword("Select", "Current", 1)
+            .sz(r"ControlSet001\Services\Updater", "ImagePath", updater)
+            .dword(r"ControlSet001\Services\Updater", "Start", 2)
+            .sz(r"ControlSet001\Services\Dropper", "ImagePath", r"C:\Users\Public\drop.exe");
+        if dropper_deleted {
+            sw.delete_key(r"ControlSet001\Services\Dropper");
+        }
+        sw.build()
+    };
+    let then = build(r"C:\Windows\Temp\evil.exe", false);
+    let now = build(r"C:\Windows\Syst\good.exe", true);
+    assert_eq!(then.len(), now.len());
+    // the log has every page of the hive as it was then, in one entry
+    let pages: Vec<(usize, Vec<u8>)> = then[4096..].chunks(4096).enumerate().map(|(i, c)| (i * 4096, c.to_vec())).collect();
+    let log = synthetic_log(&[(41, pages)]);
+    let path = d.write("SYSTEM", &now);
+    d.write("SYSTEM.LOG1", &log);
+    let info = classify_hive(&path, &d.path).unwrap();
+    let h = history(&now, &[&log]).unwrap();
+    assert_eq!((h.entries, h.from_seq), (1, 41));
+    let f = past_findings(&info, &h);
+    let evil = f.iter().find(|p| p.value == r"C:\Windows\Temp\evil.exe").unwrap_or_else(|| panic!("the earlier ImagePath: {f:?}"));
+    assert_eq!((evil.technique.as_str(), evil.source.as_str(), evil.confidence.as_str(), evil.recovered_from.as_str()), ("Windows Service", SOURCE_PREVIOUS, "high", "txlog:41"));
+    assert_eq!(evil.path, r"earlier value of ControlSet001\Services\Updater\ImagePath, transaction log entry 41");
+    assert_eq!(evil.timestamp, "2024-01-17 21:20:00.000");
+    assert_eq!(persistence_to_event(evil, "H").artifact, "windows:persistence:previous_version:windows_service");
+    assert_eq!(faramir::csv_out::state_of(&persistence_to_event(evil, "H").artifact), "previous_version");
+    let drop = f.iter().find(|p| p.value == r"C:\Users\Public\drop.exe").unwrap_or_else(|| panic!("the service that is gone: {f:?}"));
+    assert_eq!((drop.source.as_str(), drop.recovered_from.as_str()), (SOURCE_DELETED, "txlog:41"));
+    assert!(drop.path.starts_with(r"deleted value ControlSet001\Services\Dropper\ImagePath") || drop.path.contains("key unknown"), "{}", drop.path);
+    assert!(!f.iter().any(|p| p.value == r"C:\Windows\Syst\good.exe"), "what the hive has today is not said again");
+    // through the technique, with the log beside the hive
+    let mut set = HiveSet::from_paths(&[path], &d.path);
+    diag::clear();
+    let all = run_technique(TechniqueId::DeletedRegistry, &mut set, None);
+    assert!(all.iter().any(|p| p.value == r"C:\Windows\Temp\evil.exe" && p.recovered_from == "txlog:41"), "{all:?}");
+}
+
+/// A finding of a log that the live system or a free cell already gives is not said twice.
+#[test]
+fn a_log_finding_already_known_is_folded() {
+    let p = |technique: &str, value: &str, from: &str| Persistence { technique: technique.into(), value: value.into(), recovered_from: from.into(), ..Default::default() };
+    let f = fold_past(vec![
+        p("Windows Service", r"C:\a.exe", ""),
+        p("Windows Service", r"c:\A.EXE", "txlog:7"),
+        p("Windows Service", r"C:\b.exe", "txlog:7"),
+        p("Windows Service", r"C:\b.exe", "txlog:9"),
+        p("Registry Run Key", r"C:\a.exe", "txlog:7"),
+        p("Windows Service", r"C:\c.exe", "hive_cell:0x20"),
+        p("Windows Service", r"C:\c.exe", "txlog:8"),
+    ]);
+    let kept: Vec<(&str, &str)> = f.iter().map(|p| (p.value.as_str(), p.recovered_from.as_str())).collect();
+    assert_eq!(kept, vec![(r"C:\a.exe", ""), (r"C:\b.exe", "txlog:7"), (r"C:\a.exe", "txlog:7"), (r"C:\c.exe", "hive_cell:0x20")]);
+}
+
 #[test]
 fn a_deleted_key_is_placed_under_its_location() {
     let at = |p: &str, kind| locate_deleted_path(p, kind).map(|(id, _, below)| (id, below));
