@@ -174,7 +174,9 @@ struct Args {
     /// only) and a WMI consumer bound to a filter (5861; Sysmon 19, 20, 21).
     /// Their recovered_from is evtx:<offset of the chunk>:<record id>. With an
     /// action other than all, get-windows-services or get-scheduled-tasks the
-    /// chunks are not read.
+    /// chunks are not read. (The logs that are still there need no option: they
+    /// are read in every run, and what they say was installed and is there no
+    /// more is tagged "logged".)
     #[arg(long = "carve")]
     carve: bool,
 
@@ -314,14 +316,33 @@ fn run_windows(set: &mut HiveSet, action: &Action, source: &Path) -> Vec<windows
     }
 }
 
+/// Can rows come out of event logs for this action, and of which technique alone
+/// (`Some(None)`: of every one)?
+fn log_technique(action: &Action) -> Option<Option<&'static str>> {
+    match action {
+        Action::All => Some(None),
+        Action::GetWindowsServices => Some(Some(windows::techniques::TechniqueId::WindowsServices.label())),
+        Action::GetScheduledTasks => Some(Some(windows::techniques::TechniqueId::ScheduledTasks.label())),
+        _ => None,
+    }
+}
+
 /// The Windows findings of an evidence folder: what the techniques read, with
 /// what only a shadow copy has folded in, the findings read from deleted files
-/// marked as such, and what the volume says of persistence files that are gone.
+/// marked as such, what the volume says of persistence files that are gone, and
+/// what its event logs say was installed and is there no more.
 fn windows_findings(set: &mut HiveSet, action: &Action, path: &Path) -> Vec<windows::Persistence> {
     let mut found = windows::deleted::fold_past(windows::fold_vss_findings(run_windows(set, action, path)));
     windows::traces::tag_recovered(&mut found);
     if action.technique().is_none() {
         found.extend(windows::traces::rows(path));
+    }
+    if let Some(only) = log_technique(action) {
+        let logged = windows::logged::read(path, only, &found);
+        if logged.logs > 0 && !windows::diag::is_quiet() {
+            println!("📜 {}", logged.summary_line());
+        }
+        found.extend(logged.findings);
     }
     found
 }
@@ -470,12 +491,7 @@ fn carve_and_process(
     let carved_dir = staging.join("carved");
     // the event log chunks that are in no log any more are collected in the same pass,
     // when what is asked for can come out of them
-    let log_technique = match action {
-        Action::All => Some(None),
-        Action::GetWindowsServices => Some(Some(windows::techniques::TechniqueId::WindowsServices.label())),
-        Action::GetScheduledTasks => Some(Some(windows::techniques::TechniqueId::ScheduledTasks.label())),
-        _ => None,
-    };
+    let log_technique = log_technique(action);
     let mut logs = log_technique.map(|_| carve::evtx::Harvest::new(&carved_dir, carve::evtx::live_logs_of_image(source)));
     let report = carve::carve_path_with(source, &carved_dir, &known, logs.as_mut());
     if !silent {

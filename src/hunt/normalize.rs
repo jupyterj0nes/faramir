@@ -25,6 +25,8 @@ pub enum State {
     RemovedSinceVss,
     Carved,
     PreviousVersion,
+    /// An event log says it was installed; the system does not have it.
+    Logged,
 }
 
 impl State {
@@ -35,6 +37,7 @@ impl State {
             State::RemovedSinceVss => "removed since VSS",
             State::Carved => "carved",
             State::PreviousVersion => "previous version",
+            State::Logged => "in the event log, not on the system",
         }
     }
 }
@@ -79,6 +82,7 @@ const STATE_PREFIXES: &[(&str, State)] = &[
     ("removed_since_vss:", State::RemovedSinceVss),
     ("deleted:", State::Deleted),
     ("previous_version:", State::PreviousVersion),
+    ("logged:", State::Logged),
 ];
 
 /// Split `windows:persistence:carved:deleted:registry_run_key` into
@@ -566,6 +570,7 @@ mod tests {
         assert_eq!(split_artifact("windows:persistence:removed_since_vss:x"), (Os::Windows, State::RemovedSinceVss, "x".into()));
         assert_eq!(split_artifact("linux:deleted:cron:system_job"), (Os::Linux, State::Deleted, "cron:system_job".into()));
         assert_eq!(split_artifact("linux:previous_version:sudoers:nopasswd"), (Os::Linux, State::PreviousVersion, "sudoers:nopasswd".into()));
+        assert_eq!(split_artifact("windows:persistence:logged:windows_service"), (Os::Windows, State::Logged, "windows_service".into()));
         assert_eq!(split_artifact("mac:launchd").0, Os::Unknown);
     }
 

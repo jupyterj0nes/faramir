@@ -10,6 +10,8 @@ use std::path::PathBuf;
 
 pub use dirtyhive::testing::*;
 
+pub mod evtx_fixture;
+
 /// Repo-relative fixture path.
 pub fn fixture(rel: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures").join(rel)

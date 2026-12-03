@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### The event logs are read for what was installed and is there no more
+
+- **A service or a task that was removed is still in the log that recorded it.** The System, Security, Task Scheduler, WMI-Activity and Sysmon logs of the evidence are now read in every run for the same events `--carve` looks for in raw bytes: a service installed (7045, 4697), a task created, updated or deleted (4698, 4702, 4699; 106, 140, 141) and a WMI consumer bound to a filter (5861; Sysmon 19, 20, 21). An event about a service or a task the system no longer has becomes a row at the time of the event, with what it ran when the event says it: state `logged`, artifact `windows:persistence:logged:…`, `recovered_from` `eventlog:<record id>`, and the log file in `source_file`.
+- **What is there is not said twice.** An event about a service the registry has (by its name, the name it shows, or its image) or about a task that has its file or its registry entry is not a row. The same record in the log of a shadow copy is one row. What the scheduler says of one task many times is one row, and so is a WMI subscription the log repeats at every start of the WMI service.
+- **Little of a log is read.** Only the chunks with one of the texts those events have are parsed. A disk image has those chunks, and no other, copied out of its five logs when it is unpacked (the volume and each shadow copy).
+- **A damaged log cannot end the run.** The chunks are read by faramir started again as a reader; a chunk that kills it is left out and said (`ERR_ING_EVENT_LOG_UNREADABLE`, 2043).
+- The hunt knows the new state: such a row is no longer on the system (`H3014`) and is at least looked at.
+- With `--action`, the logs are read for `get-windows-services` and `get-scheduled-tasks` (rows of that technique alone) and not for the others.
+- Tested with log files written by hand, in a folder with the hives and tasks of the same machine, through the binary. On a lab image: 344 such events in 160 chunks of 8 logs (the volume and a shadow copy), 172 of them the same record twice, 149 about services and tasks that are there, 15 rows; among them a task created and deleted 15 seconds later, with its command, which the hunt marks `significant`. The run takes a second more (41 to 42 seconds).
+- **Fixed:** a WMI binding carved from raw bytes was a row for every time the log had repeated it.
+
 ### `--carve` reads the event log chunks that are in no log any more
 
 - **A log that is cleared leaves its chunks where they were.** Each 64 KiB chunk carries two checksums and all it takes to read its records, so the pass that looks for hives now also keeps every chunk that verifies, that is not a chunk of a log still on the volume and that can hold one of the events Windows writes when a persistence is put in place. They become rows tagged `carved`, at the time of the event, with `recovered_from` `evtx:<offset of the chunk>:<record id>`:

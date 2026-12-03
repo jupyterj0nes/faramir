@@ -14,6 +14,7 @@ pub mod diag;
 pub mod eventlog;
 pub mod extra;
 pub mod hives;
+pub mod logged;
 pub mod techniques;
 pub mod traces;
 pub mod txlog;
@@ -126,6 +127,8 @@ pub fn persistence_to_event_in(p: &Persistence, computer_name: &str, root: Optio
         format!("windows:persistence:removed_since_vss:{}", clean_tech)
     } else if p.source == deleted::SOURCE_DELETED {
         format!("windows:persistence:deleted:{}", clean_tech)
+    } else if p.source == logged::SOURCE_LOGGED {
+        format!("windows:persistence:logged:{}", clean_tech)
     } else if p.source == deleted::SOURCE_PREVIOUS {
         format!("windows:persistence:previous_version:{}", clean_tech)
     } else {

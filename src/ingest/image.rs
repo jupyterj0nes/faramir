@@ -255,6 +255,25 @@ fn copy_profile(fs: &dyn FileSystem, dir: &str, dest: &Path, under_extensions: b
     count
 }
 
+/// The logs persistence events are written to, into `dest`: their header and,
+/// of their chunks, the ones that can hold such an event (`windows::logged`).
+fn stage_logs(fs: &dyn FileSystem, dest: &Path) -> usize {
+    use std::io::Write;
+    let mut count = 0;
+    for (name, e) in listing(fs, crate::carve::evtx::LOGS_DIR) {
+        if e.kind != EntryKind::File || e.size > MAX_WINDOWS_FILE_BYTES || !crate::windows::logged::is_wanted_log(&name) {
+            continue;
+        }
+        let _ = fs::create_dir_all(dest);
+        let Ok(file) = fs::File::create(dest.join(&name)) else { continue };
+        let mut filter = crate::windows::logged::ChunkFilter::new(std::io::BufWriter::new(file));
+        if fs.copy_to(&e.path, None, &mut filter, None).is_ok() && filter.flush().is_ok() {
+            count += 1;
+        }
+    }
+    count
+}
+
 /// What a Windows volume holds that faramir reads, into `part_dir`: the system
 /// hives with their transaction logs, every user's `NTUSER.DAT` and
 /// `UsrClass.dat` (named `<user>_…`, as a collector does), the scheduled tasks,
@@ -296,6 +315,9 @@ fn stage_windows(fs: &dyn FileSystem, part_dir: &Path) -> usize {
             }
         }
     }
+
+    // the event logs that say what was installed (Windows\System32\winevt\Logs)
+    total += stage_logs(fs, &crate::windows::logged::STAGED_LOGS.iter().fold(part_dir.to_path_buf(), |p, c| p.join(c)));
 
     // the scheduled tasks (Windows\System32\Tasks)
     total += copy_tree(fs, "/Windows/System32/Tasks", &part_dir.join(STAGED_TASKS_DIR), 0);

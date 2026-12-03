@@ -5,8 +5,9 @@
 //!
 //! This module knows which events those are, how to read them out of event
 //! log chunks and what row each one becomes. Where the chunks come from is
-//! not its business: today, from the raw bytes of an image (`--carve`, see
-//! `carve::evtx`), which is where the chunks of a log that was cleared are.
+//! not its business: from the logs that are still there (`logged`), and from
+//! the raw bytes of an image (`--carve`, see `carve::evtx`), which is where
+//! the chunks of a log that was cleared are.
 //!
 //! | Provider | Event | What it says |
 //! |---|---|---|
@@ -332,7 +333,7 @@ fn task_actions(xml: &str) -> Vec<String> {
 
 /// The rows of one event: `(technique, what it says, value)`. A task with several
 /// actions gives one row for each; an event with nothing to show gives none.
-fn rows_of(e: &LogEvent) -> Vec<(&'static str, String, String)> {
+pub fn rows_of(e: &LogEvent) -> Vec<(&'static str, String, String)> {
     let service = TechniqueId::WindowsServices.label();
     let task = TechniqueId::ScheduledTasks.label();
     let one = |technique, what: String, value: &str| if value.trim().is_empty() { Vec::new() } else { vec![(technique, what, value.trim().to_string())] };
@@ -404,7 +405,8 @@ pub fn technique_wanted(technique: &str, only: Option<&str>) -> bool {
 
 /// The scheduler says a task was updated every time Windows touches it, and names
 /// nothing but the task: the rows of one task and one verb are one row, at the time
-/// of the first, saying how many there were and when the last one was.
+/// of the first, saying how many there were and when the last one was. So are the
+/// rows of one WMI subscription, which is said again every time the WMI service starts.
 pub fn fold_name_only(findings: Vec<Persistence>) -> Vec<Persistence> {
     // what a row says once its own event (id of the record, offset of the chunk) is taken out
     let said = |p: &Persistence| p.path.rsplit_once("): ").map(|(_, what)| what.to_string());
@@ -413,6 +415,7 @@ pub fn fold_name_only(findings: Vec<Persistence>) -> Vec<Persistence> {
     for p in findings {
         let key = match said(&p) {
             Some(what) if what.ends_with(NAME_ONLY) => (p.technique.clone(), what),
+            Some(what) if p.technique == TECHNIQUE_WMI => (p.technique.clone(), format!("{what}\u{0}{}", p.value)),
             _ => {
                 out.push(p);
                 continue;
@@ -549,6 +552,25 @@ mod tests {
         assert!(f[0].path.ends_with("(name only); 3 such events, the last one at 2026-11-10 08:00:03.000"), "{}", f[0].path);
         assert!(f[1].path.ends_with("deleted by System (name only)") && f[2].path.ends_with("(name only)"));
         assert_eq!(f.iter().filter(|p| p.technique == "Windows Service").count(), 2);
+    }
+
+    #[test]
+    fn a_wmi_subscription_said_at_every_start_is_one_row() {
+        let binding = |record: u64, time: &str, consumer: &str| {
+            let mut v = event(WMI, 5861, json!(null));
+            v["Event"].as_object_mut().unwrap().remove("EventData");
+            v["Event"]["System"]["EventRecordID"] = json!(record);
+            v["Event"]["System"]["TimeCreated"]["#attributes"]["SystemTime"] = json!(time);
+            v["Event"]["UserData"] = json!({"Operation_ESStoConsumerBinding": {"Namespace": "//./root/subscription", "ESS": "F", "CONSUMER": consumer, "PossibleCause": ""}});
+            findings(&from_json(&v).unwrap(), "d", record * 0x10000)
+        };
+        let mut all = binding(3, "2026-11-10T08:00:00Z", "A");
+        all.extend(binding(8, "2026-11-11T08:00:00Z", "A"));
+        all.extend(binding(9, "2026-11-11T08:00:01Z", "B"));
+        let f = fold_name_only(all);
+        assert_eq!(f.len(), 2, "{f:#?}");
+        assert!(f[0].path.ends_with("; 2 such events, the last one at 2026-11-11 08:00:00.000") && f[0].recovered_from == "evtx:0x30000:3", "{}", f[0].path);
+        assert_eq!(f[1].value, "B");
     }
 
     #[test]

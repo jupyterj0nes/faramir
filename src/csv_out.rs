@@ -12,7 +12,7 @@
 //! | 2 | `computer` | dst_computer | host name |
 //! | 3 | `artifact` | event_type | the technique |
 //! | 4 | `event_id` | event_id | `0` |
-//! | 5 | `state` | logon_type | `live`, `deleted`, `removed_since_vss`, `carved`, `carved_deleted`, `previous_version` |
+//! | 5 | `state` | logon_type | `live`, `deleted`, `removed_since_vss`, `carved`, `carved_deleted`, `previous_version`, `logged` |
 //! | 6 | `target_username` | target_user_name | the account the entry runs as |
 //! | 7 | `confidence` | target_domain_name | how sure an entry that is not `live` is: `high`, `medium`, `low`; empty for `live` |
 //! | 8 | `processname` | src_computer | image name |
@@ -137,6 +137,8 @@ pub fn state_of(artifact: &str) -> &'static str {
         "deleted"
     } else if rest.starts_with("previous_version:") {
         "previous_version"
+    } else if rest.starts_with("logged:") {
+        "logged"
     } else {
         "live"
     }
@@ -333,6 +335,7 @@ mod tests {
         assert_eq!(state_of("linux:cron:system_job"), "live");
         assert_eq!(state_of("linux:deleted:cron:system_job"), "deleted");
         assert_eq!(state_of("linux:previous_version:sudoers:nopasswd"), "previous_version");
+        assert_eq!(state_of("windows:persistence:logged:windows_service"), "logged");
         assert_eq!(state_of("linux:deleted:file"), "deleted");
     }
 
