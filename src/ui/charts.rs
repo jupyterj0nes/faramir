@@ -52,7 +52,7 @@ pub fn card(ui: &Ui, rect: Rect, title: &str, note: &str) -> Rect {
     let p = ui.painter();
     fx::card(p, rect, tint(theme::CARD, 0.93), theme::BORDER_SOFT);
     fx::diamond(p, rect.left_top() + vec2(19.0, 19.0), 3.0, tint(theme::GOLD, 0.85));
-    text(p, rect.left_top() + vec2(29.0, 12.0), Align2::LEFT_TOP, title.to_uppercase(), 11.0, theme::mix(theme::DIM, theme::GOLD, 0.55));
+    p.text(rect.left_top() + vec2(29.0, 11.0), Align2::LEFT_TOP, title.to_uppercase(), theme::display(11.5), theme::mix(theme::DIM, theme::GOLD, 0.6));
     if !note.is_empty() {
         clipped(p, rect.shrink(8.0), rect.right_top() + vec2(-16.0, 12.0), Align2::RIGHT_TOP, note, 11.0, theme::FAINT);
     }

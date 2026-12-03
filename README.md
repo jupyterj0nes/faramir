@@ -4,7 +4,7 @@
 <img src="https://img.shields.io/badge/Rust-stable-orange?logo=rust" alt="Rust">
 <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-blue" alt="Platform">
 <img src="https://img.shields.io/badge/tests-1130%20passing-brightgreen" alt="Tests">
-<img src="https://img.shields.io/badge/license-GPL--3.0-lightgrey" alt="License">
+<img src="https://img.shields.io/badge/license-AGPL--3.0-lightgrey" alt="License">
 </p>
 
 **Faramir** is a persistence hunting tool for DFIR. It takes a forensic image, a triage package or a mounted volume, extracts the Windows registry hives and Linux configuration it needs, rebuilds dirty hives from their transaction logs, and writes a timeline of every autostart, hijack and backdoor it finds. Windows and Linux, one binary, no dependencies.
@@ -446,11 +446,12 @@ What is known to be missing or imperfect, and what it means for the rows you get
 
 ## Credits
 
-- [Boromir](https://github.com/Alexgpsec/Persistence_Boromir) and the first Faramir Rust port: [@Alexgpsec](https://github.com/Alexgpsec) (Alejandro Gamboa)
+- [Boromir](https://github.com/Alexgpsec/Persistence_Boromir), the idea of Faramir and its first Rust port ([Alexgpsec/faramir](https://github.com/Alexgpsec/faramir)): [@Alexgpsec](https://github.com/Alexgpsec) (Alejandro Gamboa)
 - Boromir co-author, evidence ingestion, Linux suite, timeline format, hive recovery and the readers ported from masstin: [@jupyterj0nes](https://github.com/jupyterj0nes)
 - Dirty-hive test vector from [nt_hive2](https://codeberg.org/janstarke/nt_hive2), the registry parser Faramir is built on
 - Windows 7 dirty-hive test vector from [yarp](https://github.com/msuhanov/yarp)
+- The titles of the window are set in [Cinzel](https://github.com/NDISCOVER/Cinzel) by Natanael Gama, under the SIL Open Font License 1.1 ([`resources/fonts/OFL.txt`](resources/fonts/OFL.txt))
 
 ## License
 
-GNU General Public License v3.0
+GNU Affero General Public License v3.0 ([`LICENSE`](LICENSE)). Copyright Alejandro Gamboa and jupyterj0nes.

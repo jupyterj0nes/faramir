@@ -32,5 +32,4 @@ What is known to be missing or imperfect, in the order it is likely to matter. E
 
 ## Housekeeping
 
-- `LICENSE` file (the README says GPL-3.0).
 - Line endings: some files are CRLF, some LF; a `.gitattributes` would stop the autocrlf warnings.

@@ -78,11 +78,24 @@ pub fn font(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
 }
 
+/// The letter of titles: Cinzel, capitals cut as in stone.
+pub fn display(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("display".into()))
+}
+
 pub fn mono(size: f32) -> FontId {
     FontId::new(size, FontFamily::Monospace)
 }
 
 pub fn apply(ctx: &egui::Context) {
+    // titles in Cinzel (SIL Open Font License, resources/fonts/OFL.txt); what it
+    // has no glyph for comes from the letter of everything else
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert("cinzel".to_owned(), std::sync::Arc::new(egui::FontData::from_static(include_bytes!("../../resources/fonts/Cinzel-Regular.ttf"))));
+    let mut family = vec!["cinzel".to_owned()];
+    family.extend(fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default());
+    fonts.families.insert(FontFamily::Name("display".into()), family);
+    ctx.set_fonts(fonts);
     ctx.set_theme(egui::Theme::Dark);
     let mut v = Visuals::dark();
     v.override_text_color = None;

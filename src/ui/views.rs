@@ -100,7 +100,7 @@ pub(super) fn header(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.add_space(2.0);
-                ui.label(RichText::new("F A R A M I R").font(theme::font(16.0)).color(theme::MOON).strong());
+                ui.label(RichText::new("F A R A M I R").font(theme::display(17.0)).color(theme::MOON));
                 let sub = match (&app.case_path, &app.case) {
                     (Some(p), _) => p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
                     _ => "persistence hunting".to_string(),
@@ -395,9 +395,9 @@ pub(super) fn welcome(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
     let emblem = zone.center_top() + vec2(0.0, 104.0);
     fx::compass(p, emblem, 72.0, app.time, app.effects, theme::GOLD);
     mark(app, p, emblem, 138.0, 1.0);
-    label(ui, zone.center_top() + vec2(0.0, 216.0), Align2::CENTER_CENTER, "R A N G E R   O F   T H E   M O O N L I T   L A N D", 10.5, tint(theme::GOLD, 0.85));
+    p.text(zone.center_top() + vec2(0.0, 216.0), Align2::CENTER_CENTER, "R A N G E R   O F   T H E   M O O N L I T   L A N D", theme::display(11.0), tint(theme::GOLD, 0.9));
     fx::flourish(p, zone.center_top() + vec2(0.0, 234.0), 170.0, theme::GOLD);
-    label(ui, zone.center_top() + vec2(0.0, 262.0), Align2::CENTER_CENTER, "Drop evidence to start a case", 25.0, theme::TEXT);
+    p.text(zone.center_top() + vec2(0.0, 262.0), Align2::CENTER_CENTER, "Drop evidence to start a case", theme::display(25.0), theme::MOON);
     label(ui, zone.center_top() + vec2(0.0, 294.0), Align2::CENTER_CENTER, "Disk images (E01, VMDK, VHDX, QCOW2, raw), triage packages (zip, tar), mounted volumes and folders.", 13.0, theme::DIM);
     label(ui, zone.center_top() + vec2(0.0, 314.0), Align2::CENTER_CENTER, "Faramir reads what persists on each host and tells you which entries are worth your time.", 13.0, theme::DIM);
     let row = Rect::from_center_size(zone.center_bottom() - vec2(0.0, 70.0), vec2(470.0, 36.0));
@@ -1106,10 +1106,12 @@ pub(super) fn about(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action
             ui.add_space(10.0);
             ui.vertical(|ui| {
                 ui.add_space(14.0);
-                ui.label(RichText::new("F A R A M I R").font(theme::font(26.0)).color(theme::TEXT).strong());
+                ui.label(RichText::new("F A R A M I R").font(theme::display(28.0)).color(theme::MOON));
                 ui.label(RichText::new(format!("version {} · persistence hunting for Windows and Linux evidence", env!("CARGO_PKG_VERSION"))).font(theme::font(12.5)).color(theme::DIM));
                 ui.add_space(4.0);
                 ui.label(RichText::new("The ranger of the land of the moon: it reads what persists on each host and says which entries are worth your time.").font(theme::font(12.0)).color(theme::FAINT));
+                ui.add_space(4.0);
+                ui.label(RichText::new("By Alejandro Gamboa (@Alexgpsec) and jupyterj0nes. Successor of Boromir, Alejandro Gamboa's persistence hunter. AGPL-3.0.").font(theme::font(12.0)).color(theme::mix(theme::DIM, theme::GOLD, 0.6)));
             });
         });
         ui.add_space(12.0);
@@ -1129,7 +1131,7 @@ pub(super) fn about(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action
         }
         line(ui, "temporary files", crate::resources::temp_root().display().to_string());
         ui.add_space(12.0);
-        ui.label(RichText::new("KEYS").font(theme::font(10.5)).color(theme::DIM));
+        ui.label(RichText::new("KEYS").font(theme::display(11.0)).color(theme::mix(theme::DIM, theme::GOLD, 0.6)));
         egui::Grid::new("about_keys").num_columns(4).spacing([14.0, 5.0]).show(ui, |ui| {
             let keys = [
                 ("Ctrl+F", "search every column"),

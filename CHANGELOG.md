@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Licence and authors
+
+- **Faramir is under the GNU Affero General Public License v3.0**, as the crates it is built on; the `LICENSE` file is in the repository and `Cargo.toml` says so. The README said GPL-3.0 and there was no licence file.
+- The About box of the window names its authors, Alejandro Gamboa and jupyterj0nes, and Boromir, the tool it succeeds. The credits link the first Rust port.
+- The titles of the window are set in Cinzel (Natanael Gama, SIL Open Font License 1.1, `resources/fonts/`).
+
 ### The window: the land it is named after
 
 - **The backdrop is a wooded land under the moon.** A night sky with stars, a crescent with its halo, ridge behind ridge with firs on the nearer ones and mist between them, a far watchtower with its lamp, fireflies. With motion on, the stars twinkle, the mist drifts, the firs sway, a light crosses the sky now and then, and what is near leans away from the pointer more than what is far. Worn gold marks the names of the cards and the rule under the bar; a compass turns around the mark on the first screen and while evidence is read; an arrow of light runs along the bar when a timeline has been read.
