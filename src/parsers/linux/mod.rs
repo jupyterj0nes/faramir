@@ -205,6 +205,17 @@ pub fn process_recovered(dir: &Path, computer_name: &str) -> Vec<Event> {
     dedupe_events(out)
 }
 
+/// One file read as the file of a live system it stands for: `file` is under
+/// `root`, at the path such a file has (`etc/cron.d/x`, `home/u/.ssh/authorized_keys`).
+/// For text found in free space (`carve::text`), written out to be read.
+pub fn process_carved_file(root: &Path, file: &Path, computer_name: &str) -> Vec<Event> {
+    let mut events = Vec::new();
+    EVIDENCE_ROOT.with(|r| *r.borrow_mut() = Some(root.to_path_buf()));
+    process_single_file(file, computer_name, &mut events);
+    EVIDENCE_ROOT.with(|r| *r.borrow_mut() = None);
+    events
+}
+
 /// At the root of a staged evidence tree: the files (one per line, as they
 /// are cited: `/etc/cron.d/backup`) whose modification time on the host is
 /// not known, because the package they came in carries none for them. The

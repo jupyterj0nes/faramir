@@ -64,14 +64,22 @@ pub fn scan_signatures(
     progress: &mut ProgressFn<'_>,
 ) -> ScanStats {
     let mut hit = |src: &mut dyn BlockSource, offset: u64, window: &[u8], _which: usize| on_hit(src, offset, window);
-    scan_many(src, cfg, &[signature], &mut hit, progress)
+    scan_many(src, cfg, &[signature], &mut hit, progress, None)
 }
 
 /// The same for several signatures in one pass: the callback is told which one it is.
-pub fn scan_many(src: &mut dyn BlockSource, cfg: &ScanConfig, signatures: &[&[u8]], on_hit: &mut MultiHitFn<'_>, progress: &mut ProgressFn<'_>) -> ScanStats {
+/// `on_block`, when given, sees every byte of the source once, block by block.
+pub fn scan_many(
+    src: &mut dyn BlockSource,
+    cfg: &ScanConfig,
+    signatures: &[&[u8]],
+    on_hit: &mut MultiHitFn<'_>,
+    progress: &mut ProgressFn<'_>,
+    on_block: Option<&mut blockcarve::scan::BlockFn<'_>>,
+) -> ScanStats {
     let label = src.label().to_string();
     let mut diagnosed = Diagnosing::new(src);
-    let stats = blockcarve::scan::scan_many(&mut diagnosed, cfg, signatures, on_hit, progress, None);
+    let stats = blockcarve::scan::scan_many(&mut diagnosed, cfg, signatures, on_hit, progress, on_block);
     for note in &stats.notes {
         if note.contains("consecutive failures") {
             diag::record(FaramirError::CarveReadError(note.clone()));

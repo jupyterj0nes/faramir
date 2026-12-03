@@ -177,11 +177,23 @@ struct Args {
     /// only) and a WMI consumer bound to a filter (5861; Sysmon 19, 20, 21).
     /// Their recovered_from is evtx:<offset of the chunk>:<record id>. With an
     /// action other than all, get-windows-services or get-scheduled-tasks the
-    /// chunks are not read. (The logs that are still there need no option: they
+    /// chunks are not read. Also in the same pass: the hive bins that are on
+    /// their own are put back as hives when their root key is among them (rows
+    /// "put back from bins found on their own", confidence low); the $MFT
+    /// records found anywhere on the disk give the tasks, Startup entries and
+    /// Group Policy scripts the volume no longer has (recovered_from
+    /// carved:<offset>); and the free space is looked at for the text of Linux
+    /// systemd units, crontabs and SSH key files that were deleted (artifacts
+    /// linux:carved:..., no date). See --carve-unallocated to read only the
+    /// free space. (The logs that are still there need no option: they
     /// are read in every run, and what they say was installed and is there no
     /// more is tagged "logged".)
     #[arg(long = "carve")]
     carve: bool,
+
+    /// Carve as --carve does, but read only the bytes of each disk image that belong to no file: the clusters its NTFS volumes mark free in $Bitmap, the blocks its ext2/3/4 volumes mark free in their block bitmaps, and what lies outside every volume. Quicker (what is in use is not read) and nothing a file still holds comes out twice; what is left out is what lies INSIDE files: a hive in the pagefile or the hibernation file, the old blocks a shadow copy keeps, and the $MFT of the volume itself, so a record found in free space is placed only when the records of its folders are in free space too. A volume whose map is not read (another file system, BitLocker, LVM) is read whole. Implies --carve; in a case it is not remembered (it is how this run reads, not what the case is)
+    #[arg(long = "carve-unallocated")]
+    carve_unallocated: bool,
 
     /// Baseline date: rows written before it are what the machine looked like
     /// when it was trusted (`baseline`); rows after it are tested against them
@@ -482,34 +494,56 @@ fn carve_and_process(
     live: &[windows::Persistence],
     hostname: &str,
     action: &Action,
+    free_only: bool,
     silent: bool,
     all_events: &mut Vec<event::Event>,
 ) {
-    if *action == Action::GetLinuxPersistence {
-        return;
-    }
+    // what is asked for says what can come out: Windows persistence, Linux persistence, or both
+    let windows_wanted = *action != Action::GetLinuxPersistence;
+    let linux_wanted = matches!(action, Action::All | Action::GetLinuxPersistence);
     if !silent {
         println!("🔪 Carving registry hives from raw bytes of {}", source.display());
     }
     let known = extracted.map(carve::fingerprints_under).unwrap_or_default();
     let carved_dir = staging.join("carved");
+    // which bytes of the image belong to no file
+    let free = carve::alloc::FreeMap::of_image(source);
+    if !silent && !free.is_empty() {
+        let size = std::fs::metadata(source).map(|m| m.len()).unwrap_or(0);
+        println!("  ├─ {}{}", free.summary_line(carve::open_source(source).map(|s| s.size()).unwrap_or(size)), if free_only { ": only what is free is read" } else { "" });
+    }
     // the event log chunks that are in no log any more are collected in the same pass,
     // when what is asked for can come out of them
-    let log_technique = log_technique(action);
+    let log_technique = log_technique(action).filter(|_| windows_wanted);
     let mut logs = log_technique.map(|_| carve::evtx::Harvest::new(&carved_dir, carve::evtx::live_logs_of_image(source)));
     // so are the hive bins no base block leads to (the ones of the hives already read are known)
-    let mut loose = Some(carve::bins::Loose::new(&carved_dir, extracted.map(carve::bins::bins_of_hives_under).unwrap_or_default()));
+    let mut loose = windows_wanted.then(|| carve::bins::Loose::new(&carved_dir, extracted.map(carve::bins::bins_of_hives_under).unwrap_or_default()));
     // and the $MFT records: the ones of persistence files the evidence does not already have
-    let mut files = carve::mft::Job {
+    let mut files = windows_wanted.then(|| carve::mft::Job {
         source: source.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
         known: extracted.map(carve::mft::Known::under).unwrap_or_default(),
         only: action.technique().map(|t| t.label().to_string()),
         ..Default::default()
-    };
-    let mut report = carve::carve_path_with(source, &carved_dir, &known, logs.as_mut(), loose.as_mut(), Some(&mut files));
+    });
+    // and the text of Linux persistence files, where the image is free (all of a file that is no image)
+    let mut text = linux_wanted.then(|| carve::text::Fragments::new(free.clone(), extracted));
+    let extras = carve::Extras { logs: logs.as_mut(), loose: loose.as_mut(), files: files.as_mut(), text: text.as_mut(), free_only: free_only.then_some(&free) };
+    let mut report = carve::carve_path_with(source, &carved_dir, &known, extras);
     if !silent {
         println!("  └─ {}", carve::summary_line(&report));
     }
+    if let Some(text) = text {
+        let image_name = source.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let found = text.finish(&carved_dir, &image_name, hostname);
+        if !silent && found.kept + found.already > 0 {
+            println!("  └─ {}", found.summary_line());
+        }
+        if found.over_limit > 0 {
+            diag::record(faramir::errors::FaramirError::CarveReadError(format!("{}: {} text fragment(s) not kept: more than {}", source.display(), found.over_limit, carve::text::MAX_FRAGMENTS)));
+        }
+        all_events.extend(found.events);
+    }
+    let Some(mut files) = files else { return };
     if let Some(found) = files.report.take() {
         if !silent && found.valid > 0 {
             println!("  └─ {}", found.summary_line());
@@ -657,7 +691,7 @@ fn process_target(target: &Target, args: &Args, counts: Counts) -> TargetResult 
             };
             if args.carve {
                 let hostname = img.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Unknown".to_string());
-                carve_and_process(img, &staging, extracted.as_deref(), &live, &hostname, &args.action, args.silent, &mut events);
+                carve_and_process(img, &staging, extracted.as_deref(), &live, &hostname, &args.action, args.carve_unallocated, args.silent, &mut events);
             }
             let _ = std::fs::remove_dir_all(&staging);
         }
@@ -715,7 +749,7 @@ fn process_target(target: &Target, args: &Args, counts: Counts) -> TargetResult 
                 };
                 let staging = staging_dir.path().to_path_buf();
                 let host = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| hostname.to_string());
-                carve_and_process(path, &staging, None, &[], &host, &args.action, args.silent, &mut events);
+                carve_and_process(path, &staging, None, &[], &host, &args.action, args.carve_unallocated, args.silent, &mut events);
                 let _ = std::fs::remove_dir_all(&staging);
             } else {
                 let parent = path.parent().unwrap_or(path).to_path_buf();
@@ -928,7 +962,7 @@ fn run_case(mut args: Args, alpha_given: bool) -> Result<()> {
             "to_read": todo.iter().map(|&i| case.evidence[i].path.clone()).collect::<Vec<_>>(), "targets": targets.len()}),
     );
 
-    args.carve = case.settings.carve;
+    args.carve = case.settings.carve || args.carve_unallocated;
     let counts = Counts { images: n_images, archives: n_archives };
     let outcomes = faramir::jobs::run_all(&targets, jobs, |n, t| {
         let _admitted = faramir::resources::admit();
@@ -1120,7 +1154,9 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let matches = Args::command().get_matches();
-    let args = Args::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    let mut args = Args::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    // reading only the free space is a way of carving
+    args.carve |= args.carve_unallocated;
     install_panic_hook();
     diag::set_quiet(args.silent);
     diag::set_verbose(args.verbose);

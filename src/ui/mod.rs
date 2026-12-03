@@ -164,6 +164,9 @@ pub struct App {
     pub(crate) calmed: bool,
     pub(crate) options_open: bool,
     pub(crate) opt: Settings,
+    /// Carve only the free space of each image (`--carve-unallocated`): how the runs
+    /// started from this window read, not a setting of the case.
+    pub(crate) opt_carve_free: bool,
     pub(crate) opt_baseline: String,
     pub(crate) opt_alpha: String,
     pub(crate) opt_known_good: String,
@@ -232,6 +235,7 @@ impl App {
             calmed: false,
             options_open: start.options,
             opt: Settings::default(),
+            opt_carve_free: false,
             opt_baseline: String::new(),
             opt_alpha: String::new(),
             opt_known_good: String::new(),
@@ -575,6 +579,9 @@ impl App {
         a.push("--alpha".into());
         a.push(format!("{}", self.opt.alpha));
         a.push(if self.opt.carve { "--carve" } else { "--no-carve" }.into());
+        if self.opt.carve && self.opt_carve_free {
+            a.push("--carve-unallocated".into());
+        }
         a.push(if self.opt.no_hunt { "--no-hunt" } else { "--hunt" }.into());
         if self.opt.known_good.is_empty() {
             a.push("--known-good".into());

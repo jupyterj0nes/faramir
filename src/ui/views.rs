@@ -998,9 +998,13 @@ pub(super) fn options(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Acti
             ui,
             2,
             "Carve registry hives out of the raw bytes",
-            "Also scans every disk image, sector by sector, for registry hives no file points to any more: deleted, in unallocated space, in the pagefile. It finds persistence an attacker removed. The same pass reads the pieces of event logs that are in no log any more (a log that was cleared) and adds the services, tasks and WMI subscriptions they say were installed. It reads the whole image, so it takes as long as the image is big. Rows it finds have the state \"carved\".",
+            "Also scans every disk image, sector by sector, for registry hives no file points to any more: deleted, in unallocated space, in the pagefile. It finds persistence an attacker removed. The same pass reads the pieces of event logs that are in no log any more (a log that was cleared) and adds the services, tasks and WMI subscriptions they say were installed. The same pass puts back hives whose start is gone from the pieces left of them, reads the records of files that are in no folder any more, and looks in the free space for Linux units, crontabs and SSH keys that were deleted. It reads the whole image, so it takes as long as the image is big. Rows it finds have the state \"carved\".",
         );
         ui.checkbox(&mut app.opt.carve, "Carve hives from disk images");
+        ui.add_enabled_ui(app.opt.carve, |ui| {
+            ui.checkbox(&mut app.opt_carve_free, "Read only the free space of each image")
+                .on_hover_text("Skips every byte that belongs to a file (NTFS and ext volumes say which). Quicker, and nothing a file still holds comes out twice. What is left out is what lies inside files: a hive in the pagefile, the old blocks a shadow copy keeps. It is how the runs started from this window read; the case does not remember it.");
+        });
 
         option_title(
             ui,

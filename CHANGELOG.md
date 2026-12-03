@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### `--carve` finds deleted Linux units, crontabs and SSH keys as text; `--carve-unallocated` reads only the free space
+
+- **Linux persistence files as text in free space.** Every free sector that starts with text is read to the end of the text, and kept when all of it is a systemd unit (sections and settings, with a `[Service]`, `[Timer]`, `[Socket]` or `[Path]` section), a crontab (variables and job lines whose time fields can be), or SSH key lines (each key's base64 says the type the line says; `known_hosts` lines are told apart). A fragment is read by the same parsers as a file: `linux:carved:systemd:service`, `linux:carved:cron:…`, `linux:carved:ssh:authorized_key`, state `carved`, no date, confidence `low`, `recovered_from` `carved:<offset>`. With `get-linux-persistence` it is all the pass looks for.
+- **Not what the evidence has**: a text identical to a file of the volume, or to a file the ext4 journal gave back, is not a row.
+- **The free space of an image is known**: the `$Bitmap` of each NTFS volume and the block bitmaps of each ext2/3/4 volume are read; the pass says how much is in use, how much is free and which volumes it has no map for.
+- **`--carve-unallocated`** (also in the window, under the carving option): the carving pass reads only what is free. A block that is all in use is not read. It implies `--carve`; a case does not remember it.
+- Tested with two ext4 disks made on a Linux machine and kept as fixtures. Deleted files with the journal intact: the journal gives the five files back with their dates and the text, which finds the same five, adds no row. The same disk formatted again: the eight units, crontabs and key files it had come back as ten rows, and the notes file that names `[Service]` and `ssh-ed25519` in prose does not. On a 51 GB Windows image (27 GB in use): the whole pass 524 s, 68 hives, 44 rows; the free space alone 134 s, 2 hives, no row. What carving finds on that image lies inside files.
+- **Not done:** carving with several threads. The pass depends on its order (a hive carved whole takes its bins out of what follows), and reading only the free space already divides the time by four where it applies.
+
 ### `--carve` reads the `$MFT` records that are outside the `$MFT`
 
 - **The records of persistence files found anywhere in the bytes are rows**: tasks (`Windows\System32\Tasks`, the old `Windows\Tasks\*.job`), the Startup folders of the machine and of each user, the Group Policy scripts. The path comes from the records of the folders, found in the same pass; a row is tagged `carved`, confidence `medium`, `recovered_from` `carved:<offset of the record>`, at the last write of the file.

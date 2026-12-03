@@ -8,12 +8,14 @@
 //! the registry side ([`hive`]) keeps faramir's header type, error codes and
 //! sidecars.
 
+pub mod alloc;
 pub mod bins;
 pub mod evtx;
 pub mod fold;
 pub mod hive;
 pub mod mft;
 pub mod scan;
+pub mod text;
 pub use blockcarve::source;
 
 use std::collections::HashSet;
@@ -47,6 +49,23 @@ pub struct CarveReport {
     pub duplicates: usize,
     pub matches_extracted: usize,
     pub truncated: usize,
+    /// Bytes not read because they belong to files (`--carve-unallocated`).
+    pub passed_over: u64,
+}
+
+/// What a carving pass collects besides whole hives, and how it reads.
+#[derive(Default)]
+pub struct Extras<'a> {
+    /// Event log chunks.
+    pub logs: Option<&'a mut evtx::Harvest>,
+    /// Hive bins that are on their own.
+    pub loose: Option<&'a mut bins::Loose>,
+    /// `$MFT` records.
+    pub files: Option<&'a mut mft::Job>,
+    /// Linux persistence files, as text in free space.
+    pub text: Option<&'a mut text::Fragments>,
+    /// Read only what this map says is free.
+    pub free_only: Option<&'a alloc::FreeMap>,
 }
 
 impl CarveReport {
@@ -104,19 +123,12 @@ fn progress_bar(size: u64) -> ProgressBar {
 /// `known` holds fingerprints of hives already obtained by other means
 /// (file system, shadow copies); identical copies are reported and skipped.
 pub fn carve_hives(src: &mut dyn BlockSource, out_dir: &Path, known: &HashSet<String>) -> CarveReport {
-    carve_all(src, out_dir, known, None, None, None)
+    carve_all(src, out_dir, known, Extras::default())
 }
 
-/// [`carve_hives`], and in the same pass every event log chunk goes to `logs`,
-/// every hive bin that is on its own to `loose` and every `$MFT` record to `files`.
-pub fn carve_all(
-    src: &mut dyn BlockSource,
-    out_dir: &Path,
-    known: &HashSet<String>,
-    mut logs: Option<&mut evtx::Harvest>,
-    mut loose: Option<&mut bins::Loose>,
-    mut files: Option<&mut mft::Job>,
-) -> CarveReport {
+/// [`carve_hives`], and in the same pass what `extras` asks for is collected.
+pub fn carve_all(src: &mut dyn BlockSource, out_dir: &Path, known: &HashSet<String>, extras: Extras<'_>) -> CarveReport {
+    let Extras { mut logs, mut loose, mut files, mut text, free_only: _ } = extras;
     let label = src.label().to_string();
     let mut report = CarveReport { source: label.clone(), out_dir: out_dir.to_path_buf(), ..Default::default() };
     let mut seen: HashSet<String> = HashSet::new();
@@ -212,7 +224,12 @@ pub fn carve_all(
     };
     let mut on_progress = |offset: u64, _size: u64| pb.set_position(offset);
 
-    let mut stats = scan::scan_many(src, &cfg, &[hive::REGF_MAGIC, blockcarve::evtx::CHUNK_MAGIC, hive::HBIN_MAGIC, blockcarve::ntfs::FILE_MAGIC], &mut on_hit, &mut on_progress);
+    let mut on_block = |offset: u64, bytes: &[u8]| {
+        if let Some(t) = text.as_deref_mut() {
+            t.block(offset, bytes);
+        }
+    };
+    let mut stats = scan::scan_many(src, &cfg, &[hive::REGF_MAGIC, blockcarve::evtx::CHUNK_MAGIC, hive::HBIN_MAGIC, blockcarve::ntfs::FILE_MAGIC], &mut on_hit, &mut on_progress, Some(&mut on_block));
     pb.finish_and_clear();
     // the records of files that are in a persistence folder are read now that the folders are known
     if let Some(job) = files {
@@ -235,13 +252,22 @@ pub fn carve_all(
 
 /// Open `path` and carve it. Errors opening the source are recorded and yield an empty report.
 pub fn carve_path(path: &Path, out_dir: &Path, known: &HashSet<String>) -> CarveReport {
-    carve_path_with(path, out_dir, known, None, None, None)
+    carve_path_with(path, out_dir, known, Extras::default())
 }
 
-/// [`carve_path`], collecting the event log chunks, the loose hive bins and the `$MFT` records too.
-pub fn carve_path_with(path: &Path, out_dir: &Path, known: &HashSet<String>, logs: Option<&mut evtx::Harvest>, loose: Option<&mut bins::Loose>, files: Option<&mut mft::Job>) -> CarveReport {
+/// [`carve_path`], collecting what `extras` asks for and, when it gives a map of the
+/// free space, reading only that.
+pub fn carve_path_with(path: &Path, out_dir: &Path, known: &HashSet<String>, extras: Extras<'_>) -> CarveReport {
     match open_source(path) {
-        Ok(mut src) => carve_all(&mut *src, out_dir, known, logs, loose, files),
+        Ok(mut src) => match extras.free_only.filter(|map| !map.is_empty()) {
+            Some(map) => {
+                let mut free = alloc::FreeOnly::new(&mut *src, map);
+                let mut report = carve_all(&mut free, out_dir, known, extras);
+                report.passed_over = free.passed_over;
+                report
+            }
+            None => carve_all(&mut *src, out_dir, known, extras),
+        },
         Err(e) => {
             diag::record(e);
             CarveReport { source: path.display().to_string(), out_dir: out_dir.to_path_buf(), ..Default::default() }
@@ -252,6 +278,9 @@ pub fn carve_path_with(path: &Path, out_dir: &Path, known: &HashSet<String>, log
 /// Human summary line for the console.
 pub fn summary_line(r: &CarveReport) -> String {
     let mut parts = vec![format!("{} hive(s) carved", r.hives.len())];
+    if r.passed_over > 0 {
+        parts.push(format!("{} MB that belong to files not read", r.passed_over >> 20));
+    }
     if r.truncated > 0 {
         parts.push(format!("{} truncated", r.truncated));
     }
