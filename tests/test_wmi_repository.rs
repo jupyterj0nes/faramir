@@ -82,7 +82,7 @@ fn a_repository_with_no_mapping_file_is_read_and_said() {
     let r = rows(&out);
     assert_eq!(r.len(), 1, "{r:?}");
     assert_eq!((&r[0][4], &r[0][12]), ("live", r"C:\a.exe"));
-    assert!(r[0][13].ends_with("not bound to any filter"), "{}", &r[0][13]);
+    assert!(r[0][13].ends_with(&format!("not bound to any filter{}", wmi::TIME_NOTE)), "{}", &r[0][13]);
     let _ = std::fs::remove_dir_all(&d);
 }
 

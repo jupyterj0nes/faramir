@@ -10,7 +10,8 @@
 - **The event log and the repository are read together**: a 5861 event of a subscription the repository has is no longer a row of its own, and the binding of a consumer of Windows that runs nothing is not a row, from a log or from carved chunks.
 - A disk image has `OBJECTS.DATA` and the mapping files of each volume copied out (not the ones of its shadow copies).
 - A file that is not a repository gives nothing; no mapping file that can be read is said (`ERR_ING_WMI_REPOSITORY_UNREADABLE`, 2044) and every page then counts as current.
-- Tested with repositories written record by record. On the repository of a lab server (3,667 pages, 9,297 class definitions) the one subscription of Windows is read and left out, in about a second. **Not yet tried on a real repository holding a subscription that runs a command**, on a real mapping file of Windows 7, or on a real deleted subscription; Windows XP repositories are not read.
+- **The time of a row is the start of the WMI service run that wrote the object**, and the row says so: the repository keeps no other time for an object.
+- Tested with repositories written record by record, and on the repository of a lab server (3,867 pages, 9,297 class definitions) where subscriptions were created, changed and deleted: a command line consumer, a script consumer with text that is not ASCII, a consumer nothing binds, the deleted subscription (from an old page) and what a changed consumer ran before all come out as they were made; the subscription of Windows is left out. Not tried on a real mapping file of Windows 7; Windows XP repositories are not read.
 
 ### The event logs are read for what was installed and is there no more
 

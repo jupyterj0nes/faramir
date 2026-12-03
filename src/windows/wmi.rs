@@ -25,6 +25,12 @@
 //! replaced: it is given as `deleted`, with low confidence, because nothing
 //! says how long ago that was.
 //!
+//! The time an object carries is not the time it was written: every object
+//! written in one run of the WMI service has the time that run started (and a
+//! count after it, so the order in which they were written is kept). A row has
+//! that time, and says so ([`TIME_NOTE`]): the object was written at some
+//! moment between it and the next start of the service.
+//!
 //! Repositories of Windows XP (MD5 names, another layout) are not read.
 
 use std::collections::{HashMap, HashSet};
@@ -51,6 +57,9 @@ pub const STAGED_REPOSITORY: &[&str] = &["wbem", "Repository"];
 pub const MAX_OBJECTS_BYTES: u64 = 2 << 30;
 /// What `recovered_from` starts with for an instance that is no longer current; the page follows.
 pub const RECOVERED_PREFIX: &str = "wmi_page:";
+
+/// How every row ends: what its time is.
+pub const TIME_NOTE: &str = " [time: the start of the WMI service run that wrote it]";
 
 pub const FILTER: &str = "__EventFilter";
 pub const BINDING: &str = "__FilterToConsumerBinding";
@@ -242,7 +251,7 @@ pub fn mapped_pages(map: &[u8]) -> Option<(u32, HashSet<u32>)> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Instance {
     pub class: String,
-    /// When it was written, `YYYY-MM-DD HH:MM:SS.mmm`.
+    /// When the run of the WMI service that wrote it started, `YYYY-MM-DD HH:MM:SS.mmm`.
     pub time: String,
     /// Page of the objects file it is in.
     pub page: u32,
@@ -446,7 +455,7 @@ pub fn findings(repo: &Repository, origin: &Path) -> Vec<Persistence> {
     let row = |i: &Instance, what: String, value: String| Persistence {
         timestamp: i.time.clone(),
         technique: technique.to_string(),
-        path: if i.current { what } else { format!("{what} (no longer in the repository: page {} is not a current one)", i.page) },
+        path: if i.current { format!("{what}{TIME_NOTE}") } else { format!("{what} (no longer in the repository: page {} is not a current one){TIME_NOTE}", i.page) },
         value,
         access_gained: "System".to_string(),
         source: if i.current { String::new() } else { SOURCE_DELETED.to_string() },
@@ -767,7 +776,8 @@ mod tests {
         assert_eq!(f.len(), 1, "{f:#?}");
         assert_eq!((f[0].technique.as_str(), f[0].value.as_str(), f[0].source.as_str(), f[0].confidence.as_str()), ("WMI Event Subscription", "powershell.exe -nop -w hidden -enc QQBCAA==", "", ""));
         assert_eq!(f[0].timestamp, "2025-11-11 02:00:02.000", "the time of the binding");
-        assert_eq!(f[0].path, "WMI subscription: consumer CommandLineEventConsumer=\"Updater\" bound to filter \"Boot\" (SELECT * FROM __InstanceModificationEvent WITHIN 60 WHERE TargetInstance ISA 'Win32_PerfFormattedData_PerfOS_System'; in root\\cimv2)");
+        assert!(f[0].path.ends_with(TIME_NOTE));
+        assert_eq!(f[0].path.trim_end_matches(TIME_NOTE), "WMI subscription: consumer CommandLineEventConsumer=\"Updater\" bound to filter \"Boot\" (SELECT * FROM __InstanceModificationEvent WITHIN 60 WHERE TargetInstance ISA 'Win32_PerfFormattedData_PerfOS_System'; in root\\cimv2)");
     }
 
     #[test]
@@ -777,7 +787,7 @@ mod tests {
         let f = findings(&read_repository(&objects(&[classes_page(), data]), &[mapping(1, &[0, 1])]), Path::new("o"));
         assert_eq!(f.len(), 1);
         assert_eq!(f[0].value, script);
-        assert!(f[0].path.ends_with(", script in VBScript"), "{}", f[0].path);
+        assert!(f[0].path.trim_end_matches(TIME_NOTE).ends_with(", script in VBScript"), "{}", f[0].path);
     }
 
     #[test]
@@ -801,7 +811,7 @@ mod tests {
         assert_eq!(f.len(), 2, "{f:#?}");
         assert_eq!((f[0].value.as_str(), f[0].source.as_str()), (r"C:\k.exe", ""));
         assert_eq!((f[1].value.as_str(), f[1].source.as_str(), f[1].confidence.as_str(), f[1].recovered_from.as_str()), (r"C:\ProgramData\g.exe", "deleted", "low", "wmi_page:1"));
-        assert!(f[1].path.ends_with("(no longer in the repository: page 1 is not a current one)"), "{}", f[1].path);
+        assert!(f[1].path.trim_end_matches(TIME_NOTE).ends_with("(no longer in the repository: page 1 is not a current one)"), "{}", f[1].path);
         // with no mapping file every page counts as current
         let repo = read_repository(&o, &[]);
         assert!(!repo.mapped);
@@ -830,11 +840,11 @@ mod tests {
         let data = page(&[command_consumer("Alone", r"C:\a.exe", T), filter("F", "select * from X", T), binding("CommandLineEventConsumer", "Missing", "F", T), binding("EvilConsumer", "Own", "NoFilter", T)]);
         let f = findings(&read_repository(&objects(&[classes_page(), data]), &[mapping(1, &[0, 1])]), Path::new("o"));
         assert_eq!(f.len(), 3, "{f:#?}");
-        assert!(f[0].path.ends_with(", the consumer is not in the repository") && f[0].value == "CommandLineEventConsumer.Name=\"Missing\"", "{:?}", f[0]);
+        assert!(f[0].path.trim_end_matches(TIME_NOTE).ends_with(", the consumer is not in the repository") && f[0].value == "CommandLineEventConsumer.Name=\"Missing\"", "{:?}", f[0]);
         // a consumer of a class that is not one of Windows: the binding is the row
         assert!(f[1].path.contains("consumer EvilConsumer=\"Own\" bound to filter \"NoFilter\" (the filter is not in the repository)"), "{}", f[1].path);
         assert_eq!((f[2].value.as_str(), f[2].source.as_str()), (r"C:\a.exe", ""));
-        assert!(f[2].path.ends_with("not bound to any filter"));
+        assert!(f[2].path.trim_end_matches(TIME_NOTE).ends_with("not bound to any filter"));
     }
 
     #[test]
