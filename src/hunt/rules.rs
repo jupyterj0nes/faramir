@@ -687,7 +687,8 @@ pub static RULES: &[Rule] = &[
         attack: "T1027",
         level: Level::High,
         title: "Executable code in a non-executable file",
-        check: |r| is_windows(r) && runs_code(r) && DISGUISE_EXT.contains(&r.image_ext.as_str()) && (!r.launcher.is_empty() || r.technique != "file_association_hijack"),
+        // (`desktop.ini` is in every Startup folder: it is how Explorer names the folder, and runs nothing)
+        check: |r| is_windows(r) && runs_code(r) && DISGUISE_EXT.contains(&r.image_ext.as_str()) && (!r.launcher.is_empty() || r.technique != "file_association_hijack") && !(r.technique == "startup_folder" && r.image_name == "desktop.ini"),
     },
     Rule {
         id: "H1015",
@@ -1078,7 +1079,8 @@ static LATER: &[Rule] = &[
         title: "Name one letter away from a system binary",
         check: |r| {
             let name = stem(&r.image_name);
-            is_windows(r) && name.len() >= 5 && name != "service" && [".exe", ".dll"].contains(&r.image_ext.as_str()) && !SYSTEM_BINARY_NAMES.contains(&r.image_name.as_str()) && SYSTEM_BINARY_NAMES.iter().any(|known| stem(known).len() >= 5 && one_letter_away(name, stem(known)))
+            // (programs only: among the libraries of Windows there are such pairs, `iertutil.dll` and `certutil`)
+            is_windows(r) && name.len() >= 5 && name != "service" && r.image_ext == ".exe" && !SYSTEM_BINARY_NAMES.contains(&r.image_name.as_str()) && SYSTEM_BINARY_NAMES.iter().any(|known| stem(known).len() >= 5 && one_letter_away(name, stem(known)))
         },
     },
     Rule {

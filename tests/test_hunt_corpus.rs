@@ -237,9 +237,13 @@ fn names_that_say_what_an_entry_is() {
         let cmd = format!("C:\\Windows\\System32\\{name} -k x");
         assert_eq!(verdict(SERVICE, &cmd), Hunt::Significant, "{name}: {:?}", ids(SERVICE, &cmd));
     }
-    for name in ["svchost.exe", "taskhostw.exe", "service.exe", "iexplore.exe", "myapp.exe", "dllhost.exe"] {
+    for name in ["svchost.exe", "taskhostw.exe", "service.exe", "iexplore.exe", "myapp.exe", "dllhost.exe", "iertutil.dll"] {
         assert!(!ids(SERVICE, &format!("C:\\Windows\\System32\\{name}")).contains(&"H1021"), "{name}");
     }
+    // the file Explorer keeps in every Startup folder is not a program in disguise
+    const STARTUP: &str = "windows:persistence:startup_folder";
+    assert!(!ids(STARTUP, "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\StartUp\\desktop.ini").contains(&"H1014"));
+    assert!(ids(STARTUP, "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\StartUp\\update.ini").contains(&"H1014"));
     // a driver brought along to be abused speaks even from the folder of the drivers
     assert_eq!(verdict(SERVICE, "\\??\\C:\\Windows\\System32\\drivers\\RTCore64.sys"), Hunt::Candidate);
     assert_eq!(verdict("windows:persistence:netsh_helper_dll", "evilhelper.dll"), Hunt::Candidate);
@@ -298,7 +302,7 @@ fn a_stock_folder_does_not_vouch_for_what_a_command_does() {
 }
 
 #[test]
-fn a_stock_folder_does_not_vouch_for_what_was_written_after_the_baseline() {
+fn a_stock_folder_still_vouches_for_what_was_written_after_the_baseline() {
     let row = |host: &str, cmd: &str, when: &str| Event {
         timestamp: when.into(),
         computer: host.into(),
@@ -314,7 +318,9 @@ fn a_stock_folder_does_not_vouch_for_what_was_written_after_the_baseline() {
     ];
     let settings = HuntSettings { baseline: Some(faramir::hunt::parse_baseline("2026-10-20").unwrap()), ..Default::default() };
     let (v, _) = evaluate(&events, &settings);
-    assert_eq!((v[0].hunt, v[1].hunt), (Hunt::Candidate, Hunt::Habitual), "{:?}", v);
+    // (a system writes to its own services at every update: on the lab hosts
+    // the other answer made 268 stock rows candidates)
+    assert_eq!((v[0].hunt, v[1].hunt), (Hunt::Habitual, Hunt::Habitual), "{:?}", v);
 }
 
 #[test]

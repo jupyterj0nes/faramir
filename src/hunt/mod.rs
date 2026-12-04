@@ -295,10 +295,12 @@ pub fn evaluate(events: &[Event], settings: &HuntSettings) -> (Vec<Verdict>, Hun
         let vouched = exempt[i];
         let st = &stats[i];
         let after_baseline = settings.baseline.is_some_and(|b| row.ts.is_none_or(|t| t >= b)) && row.state == State::Live;
-        // the folder of an entry does not vouch for when it was written, nor for
-        // what its command line does: written after the baseline it is to be
-        // looked at, and the rules that read the command still speak
-        let review_floor = (after_baseline && (!vouched || by_folder[i])) || (row.state != State::Live && !clean);
+        // the folder of an entry does not vouch for what its command line does:
+        // the rules that read the command still speak. (It does vouch for when
+        // it was written: a system writes to its own services and tasks at every
+        // update, and on the lab hosts that floor alone made 268 stock rows
+        // candidates.)
+        let review_floor = (after_baseline && !vouched) || (row.state != State::Live && !clean);
         let command_speaks = by_folder[i] && counting.iter().any(|r| r.level == Level::Medium && rules::READS_THE_COMMAND.contains(&r.id));
 
         // what the statistics (and the row's state) say
