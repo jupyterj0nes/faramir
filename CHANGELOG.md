@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### The hunt, reviewed against what attacks leave
+
+The rules were read against a corpus written for it: 179 persistence rows in the shape attacks leave them (after the public descriptions of the techniques: ATT&CK, Atomic Red Team, LOLBAS, reports on malware families) and 124 rows of stock or common software that look a little odd. Each is hunted alone, with no baseline and no known-good list, so only the rules and the stock lists speak. Before: 121 of the 179 flagged (96 significant), and 26 of the 124 ordinary rows significant. Now: 133 flagged (107 significant), and 16 ordinary rows significant. The corpus and what the hunt says of every row are in `tests/fixtures/hunt_corpus/`; a rule that moves a row fails the test until the ledger is written again, so its diff is the effect of the change.
+
+- **PowerShell is read however its parameters are spelled** (H1002, H3006): `-` or `/`, any prefix PowerShell takes (`-w`, `-wi`, `-ex`, `-e`, `-en`), `-w 1`, the value quoted. `-e` with any base64, not six known beginnings.
+- **What hides a word does not hide it from the rules**: carets (`c^ertutil`), doubled quotes (`power""shell`), the `.exe` of a tool, the space after a comma, runs of spaces. A caret inside a word is itself said (H3006). `net1`, `schtasks /change` and a script built from the registry (`[scriptblock]::Create`) are read.
+- **New, H1020 (high): a signed proxy binary running a file of a user-writable folder** (`regsvr32 -s <dll in AppData>`, `rundll32 <dll in ProgramData>,Entry`). It had only the low rule of its folder.
+- **Slots the system loads into its own processes** are a medium rule when they hold something not known by name (H1012): WMI event subscriptions, LSA packages, security support providers, print monitors. `mimilib`, `mimidrv` and `memssp` are tools (H3007).
+- **H1001 (tool fetching remote content) is about tools that fetch.** A browser, an Office program or `explorer` given an address is not one; a switch is not a tool (`/update` was read as Squirrel's `update`); a path on a share is "remote" only for the tools that load from one.
+- **H1011 (alternate data stream) reads a stream and nothing else.** An address and the text of a script taken as the image were read as one: it fired, high, on a stock Windows task. Its four hits on the clean reference were those, so it now has the points of a rule that never fired there (33, was 27).
+- **Linux downloads** (H3004): a pipe into an interpreter is read with a path, with `sudo`, with any spacing; `curl` and `wget` with a bare address; `urlopen` with `exec`. A job that asks an address and throws the answer away (`-o /dev/null`, `--spider`) is a health check and no longer high; one that only asks is the new medium rule H3016. Octal `printf` is obfuscation.
+- **Fewer high rules on stock content**: sudoers `env_keep` only when it keeps a variable that loads code (H2010; `!lecture` and the mail options are out of it); the command an SSH key forces is read as a command, so `rsync` no longer has `nc` in it and a script of the account is not a backdoor (H2022); a log appended under `/home` is not persistence (H3011), a line appended to a shell profile or to `authorized_keys` is.
+- **Known and not done** (each is a row of the corpus that is still missed, with its reason in the review): whatever is put in System32 is taken as stock, and the medium rules do not speak there; the shell extensions, credential providers and COM redirects written as `{CLSID} -> dll` are read by their CLSID; a payload named in the arguments of an interpreter or behind `nice -n`, `timeout`, `sudo -u`; the cron schedule and several shell-profile lines never reach the rules.
+
 ### The window: a chronicle, an explorer, and what faramir is doing
 
 - **Chronicle** (`--ui-view chronicle`, key `2`): the rows over time, one lane a host; a faint band for what the hunt let pass, a mark for each row it flagged (point: what it is; click: its row). Wheel to go closer, drag to move along, double click for the whole case.

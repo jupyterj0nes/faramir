@@ -1,0 +1,1242 @@
+[
+ {
+  "id": "BW001",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "\"C:\\Users\\alice\\AppData\\Local\\Microsoft\\Teams\\Update.exe\" --processStart \"Teams.exe\" --process-start-args \"--system-initiated\"",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\com.squirrel.Teams.Teams",
+  "user": "User",
+  "source": "Microsoft Teams classic"
+ },
+ {
+  "id": "BW002",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "\"C:\\Users\\alice\\AppData\\Local\\Microsoft\\OneDrive\\OneDrive.exe\" /background",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\OneDrive",
+  "user": "User",
+  "source": "OneDrive per-user"
+ },
+ {
+  "id": "BW003",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "\"C:\\Users\\alice\\AppData\\Roaming\\Zoom\\bin\\Zoom.exe\" --background=true",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\Zoom",
+  "user": "User",
+  "source": "Zoom per-user install"
+ },
+ {
+  "id": "BW004",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "\"C:\\Users\\alice\\AppData\\Local\\Discord\\Update.exe\" --processStart Discord.exe",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\Discord",
+  "user": "User",
+  "source": "Discord (Squirrel)"
+ },
+ {
+  "id": "BW005",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "\"C:\\Users\\alice\\AppData\\Roaming\\Spotify\\Spotify.exe\" --autostart --minimized",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\Spotify",
+  "user": "User",
+  "source": "Spotify"
+ },
+ {
+  "id": "BW006",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "\"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\" --no-startup-window --win-session-start",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\MicrosoftEdgeAutoLaunch_0123456789ABCDEF0123456789ABCDEF",
+  "user": "User",
+  "source": "Edge startup boost"
+ },
+ {
+  "id": "BW007",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "C:\\Windows\\system32\\rundll32.exe C:\\Windows\\System32\\LogiLDA.dll,LogiFetch",
+  "path": "SOFTWARE:Microsoft\\Windows\\CurrentVersion\\Run\\Logitech Download Assistant",
+  "user": "System",
+  "source": "Logitech Download Assistant"
+ },
+ {
+  "id": "BW008",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "\"C:\\Users\\alice\\AppData\\Local\\GoToMeeting\\19950\\g2mstart.exe\" /Trigger RunAtLogon",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\GoToMeeting",
+  "user": "User",
+  "source": "GoToMeeting"
+ },
+ {
+  "id": "BW009",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "\"C:\\Program Files\\TeamViewer\\TeamViewer.exe\" minimize",
+  "path": "SOFTWARE:Microsoft\\Windows\\CurrentVersion\\Run\\TeamViewer",
+  "user": "System",
+  "source": "TeamViewer (installed by IT)"
+ },
+ {
+  "id": "BW010",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "\"C:\\Users\\alice\\AppData\\Local\\JetBrains\\Toolbox\\bin\\jetbrains-toolbox.exe\" --minimize",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\JetBrains Toolbox",
+  "user": "User",
+  "source": "JetBrains Toolbox"
+ },
+ {
+  "id": "BW011",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "\"C:\\Program Files\\WindowsApps\\MSTeams_24277.3507.3205.5228_x64__8wekyb3d8bbwe\\ms-teams.exe\" msteams:system-initiated",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\TeamsMachineInstaller",
+  "user": "User",
+  "source": "new Teams"
+ },
+ {
+  "id": "BW012",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "\"C:\\Users\\alice\\AppData\\Local\\1Password\\app\\8\\1Password.exe\" --silent",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\1Password",
+  "user": "User",
+  "source": "1Password"
+ },
+ {
+  "id": "BW013",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "\"C:\\Users\\alice\\AppData\\Local\\Microsoft\\EdgeUpdate\\1.3.195.35\\MicrosoftEdgeUpdateCore.exe\"",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\Microsoft Edge Update",
+  "user": "User",
+  "source": "Edge per-user updater"
+ },
+ {
+  "id": "BW014",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "\"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\" --kiosk https://intranet.corp.example/portal --edge-kiosk-type=fullscreen",
+  "path": "SOFTWARE:Microsoft\\Windows\\CurrentVersion\\Run\\Kiosk",
+  "user": "System",
+  "source": "kiosk machine start page"
+ },
+ {
+  "id": "BW015",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "rundll32.exe dfshim.dll,ShOpenVerbApplication http://apps.corp.example/timesheet/Timesheet.application",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\Timesheet",
+  "user": "User",
+  "source": "ClickOnce line-of-business app set to start at logon"
+ },
+ {
+  "id": "BW016",
+  "os": "windows",
+  "technique": "Registry RunOnce Key",
+  "artifact": "windows:persistence:registry_runonce_key",
+  "value": "C:\\Windows\\System32\\rundll32.exe C:\\Windows\\System32\\advpack.dll,DelNodeRunDLL32 \"C:\\Users\\alice\\AppData\\Local\\Temp\\IXP000.TMP\"",
+  "path": "SOFTWARE:Microsoft\\Windows\\CurrentVersion\\RunOnce\\wextract_cleanup0",
+  "user": "System",
+  "source": "IExpress installer clean-up (wextract_cleanup0)"
+ },
+ {
+  "id": "BW017",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "\"C:\\Program Files\\Sysinternals\\Bginfo64.exe\" \"\\\\corp.example\\NETLOGON\\bginfo.bgi\" /timer:0 /silent /nolicprompt",
+  "path": "SOFTWARE:Microsoft\\Windows\\CurrentVersion\\Run\\BGInfo",
+  "user": "System",
+  "source": "BGInfo with a config on NETLOGON"
+ },
+ {
+  "id": "BW018",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "\"C:\\Program Files\\Vendor\\Agent\\agent.exe\" /update https://updates.vendor.example/feed.xml",
+  "path": "SOFTWARE:Microsoft\\Windows\\CurrentVersion\\Run\\VendorAgent",
+  "user": "System",
+  "source": "vendor agent with an update feed argument (made-up vendor, common shape)"
+ },
+ {
+  "id": "BW019",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "\"C:\\Program Files\\Realtek\\Audio\\HDA\\RtkNGUI64.exe\" -s",
+  "path": "SOFTWARE:Microsoft\\Windows\\CurrentVersion\\Run\\RTHDVCPL",
+  "user": "System",
+  "source": "Realtek audio"
+ },
+ {
+  "id": "BW020",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "cmd.exe /c \"\\\\corp.example\\NETLOGON\\mapdrives.cmd\"",
+  "path": "SOFTWARE:Microsoft\\Windows\\CurrentVersion\\Run\\MapDrives",
+  "user": "System",
+  "source": "logon script from NETLOGON through a Run key"
+ },
+ {
+  "id": "BW021",
+  "os": "windows",
+  "technique": "Windows Service",
+  "artifact": "windows:persistence:windows_service",
+  "value": "\"C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\4.18.24090.11-0\\MsMpEng.exe\"",
+  "path": "SYSTEM:ControlSet001\\Services\\WinDefend",
+  "user": "System",
+  "source": "Microsoft Defender"
+ },
+ {
+  "id": "BW022",
+  "os": "windows",
+  "technique": "Windows Service",
+  "artifact": "windows:persistence:windows_service",
+  "value": "\"C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\4.18.24090.11-0\\NisSrv.exe\"",
+  "path": "SYSTEM:ControlSet001\\Services\\WdNisSvc",
+  "user": "System",
+  "source": "Microsoft Defender network inspection"
+ },
+ {
+  "id": "BW023",
+  "os": "windows",
+  "technique": "Windows Service",
+  "artifact": "windows:persistence:windows_service",
+  "value": "\\??\\C:\\ProgramData\\Microsoft\\Windows Defender\\Definition Updates\\{5D2C3F9A-1B2C-4D3E-8F90-A1B2C3D4E5F6}\\MpKslDrv.sys",
+  "path": "SYSTEM:ControlSet001\\Services\\MpKsl0a1b2c3d",
+  "user": "System",
+  "source": "Defender definition-update driver"
+ },
+ {
+  "id": "BW024",
+  "os": "windows",
+  "technique": "Windows Service",
+  "artifact": "windows:persistence:windows_service",
+  "value": "C:\\Windows\\System32\\svchost.exe -k netsvcs -p",
+  "path": "SYSTEM:ControlSet001\\Services\\Schedule",
+  "user": "System",
+  "source": "stock service"
+ },
+ {
+  "id": "BW025",
+  "os": "windows",
+  "technique": "Windows Service",
+  "artifact": "windows:persistence:windows_service",
+  "value": "\"C:\\Program Files (x86)\\Google\\Update\\GoogleUpdate.exe\" /svc",
+  "path": "SYSTEM:ControlSet001\\Services\\gupdate",
+  "user": "System",
+  "source": "Google Update"
+ },
+ {
+  "id": "BW026",
+  "os": "windows",
+  "technique": "Windows Service",
+  "artifact": "windows:persistence:windows_service",
+  "value": "\"C:\\Program Files\\CrowdStrike\\CSFalconService.exe\"",
+  "path": "SYSTEM:ControlSet001\\Services\\CSFalconService",
+  "user": "System",
+  "source": "CrowdStrike Falcon"
+ },
+ {
+  "id": "BW027",
+  "os": "windows",
+  "technique": "Windows Service",
+  "artifact": "windows:persistence:windows_service",
+  "value": "\"C:\\Program Files (x86)\\Splashtop\\Splashtop Remote\\Server\\SRService.exe\"",
+  "path": "SYSTEM:ControlSet001\\Services\\SplashtopRemoteService",
+  "user": "System",
+  "source": "Splashtop (IT-managed)"
+ },
+ {
+  "id": "BW028",
+  "os": "windows",
+  "technique": "Windows Service",
+  "artifact": "windows:persistence:windows_service",
+  "value": "\"C:\\Program Files\\Common Files\\Microsoft Shared\\ClickToRun\\OfficeClickToRun.exe\" /service",
+  "path": "SYSTEM:ControlSet001\\Services\\ClickToRunSvc",
+  "user": "System",
+  "source": "Office Click-to-Run"
+ },
+ {
+  "id": "BW029",
+  "os": "windows",
+  "technique": "Windows Service",
+  "artifact": "windows:persistence:windows_service",
+  "value": "\"C:\\Program Files\\Zabbix Agent\\zabbix_agentd.exe\" --config \"C:\\Program Files\\Zabbix Agent\\zabbix_agentd.conf\"",
+  "path": "SYSTEM:ControlSet001\\Services\\Zabbix Agent",
+  "user": "System",
+  "source": "Zabbix agent"
+ },
+ {
+  "id": "BW030",
+  "os": "windows",
+  "technique": "Windows Service",
+  "artifact": "windows:persistence:windows_service",
+  "value": "\"C:\\Program Files\\Microsoft SQL Server\\MSSQL15.MSSQLSERVER\\MSSQL\\Binn\\sqlservr.exe\" -sMSSQLSERVER",
+  "path": "SYSTEM:ControlSet001\\Services\\MSSQLSERVER",
+  "user": "System",
+  "source": "SQL Server"
+ },
+ {
+  "id": "BW031",
+  "os": "windows",
+  "technique": "Windows Service",
+  "artifact": "windows:persistence:windows_service",
+  "value": "C:\\Windows\\CCM\\CcmExec.exe",
+  "path": "SYSTEM:ControlSet001\\Services\\CcmExec",
+  "user": "System",
+  "source": "ConfigMgr client"
+ },
+ {
+  "id": "BW032",
+  "os": "windows",
+  "technique": "Windows Service",
+  "artifact": "windows:persistence:windows_service",
+  "value": "C:\\Windows\\Sysmon64.exe",
+  "path": "SYSTEM:ControlSet001\\Services\\Sysmon64",
+  "user": "System",
+  "source": "Sysmon"
+ },
+ {
+  "id": "BW033",
+  "os": "windows",
+  "technique": "Windows Service",
+  "artifact": "windows:persistence:windows_service",
+  "value": "\"C:\\Program Files (x86)\\AnyDesk\\AnyDesk.exe\" --service",
+  "path": "SYSTEM:ControlSet001\\Services\\AnyDesk",
+  "user": "System",
+  "source": "AnyDesk installed by IT"
+ },
+ {
+  "id": "BW034",
+  "os": "windows",
+  "technique": "Windows Service",
+  "artifact": "windows:persistence:windows_service",
+  "value": "C:\\ProgramData\\chocolatey\\lib\\nssm\\tools\\nssm.exe",
+  "path": "SYSTEM:ControlSet001\\Services\\MyAppSvc",
+  "user": "System",
+  "source": "service wrapped with NSSM from Chocolatey"
+ },
+ {
+  "id": "BW035",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "%localappdata%\\Microsoft\\OneDrive\\OneDriveStandaloneUpdater.exe /reporting",
+  "path": "Windows\\System32\\Tasks\\OneDrive Reporting Task-S-1-5-21-1111111111-2222222222-3333333333-1001",
+  "user": "System",
+  "source": "OneDrive per-user task"
+ },
+ {
+  "id": "BW036",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "\"C:\\Program Files (x86)\\Google\\Update\\GoogleUpdate.exe\" /ua /installsource scheduler",
+  "path": "Windows\\System32\\Tasks\\GoogleUpdateTaskMachineUA",
+  "user": "System",
+  "source": "Google Update task"
+ },
+ {
+  "id": "BW037",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "\"C:\\Program Files\\Mozilla Firefox\\default-browser-agent.exe\" do-task \"308046B0AF4A39CB\"",
+  "path": "Windows\\System32\\Tasks\\Mozilla\\Firefox Default Browser Agent 308046B0AF4A39CB",
+  "user": "System",
+  "source": "Firefox default browser agent"
+ },
+ {
+  "id": "BW038",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "powershell.exe -ExecutionPolicy Bypass -NoProfile -File \"C:\\Program Files\\Scripts\\backup.ps1\"",
+  "path": "Windows\\System32\\Tasks\\Nightly Backup",
+  "user": "System",
+  "source": "administrator's PowerShell task"
+ },
+ {
+  "id": "BW039",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "%windir%\\system32\\WindowsPowerShell\\v1.0\\powershell.exe -ExecutionPolicy Unrestricted -NonInteractive -NoProfile -WindowStyle Hidden \"& %windir%\\system32\\WindowsPowerShell\\v1.0\\Modules\\SmbShare\\DisableUnusedSmb1.ps1 -Scenario Client\"",
+  "path": "Windows\\System32\\Tasks\\Microsoft\\Windows\\SMB\\UninstallSMB1ClientTask",
+  "user": "System",
+  "source": "stock Windows 10/11 SMB1 removal task"
+ },
+ {
+  "id": "BW040",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "C:\\Windows\\System32\\sc.exe start w32time task_started",
+  "path": "Windows\\System32\\Tasks\\Microsoft\\Windows\\Time Synchronization\\SynchronizeTime",
+  "user": "System",
+  "source": "stock task"
+ },
+ {
+  "id": "BW041",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "\"C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\4.18.24090.11-0\\MpCmdRun.exe\" -IdleTask -TaskName WdCacheMaintenance",
+  "path": "Windows\\System32\\Tasks\\Microsoft\\Windows\\Windows Defender\\Windows Defender Cache Maintenance",
+  "user": "System",
+  "source": "stock Defender task after a platform update"
+ },
+ {
+  "id": "BW042",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "\"C:\\Users\\alice\\AppData\\Local\\Programs\\Python\\Python311\\python.exe\" C:\\Users\\alice\\scripts\\sync.py",
+  "path": "Windows\\System32\\Tasks\\sync",
+  "user": "System",
+  "source": "developer's own Python task"
+ },
+ {
+  "id": "BW043",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "C:\\ProgramData\\chocolatey\\bin\\choco.exe upgrade all -y",
+  "path": "Windows\\System32\\Tasks\\choco-upgrade",
+  "user": "System",
+  "source": "Chocolatey upgrade task"
+ },
+ {
+  "id": "BW044",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "\"C:\\Users\\alice\\AppData\\Local\\BraveSoftware\\Update\\BraveUpdate.exe\" /c",
+  "path": "Windows\\System32\\Tasks\\BraveSoftwareUpdateTaskUserS-1-5-21-1111111111-2222222222-3333333333-1001Core",
+  "user": "System",
+  "source": "Brave per-user updater"
+ },
+ {
+  "id": "BW045",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "C:\\Windows\\System32\\msiexec.exe /i \"\\\\FS01\\deploy\\agent.msi\" /qn",
+  "path": "Windows\\System32\\Tasks\\Deploy Agent",
+  "user": "System",
+  "source": "software deployment from a file share"
+ },
+ {
+  "id": "BW046",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "\"C:\\Program Files\\rclone\\rclone.exe\" sync D:\\Data backup:corp-data --log-file C:\\Logs\\rclone.log",
+  "path": "Windows\\System32\\Tasks\\Offsite Backup",
+  "user": "System",
+  "source": "rclone backup job"
+ },
+ {
+  "id": "BW047",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "C:\\Windows\\System32\\cscript.exe //B //Nologo \"C:\\Program Files\\Microsoft Office\\Office16\\OSPP.VBS\" /act",
+  "path": "Windows\\System32\\Tasks\\Office Activation",
+  "user": "System",
+  "source": "Office volume activation"
+ },
+ {
+  "id": "BW048",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\ngentask.exe /RuntimeWide /StopEvent:1234",
+  "path": "Windows\\System32\\Tasks\\Microsoft\\Windows\\.NET Framework\\.NET Framework NGEN v4.0.30319 64",
+  "user": "System",
+  "source": "stock NGEN task"
+ },
+ {
+  "id": "BW049",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "%SystemRoot%\\System32\\cmd.exe /d /c %SystemRoot%\\System32\\silcollector.cmd publish",
+  "path": "Windows\\System32\\Tasks\\Microsoft\\Windows\\Software Inventory Logging\\Collection",
+  "user": "System",
+  "source": "stock Windows Server task"
+ },
+ {
+  "id": "BW050",
+  "os": "windows",
+  "technique": "Group Policy Script",
+  "artifact": "windows:persistence:group_policy_script",
+  "value": "\\\\corp.example\\SysVol\\corp.example\\Policies\\{31B2F340-016D-11D2-945F-00C04FB984F9}\\Machine\\Scripts\\Startup\\map.bat",
+  "path": "SOFTWARE:Microsoft\\Windows\\CurrentVersion\\Group Policy\\Scripts\\Startup\\0\\0",
+  "user": "System",
+  "source": "ordinary GPO startup script"
+ },
+ {
+  "id": "BW051",
+  "os": "windows",
+  "technique": "COM Object Hijacking",
+  "artifact": "windows:persistence:com_object_hijacking",
+  "value": "C:\\Users\\alice\\AppData\\Local\\Microsoft\\OneDrive\\24.201.1006.0005\\FileSyncShell64.dll",
+  "path": "UsrClass.dat:CLSID\\{CB3D0F55-BC2C-4C1A-85ED-23ED75B5106B}\\InprocServer32",
+  "user": "User",
+  "source": "OneDrive per-user shell extension COM class"
+ },
+ {
+  "id": "BW052",
+  "os": "windows",
+  "technique": "COM Object Hijacking",
+  "artifact": "windows:persistence:com_object_hijacking",
+  "value": "C:\\Users\\alice\\AppData\\Local\\Microsoft\\TeamsMeetingAddin\\1.0.23089.2\\x64\\Microsoft.Teams.AddinLoader.dll",
+  "path": "UsrClass.dat:CLSID\\{19A6E644-14E6-4A60-B8D7-DD20610A871D}\\InprocServer32",
+  "user": "User",
+  "source": "Teams meeting add-in COM class"
+ },
+ {
+  "id": "BW053",
+  "os": "windows",
+  "technique": "Image file execution options",
+  "artifact": "windows:persistence:image_file_execution_options",
+  "value": "\"C:\\Tools\\Sysinternals\\PROCEXP64.EXE\"",
+  "path": "SOFTWARE:Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\taskmgr.exe\\Debugger",
+  "user": "System/User",
+  "source": "Process Explorer 'Replace Task Manager'"
+ },
+ {
+  "id": "BW054",
+  "os": "windows",
+  "technique": "AEDebug Custom Debugger",
+  "artifact": "windows:persistence:aedebug_custom_debugger",
+  "value": "\"C:\\Windows\\system32\\vsjitdebugger.exe\" -p %ld -e %ld",
+  "path": "SOFTWARE:Microsoft\\Windows NT\\CurrentVersion\\AeDebug\\Debugger",
+  "user": "System",
+  "source": "Visual Studio JIT debugger"
+ },
+ {
+  "id": "BW055",
+  "os": "windows",
+  "technique": "Print Monitor DLL",
+  "artifact": "windows:persistence:print_monitor_dll",
+  "value": "pdfcmon.dll",
+  "path": "SYSTEM:ControlSet001\\Control\\Print\\Monitors\\pdfcmon",
+  "user": "System",
+  "source": "PDFCreator port monitor"
+ },
+ {
+  "id": "BW056",
+  "os": "windows",
+  "technique": "Active Setup StubPath",
+  "artifact": "windows:persistence:active_setup_stubpath",
+  "value": "\"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\130.0.2849.56\\Installer\\setup.exe\" --configure-user-settings --verbose-logging --system-level --msedge --channel=stable",
+  "path": "SOFTWARE:Microsoft\\Active Setup\\Installed Components\\{9459C573-B17A-45AE-9F64-1857B5D58CEE}",
+  "user": "System",
+  "source": "Edge Active Setup"
+ },
+ {
+  "id": "BW057",
+  "os": "windows",
+  "technique": "Startup Folder",
+  "artifact": "windows:persistence:startup_folder",
+  "value": "C:\\Users\\alice\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\Send to OneNote.lnk",
+  "path": "C:\\Users\\alice\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\Send to OneNote.lnk",
+  "user": "User",
+  "source": "Office shortcut"
+ },
+ {
+  "id": "BW058",
+  "os": "windows",
+  "technique": "Shell Extension / BHO",
+  "artifact": "windows:persistence:shell_extension___bho",
+  "value": " FileSyncEx = {CB3D0F55-BC2C-4C1A-85ED-23ED75B5106B} -> C:\\Users\\alice\\AppData\\Local\\Microsoft\\OneDrive\\24.201.1006.0005\\FileSyncShell64.dll",
+  "path": "SOFTWARE:Classes\\*\\shellex\\ContextMenuHandlers\\ FileSyncEx",
+  "user": "System",
+  "source": "OneDrive context menu handler"
+ },
+ {
+  "id": "BW059",
+  "os": "windows",
+  "technique": "WMI Event Subscription",
+  "artifact": "windows:persistence:wmi_event_subscription",
+  "value": "cscript KernCap.vbs",
+  "path": "WMI subscription: consumer CommandLineEventConsumer=\"BVTConsumer\" bound to filter \"BVTFilter\"",
+  "user": "System",
+  "source": "legacy stock BVTConsumer"
+ },
+ {
+  "id": "BW060",
+  "os": "windows",
+  "technique": "PowerShell Profile Script",
+  "artifact": "windows:persistence:powershell_profile_script",
+  "value": "C:\\Users\\alice\\Documents\\PowerShell\\Microsoft.PowerShell_profile.ps1",
+  "path": "C:\\Users\\alice\\Documents\\PowerShell\\Microsoft.PowerShell_profile.ps1",
+  "user": "User",
+  "source": "user's own PowerShell profile (oh-my-posh)"
+ },
+ {
+  "id": "BW061",
+  "os": "windows",
+  "technique": "Browser Extension",
+  "artifact": "windows:persistence:browser_extension",
+  "value": "chrome ghbmnnjooekpmoecnnnilnnbdlolhkhi \"Google Docs Offline\" v1.80.1 [store] permissions=alarms,storage,unlimitedStorage",
+  "path": "chrome [Default] ghbmnnjooekpmoecnnnilnnbdlolhkhi",
+  "user": "User",
+  "source": "stock Chrome component extension"
+ },
+ {
+  "id": "BW062",
+  "os": "windows",
+  "technique": "Service Failure Command",
+  "artifact": "windows:persistence:service_failure_command",
+  "value": "customScript.cmd",
+  "path": "SYSTEM:ControlSet001\\Services\\wercplsupport\\FailureCommand",
+  "user": "System",
+  "source": "placeholder failure command on stock services"
+ },
+ {
+  "id": "BW063",
+  "os": "windows",
+  "technique": "Windows Service",
+  "artifact": "windows:persistence:windows_service",
+  "value": "\"C:\\Program Files\\Windows Defender\\MsMpEng.exe\"",
+  "path": "SYSTEM:ControlSet001\\Services\\WinDefend",
+  "user": "System",
+  "source": "Microsoft Defender at its original path (Windows 10 / Server 2016 before a platform update)"
+ },
+ {
+  "id": "BL001",
+  "os": "linux",
+  "technique": "cron:system_job",
+  "artifact": "linux:cron:system_job",
+  "value": "System Cron: cd / && run-parts --report /etc/cron.hourly",
+  "path": "/etc/crontab",
+  "user": "root",
+  "source": "Debian/Ubuntu crontab"
+ },
+ {
+  "id": "BL002",
+  "os": "linux",
+  "technique": "cron:system_job",
+  "artifact": "linux:cron:system_job",
+  "value": "System Cron: test -x /usr/sbin/anacron || ( cd / && run-parts --report /etc/cron.daily )",
+  "path": "/etc/crontab",
+  "user": "root",
+  "source": "Debian/Ubuntu crontab"
+ },
+ {
+  "id": "BL003",
+  "os": "linux",
+  "technique": "cron:system_job",
+  "artifact": "linux:cron:system_job",
+  "value": "System Cron: command -v debian-sa1 > /dev/null && debian-sa1 1 1",
+  "path": "/etc/cron.d/sysstat",
+  "user": "root",
+  "source": "sysstat"
+ },
+ {
+  "id": "BL004",
+  "os": "linux",
+  "technique": "cron:system_job",
+  "artifact": "linux:cron:system_job",
+  "value": "System Cron: [ -x /usr/lib/php/sessionclean ] && if [ ! -d /run/systemd/system ]; then /usr/lib/php/sessionclean; fi",
+  "path": "/etc/cron.d/php",
+  "user": "root",
+  "source": "php session cleanup"
+ },
+ {
+  "id": "BL005",
+  "os": "linux",
+  "technique": "cron:system_job",
+  "artifact": "linux:cron:system_job",
+  "value": "System Cron: test -x /usr/bin/certbot -a \\! -d /run/systemd/system && perl -e 'sleep int(rand(43200))' && certbot -q renew",
+  "path": "/etc/cron.d/certbot",
+  "user": "root",
+  "source": "certbot"
+ },
+ {
+  "id": "BL006",
+  "os": "linux",
+  "technique": "cron:periodic:cron.daily",
+  "artifact": "linux:cron:periodic:cron.daily",
+  "value": "Periodic Cron Script: /etc/cron.daily/logrotate",
+  "path": "/etc/cron.daily/logrotate",
+  "user": "root",
+  "source": "logrotate"
+ },
+ {
+  "id": "BL007",
+  "os": "linux",
+  "technique": "cron:system_job",
+  "artifact": "linux:cron:system_job",
+  "value": "System Cron: if [ -x /usr/share/mdadm/checkarray ] && [ $(date +\\%d) -le 7 ]; then /usr/share/mdadm/checkarray --cron --all --idle --quiet; fi",
+  "path": "/etc/cron.d/mdadm",
+  "user": "root",
+  "source": "mdadm checkarray"
+ },
+ {
+  "id": "BL008",
+  "os": "linux",
+  "technique": "anacron:job",
+  "artifact": "linux:anacron:job",
+  "value": "Anacron [cron.daily] (Period: 1d, Delay: 5m): run-parts --report /etc/cron.daily",
+  "path": "/etc/anacrontab",
+  "user": "root",
+  "source": "anacrontab"
+ },
+ {
+  "id": "BL009",
+  "os": "linux",
+  "technique": "cron:user_spool",
+  "artifact": "linux:cron:user_spool",
+  "value": "User Cron: /usr/bin/rsync -a --delete /home/alice/docs/ backup@nas01:/volume1/backup/",
+  "path": "/var/spool/cron/crontabs/alice",
+  "user": "alice",
+  "source": "user backup job"
+ },
+ {
+  "id": "BL010",
+  "os": "linux",
+  "technique": "cron:user_spool",
+  "artifact": "linux:cron:user_spool",
+  "value": "User Cron: /home/alice/bin/backup.sh >> /home/alice/backup.log 2>&1",
+  "path": "/var/spool/cron/crontabs/alice",
+  "user": "alice",
+  "source": "user script with a log redirect"
+ },
+ {
+  "id": "BL011",
+  "os": "linux",
+  "technique": "cron:user_spool",
+  "artifact": "linux:cron:user_spool",
+  "value": "User Cron: curl -fsS -m 10 --retry 5 -o /dev/null https://hc-ping.com/1b2c3d4e-0000-0000-0000-000000000000",
+  "path": "/var/spool/cron/crontabs/alice",
+  "user": "alice",
+  "source": "healthchecks.io ping"
+ },
+ {
+  "id": "BL012",
+  "os": "linux",
+  "technique": "cron:system_job",
+  "artifact": "linux:cron:system_job",
+  "value": "System Cron: wget -q -O /dev/null https://www.example.org/wp-cron.php?doing_wp_cron",
+  "path": "/etc/cron.d/wordpress",
+  "user": "www-data",
+  "source": "WordPress cron trigger"
+ },
+ {
+  "id": "BL013",
+  "os": "linux",
+  "technique": "cron:user_spool",
+  "artifact": "linux:cron:user_spool",
+  "value": "User Cron: /usr/bin/flock -n /tmp/sync.lock /usr/local/bin/sync.sh",
+  "path": "/var/spool/cron/crontabs/deploy",
+  "user": "deploy",
+  "source": "flock with a lock file in /tmp"
+ },
+ {
+  "id": "BL014",
+  "os": "linux",
+  "technique": "cron:system_job",
+  "artifact": "linux:cron:system_job",
+  "value": "System Cron: /usr/bin/docker system prune -af > /dev/null 2>&1",
+  "path": "/etc/cron.d/docker-prune",
+  "user": "root",
+  "source": "docker prune"
+ },
+ {
+  "id": "BL015",
+  "os": "linux",
+  "technique": "cron:system_job",
+  "artifact": "linux:cron:system_job",
+  "value": "System Cron: /usr/bin/python3 /opt/monitoring/check_disk.py",
+  "path": "/etc/cron.d/monitoring",
+  "user": "root",
+  "source": "monitoring script"
+ },
+ {
+  "id": "BL016",
+  "os": "linux",
+  "technique": "cron:user_spool",
+  "artifact": "linux:cron:user_spool",
+  "value": "User Cron: \"/home/alice/.acme.sh\"/acme.sh --cron --home \"/home/alice/.acme.sh\" > /dev/null",
+  "path": "/var/spool/cron/crontabs/alice",
+  "user": "alice",
+  "source": "acme.sh renewal"
+ },
+ {
+  "id": "BL017",
+  "os": "linux",
+  "technique": "cron:system_job",
+  "artifact": "linux:cron:system_job",
+  "value": "System Cron: /usr/sbin/ntpdate -s time.example.org && /sbin/hwclock -w",
+  "path": "/etc/cron.d/ntp",
+  "user": "root",
+  "source": "time sync"
+ },
+ {
+  "id": "BL018",
+  "os": "linux",
+  "technique": "apt:package_hook",
+  "artifact": "linux:apt:package_hook",
+  "value": "APT Hook [line 2]: APT::Update::Post-Invoke-Success {\"/usr/lib/update-notifier/update-motd-updates-available 2>/dev/null || true\";};",
+  "path": "/etc/apt/apt.conf.d/99update-notifier",
+  "user": "root",
+  "source": "update-notifier"
+ },
+ {
+  "id": "BL019",
+  "os": "linux",
+  "technique": "apt:package_hook",
+  "artifact": "linux:apt:package_hook",
+  "value": "APT Hook [line 8]: DPkg::Post-Invoke {\"test -x /usr/lib/needrestart/apt-pinvoke && /usr/lib/needrestart/apt-pinvoke || true\"; };",
+  "path": "/etc/apt/apt.conf.d/99needrestart",
+  "user": "root",
+  "source": "needrestart"
+ },
+ {
+  "id": "BL020",
+  "os": "linux",
+  "technique": "apt:package_hook",
+  "artifact": "linux:apt:package_hook",
+  "value": "APT Hook [line 1]: DPkg::Pre-Invoke { \"if [ -x /usr/bin/etckeeper ]; then etckeeper pre-install; fi\"; };",
+  "path": "/etc/apt/apt.conf.d/05etckeeper",
+  "user": "root",
+  "source": "etckeeper"
+ },
+ {
+  "id": "BL021",
+  "os": "linux",
+  "technique": "apt:package_hook",
+  "artifact": "linux:apt:package_hook",
+  "value": "APT Hook [line 1]: DPkg::Post-Invoke {\"/usr/local/sbin/apt-notify\";};",
+  "path": "/etc/apt/apt.conf.d/99local-notify",
+  "user": "root",
+  "source": "administrator's own hook under /usr/local (plausible)"
+ },
+ {
+  "id": "BL022",
+  "os": "linux",
+  "technique": "systemd:service",
+  "artifact": "linux:systemd:service",
+  "value": "Systemd Unit: ssh.service (Desc: OpenBSD Secure Shell server, Exec: /usr/sbin/sshd -D $SSHD_OPTS)",
+  "path": "/lib/systemd/system/ssh.service",
+  "user": "root",
+  "source": "OpenSSH"
+ },
+ {
+  "id": "BL023",
+  "os": "linux",
+  "technique": "systemd:service",
+  "artifact": "linux:systemd:service",
+  "value": "Systemd Unit: snap.lxd.daemon.service (Desc: Service for snap application lxd.daemon, Exec: /usr/bin/snap run lxd.daemon)",
+  "path": "/etc/systemd/system/snap.lxd.daemon.service",
+  "user": "root",
+  "source": "snap-generated unit"
+ },
+ {
+  "id": "BL024",
+  "os": "linux",
+  "technique": "systemd:service",
+  "artifact": "linux:systemd:service",
+  "value": "Systemd Unit: cloud-init-local.service (Desc: Initial cloud-init job (pre-networking), Exec: /usr/bin/cloud-init init --local)",
+  "path": "/lib/systemd/system/cloud-init-local.service",
+  "user": "root",
+  "source": "cloud-init"
+ },
+ {
+  "id": "BL025",
+  "os": "linux",
+  "technique": "systemd:service",
+  "artifact": "linux:systemd:service",
+  "value": "Systemd Unit: docker.service (Desc: Docker Application Container Engine, Exec: /usr/bin/dockerd -H fd:// --containerd=/run/containerd/containerd.sock)",
+  "path": "/lib/systemd/system/docker.service",
+  "user": "root",
+  "source": "Docker"
+ },
+ {
+  "id": "BL026",
+  "os": "linux",
+  "technique": "systemd:service",
+  "artifact": "linux:systemd:service",
+  "value": "Systemd Unit: node_exporter.service (Desc: Prometheus Node Exporter, Exec: /usr/local/bin/node_exporter --web.listen-address=:9100)",
+  "path": "/etc/systemd/system/node_exporter.service",
+  "user": "prometheus",
+  "source": "node_exporter"
+ },
+ {
+  "id": "BL027",
+  "os": "linux",
+  "technique": "systemd:service",
+  "artifact": "linux:systemd:service",
+  "value": "Systemd Unit: webapp.service (Desc: Web app, Exec: /home/deploy/.nvm/versions/node/v20.11.0/bin/node /srv/app/server.js)",
+  "path": "/etc/systemd/system/webapp.service",
+  "user": "deploy",
+  "source": "Node app started with an nvm-installed node"
+ },
+ {
+  "id": "BL028",
+  "os": "linux",
+  "technique": "systemd:service",
+  "artifact": "linux:systemd:service",
+  "value": "Systemd Unit: gunicorn.service (Desc: gunicorn daemon, Exec: /home/deploy/app/venv/bin/gunicorn -b 127.0.0.1:8000 app:wsgi)",
+  "path": "/etc/systemd/system/gunicorn.service",
+  "user": "deploy",
+  "source": "gunicorn from a virtualenv in a home"
+ },
+ {
+  "id": "BL029",
+  "os": "linux",
+  "technique": "systemd:service",
+  "artifact": "linux:systemd:service",
+  "value": "Systemd Unit: unattended-upgrades.service (Desc: Unattended Upgrades Shutdown, Exec: /usr/share/unattended-upgrades/unattended-upgrade-shutdown --wait-for-signal)",
+  "path": "/lib/systemd/system/unattended-upgrades.service",
+  "user": "root",
+  "source": "unattended-upgrades"
+ },
+ {
+  "id": "BL030",
+  "os": "linux",
+  "technique": "systemd:service",
+  "artifact": "linux:systemd:service",
+  "value": "Systemd Unit: wazuh-agent.service (Desc: Wazuh agent, Exec: /usr/bin/env /var/ossec/bin/wazuh-control start)",
+  "path": "/lib/systemd/system/wazuh-agent.service",
+  "user": "root",
+  "source": "Wazuh agent"
+ },
+ {
+  "id": "BL031",
+  "os": "linux",
+  "technique": "systemd:service",
+  "artifact": "linux:systemd:service",
+  "value": "Systemd Unit: falcon-sensor.service (Desc: CrowdStrike Falcon Sensor, Exec: /opt/CrowdStrike/falcond)",
+  "path": "/lib/systemd/system/falcon-sensor.service",
+  "user": "root",
+  "source": "CrowdStrike Falcon"
+ },
+ {
+  "id": "BL032",
+  "os": "linux",
+  "technique": "systemd:service",
+  "artifact": "linux:systemd:service",
+  "value": "Systemd Unit: minio.service (Desc: MinIO, Exec: /bin/bash -c \"if [ -z \\\"${MINIO_VOLUMES}\\\" ]; then echo \\\"Variable MINIO_VOLUMES not set in /etc/default/minio\\\"; exit 1; fi\")",
+  "path": "/etc/systemd/system/minio.service",
+  "user": "minio-user",
+  "source": "MinIO unit ExecStartPre"
+ },
+ {
+  "id": "BL033",
+  "os": "linux",
+  "technique": "systemd:service",
+  "artifact": "linux:systemd:service",
+  "value": "Systemd Unit: k3s.service (Desc: Lightweight Kubernetes, Exec: /usr/local/bin/k3s server)",
+  "path": "/etc/systemd/system/k3s.service",
+  "user": "root",
+  "source": "k3s"
+ },
+ {
+  "id": "BL034",
+  "os": "linux",
+  "technique": "systemd:service",
+  "artifact": "linux:systemd:service",
+  "value": "Systemd Unit: snap.amazon-ssm-agent.amazon-ssm-agent.service (Desc: Service for snap application amazon-ssm-agent.amazon-ssm-agent, Exec: /usr/bin/snap run amazon-ssm-agent)",
+  "path": "/etc/systemd/system/snap.amazon-ssm-agent.amazon-ssm-agent.service",
+  "user": "root",
+  "source": "SSM agent snap"
+ },
+ {
+  "id": "BL035",
+  "os": "linux",
+  "technique": "systemd:timer",
+  "artifact": "linux:systemd:timer",
+  "value": "Systemd Timer: apt-daily.timer -> apt-daily.service (OnCalendar: *-*-* 6,18:00)",
+  "path": "/lib/systemd/system/apt-daily.timer",
+  "user": "root",
+  "source": "apt-daily timer"
+ },
+ {
+  "id": "BL036",
+  "os": "linux",
+  "technique": "systemd:generator",
+  "artifact": "linux:systemd:generator",
+  "value": "Systemd Generator Executable: /usr/lib/systemd/system-generators/systemd-fstab-generator",
+  "path": "/usr/lib/systemd/system-generators/systemd-fstab-generator",
+  "user": "root",
+  "source": "stock generator"
+ },
+ {
+  "id": "BL037",
+  "os": "linux",
+  "technique": "udev:run_action",
+  "artifact": "linux:udev:run_action",
+  "value": "Udev [line 9]: KERNEL==\"sd*\", RUN+=\"/sbin/modprobe sg\"",
+  "path": "/lib/udev/rules.d/60-persistent-storage.rules",
+  "user": "root",
+  "source": "stock udev rule"
+ },
+ {
+  "id": "BL038",
+  "os": "linux",
+  "technique": "udev:run_action",
+  "artifact": "linux:udev:run_action",
+  "value": "Udev [line 1]: ACTION==\"add\", SUBSYSTEM==\"usb\", ATTR{idVendor}==\"046d\", RUN+=\"/bin/sh -c 'echo on > /sys$devpath/power/control'\"",
+  "path": "/etc/udev/rules.d/50-usb-power.rules",
+  "user": "root",
+  "source": "administrator's power-management one-liner (plausible)"
+ },
+ {
+  "id": "BL039",
+  "os": "linux",
+  "technique": "sudoers:nopasswd",
+  "artifact": "linux:sudoers:nopasswd",
+  "value": "Sudoers [line 4]: ubuntu ALL=(ALL) NOPASSWD:ALL",
+  "path": "/etc/sudoers.d/90-cloud-init-users",
+  "user": "ubuntu",
+  "source": "cloud-init default user"
+ },
+ {
+  "id": "BL040",
+  "os": "linux",
+  "technique": "sudoers:nopasswd",
+  "artifact": "linux:sudoers:nopasswd",
+  "value": "Sudoers [line 2]: nagios ALL=(root) NOPASSWD: /usr/lib/nagios/plugins/check_raid",
+  "path": "/etc/sudoers.d/nagios",
+  "user": "nagios",
+  "source": "monitoring plugin allowed without password"
+ },
+ {
+  "id": "BL041",
+  "os": "linux",
+  "technique": "sudoers:defaults_override",
+  "artifact": "linux:sudoers:defaults_override",
+  "value": "Sudoers Defaults [line 60]: Defaults    env_keep =  \"COLORS DISPLAY HOSTNAME HISTSIZE KDEDIR LS_COLORS\"",
+  "path": "/etc/sudoers",
+  "user": "root",
+  "source": "stock RHEL/CentOS/Rocky sudoers"
+ },
+ {
+  "id": "BL042",
+  "os": "linux",
+  "technique": "sudoers:defaults_override",
+  "artifact": "linux:sudoers:defaults_override",
+  "value": "Sudoers Defaults [line 61]: Defaults    env_keep += \"MAIL PS1 PS2 QTDIR USERNAME LANG LC_ADDRESS LC_CTYPE\"",
+  "path": "/etc/sudoers",
+  "user": "root",
+  "source": "stock RHEL/CentOS/Rocky sudoers"
+ },
+ {
+  "id": "BL043",
+  "os": "linux",
+  "technique": "sudoers:defaults_override",
+  "artifact": "linux:sudoers:defaults_override",
+  "value": "Sudoers Defaults [line 9]: Defaults env_keep += \"SSH_AUTH_SOCK\"",
+  "path": "/etc/sudoers.d/ssh-agent",
+  "user": "root",
+  "source": "common admin setting for agent forwarding"
+ },
+ {
+  "id": "BL044",
+  "os": "linux",
+  "technique": "ssh:authorized_key",
+  "artifact": "linux:ssh:authorized_key",
+  "value": "SSH Key (ssh-ed25519) Comment: alice@laptop",
+  "path": "/home/alice/.ssh/authorized_keys",
+  "user": "alice",
+  "source": "ordinary user key"
+ },
+ {
+  "id": "BL045",
+  "os": "linux",
+  "technique": "ssh:authorized_key",
+  "artifact": "linux:ssh:authorized_key",
+  "value": "SSH Key (ssh-rsa) Comment: backup@nas [Options: command=\"rsync --server --sender -vlogDtprze.iLsfxC . /srv/data/\",no-agent-forwarding,no-port-forwarding,no-pty,no-user-rc,no-X11-forwarding]",
+  "path": "/home/backup/.ssh/authorized_keys",
+  "user": "backup",
+  "source": "restricted rsync backup key"
+ },
+ {
+  "id": "BL046",
+  "os": "linux",
+  "technique": "ssh:authorized_key",
+  "artifact": "linux:ssh:authorized_key",
+  "value": "SSH Key (ssh-ed25519) Comment: alice@laptop [Options: command=\"/home/git/gitolite/src/gitolite-shell alice\",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty]",
+  "path": "/home/git/.ssh/authorized_keys",
+  "user": "git",
+  "source": "gitolite"
+ },
+ {
+  "id": "BL047",
+  "os": "linux",
+  "technique": "ssh:authorized_key",
+  "artifact": "linux:ssh:authorized_key",
+  "value": "SSH Key (ssh-ed25519) Comment: borg@client [Options: command=\"borg serve --restrict-to-path /srv/borg/client\",restrict]",
+  "path": "/home/borg/.ssh/authorized_keys",
+  "user": "borg",
+  "source": "borg backup key"
+ },
+ {
+  "id": "BL048",
+  "os": "linux",
+  "technique": "pam:exec_backdoor",
+  "artifact": "linux:pam:exec_backdoor",
+  "value": "PAM [line 30]: session optional pam_exec.so seteuid /usr/local/bin/login-notify.sh",
+  "path": "/etc/pam.d/sshd",
+  "user": "root",
+  "source": "administrator's login notification (plausible)"
+ },
+ {
+  "id": "BL049",
+  "os": "linux",
+  "technique": "xdg:autostart",
+  "artifact": "linux:xdg:autostart",
+  "value": "XDG Autostart: org.gnome.SettingsDaemon.Power.desktop (GNOME Settings Daemon's power plugin) -> /usr/libexec/gsd-power",
+  "path": "/etc/xdg/autostart/org.gnome.SettingsDaemon.Power.desktop",
+  "user": "user",
+  "source": "GNOME"
+ },
+ {
+  "id": "BL050",
+  "os": "linux",
+  "technique": "xdg:autostart",
+  "artifact": "linux:xdg:autostart",
+  "value": "XDG Autostart: jetbrains-toolbox.desktop (JetBrains Toolbox) -> /home/alice/.local/share/JetBrains/Toolbox/bin/jetbrains-toolbox --minimize",
+  "path": "/home/alice/.config/autostart/jetbrains-toolbox.desktop",
+  "user": "user",
+  "source": "JetBrains Toolbox"
+ },
+ {
+  "id": "BL051",
+  "os": "linux",
+  "technique": "modprobe:install_command",
+  "artifact": "linux:modprobe:install_command",
+  "value": "Modprobe Install Hook [line 3]: /bin/true",
+  "path": "/etc/modprobe.d/CIS.conf",
+  "user": "root",
+  "source": "CIS hardening (install cramfs /bin/true)"
+ },
+ {
+  "id": "BL052",
+  "os": "linux",
+  "technique": "modprobe:install_command",
+  "artifact": "linux:modprobe:install_command",
+  "value": "Modprobe Install Hook [line 20]: /sbin/modprobe --ignore-install snd $CMDLINE_OPTS && { /sbin/modprobe --quiet --use-blacklist snd-ioctl32 ; /sbin/modprobe --quiet --use-blacklist snd-seq ; }",
+  "path": "/etc/modprobe.d/alsa-base.conf",
+  "user": "root",
+  "source": "alsa-base.conf on older Debian/Ubuntu (from memory)"
+ },
+ {
+  "id": "BL053",
+  "os": "linux",
+  "technique": "boot:rc_local",
+  "artifact": "linux:boot:rc_local",
+  "value": "rc.local [line 2]: echo never > /sys/kernel/mm/transparent_hugepage/enabled",
+  "path": "/etc/rc.local",
+  "user": "root",
+  "source": "THP off for Redis/MongoDB"
+ },
+ {
+  "id": "BL054",
+  "os": "linux",
+  "technique": "shell:unusual_location_execution",
+  "artifact": "linux:shell:unusual_location_execution",
+  "value": ".bashrc [line 130]: source /home/alice/.config/broot/launcher/bash/br",
+  "path": "/home/alice/.bashrc",
+  "user": "user",
+  "source": "tool integration sourced from ~/.config"
+ },
+ {
+  "id": "BL055",
+  "os": "linux",
+  "technique": "shell:netcat_network_execution",
+  "artifact": "linux:shell:netcat_network_execution",
+  "value": ".bashrc [line 5]: alias sync-docs='rsync -av ~/docs/ nas:/docs/'",
+  "path": "/home/alice/.bashrc",
+  "user": "user",
+  "source": "alias that contains 'nc ' through rsync"
+ },
+ {
+  "id": "BL056",
+  "os": "linux",
+  "technique": "kernel:module_load",
+  "artifact": "linux:kernel:module_load",
+  "value": "Kernel Auto-load Module: br_netfilter",
+  "path": "/etc/modules-load.d/k8s.conf",
+  "user": "root",
+  "source": "Kubernetes prerequisite"
+ },
+ {
+  "id": "BL057",
+  "os": "linux",
+  "technique": "systemd:service",
+  "artifact": "linux:systemd:service",
+  "value": "Systemd Unit: google-startup-scripts.service (Desc: Google Compute Engine Startup Scripts, Exec: /usr/bin/google_metadata_script_runner startup)",
+  "path": "/lib/systemd/system/google-startup-scripts.service",
+  "user": "root",
+  "source": "GCE guest agent"
+ },
+ {
+  "id": "BL058",
+  "os": "linux",
+  "technique": "cron:user_spool",
+  "artifact": "linux:cron:user_spool",
+  "value": "User Cron: cd /home/deploy/app && /usr/local/bin/bundle exec rake cleanup RAILS_ENV=production",
+  "path": "/var/spool/cron/crontabs/deploy",
+  "user": "deploy",
+  "source": "Rails maintenance task"
+ },
+ {
+  "id": "BL059",
+  "os": "linux",
+  "technique": "systemd:service",
+  "artifact": "linux:systemd:service",
+  "value": "Systemd Unit: tailscaled.service (Desc: Tailscale node agent, Exec: /usr/sbin/tailscaled --state=/var/lib/tailscale/tailscaled.state --socket=/run/tailscale/tailscaled.sock --port=${PORT} $FLAGS)",
+  "path": "/lib/systemd/system/tailscaled.service",
+  "user": "root",
+  "source": "Tailscale"
+ },
+ {
+  "id": "BL060",
+  "os": "linux",
+  "technique": "cron:system_job",
+  "artifact": "linux:cron:system_job",
+  "value": "System Cron: find /var/backups/db -mtime +14 -delete; pg_dump -U postgres app | gzip > /var/backups/db/app-$(date +\\%F).sql.gz",
+  "path": "/etc/cron.d/pgbackup",
+  "user": "postgres",
+  "source": "database backup"
+ },
+ {
+  "id": "BL061",
+  "os": "linux",
+  "technique": "rootkit:ld_so_preload",
+  "artifact": "linux:rootkit:ld_so_preload",
+  "value": "Preloaded Dynamic Library: /usr/lib/arm-linux-gnueabihf/libarmmem-${PLATFORM}.so",
+  "path": "/etc/ld.so.preload",
+  "user": "root",
+  "source": "stock Raspberry Pi OS ld.so.preload"
+ }
+]

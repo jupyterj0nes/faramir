@@ -79,6 +79,106 @@ fn has_tool(row: &Row, names: &[&str]) -> bool {
     })
 }
 
+/// A Windows command with what hides a word taken out of it: the carets `cmd`
+/// drops, doubled quotes, the `.exe` of a tool, the space after a comma, runs
+/// of spaces. `c^ertutil.exe  -urlcache` and `comsvcs.dll, MiniDump` read as
+/// the needles are written.
+fn plain(cmd: &str) -> String {
+    let mut s = cmd.replace('^', "").replace("\"\"", "").replace(".exe ", " ").replace(".exe\"", "\"");
+    for (from, to) in [(", ", ","), ("  ", " ")] {
+        while s.contains(from) {
+            s = s.replace(from, to);
+        }
+    }
+    s
+}
+
+/// The command says one of `needles`, as written or, on Windows, once what
+/// hides a word is taken out.
+fn says(row: &Row, needles: &[&str]) -> bool {
+    let cmd = &row.command_lower;
+    any(cmd, needles) || (row.os == Os::Windows && (cmd.contains('^') || cmd.contains("\"\"") || cmd.contains(".exe") || cmd.contains(", ") || cmd.contains("  ")) && any(&plain(cmd), needles))
+}
+
+/// A caret between two letters: `p^owershell`. `cmd` drops it; a search for the word does not.
+fn caret_in_a_word(cmd: &str) -> bool {
+    cmd.as_bytes().windows(3).any(|w| w[1] == b'^' && w[0].is_ascii_alphabetic() && w[2].is_ascii_alphabetic())
+}
+
+/// What a PowerShell command line asks for, however its parameters are
+/// spelled: `-` or `/`, any prefix PowerShell accepts (`-w`, `-win`, `-ex`,
+/// `-e`, `-en`), the value quoted or not.
+#[derive(Default)]
+struct PowerShell {
+    hidden: bool,
+    bypass: bool,
+    encoded: bool,
+    quiet: bool,
+}
+
+fn powershell(cmd: &str) -> Option<PowerShell> {
+    let cmd = plain(cmd);
+    let at = cmd.find("powershell").or_else(|| cmd.find("pwsh"))?;
+    let words: Vec<&str> = cmd[at..].split_whitespace().map(|w| w.trim_matches(|c| c == '"' || c == '\'')).collect();
+    let mut ps = PowerShell::default();
+    for (i, word) in words.iter().enumerate() {
+        let Some(name) = word.strip_prefix(['-', '/', '\u{2013}', '\u{2014}']) else { continue };
+        let next = words.get(i + 1).copied().unwrap_or("");
+        let short_for = |full: &str, least: usize| name.len() >= least && full.starts_with(name);
+        if short_for("windowstyle", 1) && (next.starts_with('h') || next == "1") {
+            ps.hidden = true;
+        }
+        if (short_for("executionpolicy", 2) || name == "ep") && matches!(next, "bypass" | "unrestricted") {
+            ps.bypass = true;
+        }
+        if (name == "e" || name == "ec" || short_for("encodedcommand", 2)) && next.len() >= 16 && next.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=')) {
+            ps.encoded = true;
+        }
+        if short_for("noprofile", 3) || short_for("noninteractive", 4) || name == "sta" {
+            ps.quiet = true;
+        }
+    }
+    Some(ps)
+}
+
+/// A pipe into an interpreter: `| sh`, `|bash`, `| sudo /bin/bash`, `| python3 -`.
+fn piped_to_interpreter(cmd: &str) -> bool {
+    cmd.match_indices('|').any(|(at, _)| {
+        let mut rest = cmd[at + 1..].trim_start();
+        rest = rest.strip_prefix("sudo ").unwrap_or(rest).trim_start();
+        for dir in ["/usr/local/bin/", "/usr/bin/", "/bin/"] {
+            rest = rest.strip_prefix(dir).unwrap_or(rest);
+        }
+        let word = rest.split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | ')' | '"' | '\'')).next().unwrap_or("");
+        matches!(word, "sh" | "bash" | "dash" | "zsh" | "ksh" | "perl" | "php" | "ruby" | "node") || (word.starts_with("python") && word[6..].bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+    })
+}
+
+/// `curl` or `wget` asked for something on the network: a URL, or a bare address.
+fn fetches(cmd: &str) -> bool {
+    if !any(cmd, &["curl ", "wget ", "curl.exe ", "wget.exe "]) {
+        return false;
+    }
+    any(cmd, &["http://", "https://", "ftp://"])
+        || tokens(cmd).any(|t| {
+            let host = t.split(['/', ':']).next().unwrap_or("");
+            host.split('.').count() == 4 && host.split('.').all(|n| !n.is_empty() && n.len() <= 3 && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+}
+
+/// What was fetched is kept as a file or run: written somewhere (not thrown
+/// away), made executable, or handed to an interpreter.
+fn fetched_is_kept_or_run(cmd: &str) -> bool {
+    let written = [" -o ", " -o/", " --output ", " --output-document", " -o-", " > "].iter().any(|flag| cmd.match_indices(flag).any(|(at, f)| !cmd[at + f.len()..].trim_start().starts_with("/dev/null")));
+    written || piped_to_interpreter(cmd) || any(cmd, &["chmod ", "&& ./", "; ./", "&& sh ", "&& bash ", "; sh ", "; bash ", "<(curl", "<(wget", "$(curl", "$(wget", "`curl", "`wget", "| tar ", "|tar "])
+}
+
+/// The command an SSH key forces: the text of its `command="…"` option.
+fn forced_command(raw: &str) -> Option<&str> {
+    let rest = raw.split_once("command=\"")?.1;
+    Some(rest.split_once('"').map(|x| x.0).unwrap_or(rest))
+}
+
 fn is_browser_technique(row: &Row) -> bool {
     row.technique == "browser_extension" || row.technique.starts_with("browser:")
 }
@@ -150,7 +250,29 @@ const RARE_SLOTS: &[&str] = &[
     "winlogon_notify_dll",
     "silent_process_exit_monitor",
     "screensaver",
+    // (the consumers that run nothing are not rows: what is left runs code)
+    "wmi_event_subscription",
+    // packages and providers the system loads into its own processes: the stock ones are known by name
+    "lsa_authentication_packages",
+    "lsa_security_packages",
+    "lsa_notification_packages",
+    "security_support_provider",
+    "print_monitor_dll",
 ];
+
+/// Tools that bring something from the network when given an address.
+const FETCHERS: &[&str] = &[
+    "mshta", "regsvr32", "rundll32", "certutil", "bitsadmin", "powershell", "pwsh", "wscript", "cscript", "msiexec", "curl", "wget",
+    "installutil", "msbuild", "cmstp", "msxsl", "hh", "ieexec", "desktopimgdownldr", "certoc", "mpcmdrun", "esentutl", "expand", "extrac32",
+    "finger", "ftp", "tftp", "appinstaller", "presentationhost", "xwizard", "iwr", "irm", "invoke-webrequest", "invoke-restmethod",
+    "start-bitstransfer", "certreq", "scriptrunner", "odbcconf", "regasm", "regsvcs", "wmic", "diantz", "makecab", "winget",
+];
+
+/// Tools that load what a share holds as readily as a local file.
+const UNC_LOADERS: &[&str] = &["regsvr32", "rundll32", "mshta", "msiexec", "wscript", "cscript", "installutil", "msbuild", "cmstp"];
+
+/// Signed binaries that run a file somebody else wrote: the payload is their argument.
+const PROXY_BINARIES: &[&str] = &["rundll32", "regsvr32", "mshta", "installutil", "regasm", "regsvcs", "msbuild", "odbcconf", "cmstp", "pcalua", "forfiles", "msxsl"];
 
 const DEBUGGER_TECHNIQUES: &[&str] = &["image_file_execution_options", "silent_process_exit_monitor", "aedebug_custom_debugger", "windows_error_reporting_debugger"];
 
@@ -168,16 +290,8 @@ const SYSTEM_BINARY_NAMES: &[&str] = &[
     "sppsvc.exe", "securityhealthservice.exe", "msmpeng.exe", "userinit.exe", "logonui.exe", "lsaiso.exe", "wlms.exe", "svchost.dll",
 ];
 
-const LOLBINS: &[&str] = &[
-    "mshta", "regsvr32", "rundll32", "certutil", "bitsadmin", "powershell", "pwsh", "wscript", "cscript", "msiexec", "curl", "wget",
-    "installutil", "msbuild", "cmd", "wmic", "forfiles", "hh", "ieexec", "presentationhost", "xwizard", "cmstp", "msxsl", "odbcconf",
-    "regasm", "regsvcs", "scriptrunner", "pcalua", "conhost", "explorer", "iwr", "invoke-webrequest", "start-bitstransfer", "esentutl",
-    "expand", "extrac32", "findstr", "replace", "ftp", "finger", "desktopimgdownldr", "appinstaller", "msedge", "chrome", "firefox",
-    "diantz", "makecab", "certoc", "mpcmdrun", "squirrel", "update", "winword", "excel", "powerpnt",
-];
-
 const OFFENSIVE_TOOLS: &[&str] = &[
-    "mimikatz", "nc", "ncat", "netcat", "nc64", "chisel", "ligolo", "ligolo-agent", "ligolo-ng", "frpc", "frps", "ngrok", "plink", "psexec",
+    "mimikatz", "mimilib", "mimidrv", "memssp", "nc", "ncat", "netcat", "nc64", "chisel", "ligolo", "ligolo-agent", "ligolo-ng", "frpc", "frps", "ngrok", "plink", "psexec",
     "psexesvc", "paexec", "meterpreter", "beacon", "sharphound", "bloodhound", "rubeus", "lazagne", "pwdump", "gsecdump", "wce", "quasar",
     "asyncrat", "njrat", "nanocore", "xmrig", "kryptex", "minerd", "cpuminer", "nbminer", "t-rex", "lolminer", "proxychains", "pupy",
     "koadic", "powercat", "nishang", "invoke-mimikatz", "sharpersist", "gost", "iox", "3proxy", "rsocx", "ew", "earthworm", "lcx", "htran",
@@ -224,7 +338,7 @@ const OBFUSCATION: &[&str] = &[
     "base64 -d", "base64 --decode", "base64 -di", "| base64", "|base64", "xxd -r", "xxd -p -r", "openssl enc -d", "openssl base64 -d",
     "eval \"$(", "eval $(", "eval `", "eval(", "| sh -", "printf '\\x", "$'\\x", "frombase64string", "-encodedcommand", "-enc ",
     "-ec ", "-e aaa", "-e jab", "-e sqb", "-e iab", "-e caa", "-e dqb", "-enco", "::decompress", "gzipstream", "deflatestream", "[char]",
-    "-join", "replace('", "-replace", "iex(", "invoke-expression", "^p^o^w^e", "p^o^w", "c^m^d", "\"^\"", "\\x3", "chr(", "strreverse",
+    "-join", "replace('", "-replace", "iex(", "invoke-expression", "[scriptblock]::create", "^p^o^w^e", "p^o^w", "c^m^d", "\"^\"", "\\x3", "chr(", "strreverse",
     "unescape(", "string.fromcharcode", "rot13", "tr 'a-za-z' 'n-za-mn-za-m'", "rev |", "| rev", "python -c \"exec(", "python3 -c \"exec(",
     "python -c 'exec(", "python3 -c 'exec(", "exec(base64", "exec(__import__('base64')", "exec(__import__(\"base64\")", "perl -e 'use mime::base64", "perl -mmime::base64",
 ];
@@ -249,10 +363,10 @@ const DEFENCE_TAMPERING: &[&str] = &[
 const FURTHER_PERSISTENCE: &[&str] = &[
     "schtasks /create", "schtasks.exe /create", "schtasks /ru system", "sc create", "sc.exe create", "sc config", "sc.exe config", "reg add",
     "reg.exe add", "new-itemproperty", "set-itemproperty", "new-service", "register-scheduledtask", "new-scheduledtask", "new-scheduledjob",
-    "net user", "net.exe user", "net localgroup", "net.exe localgroup", "net group", "wmic useraccount", "wmic process call create", "wmic /node",
+    "net user", "net.exe user", "net localgroup", "net.exe localgroup", "net group", "net1 user", "net1 localgroup", "net1 group", "schtasks /change", "wmic useraccount", "wmic process call create", "wmic /node",
     "icacls", "takeown", "attrib +h", "attrib +s +h", "copy /y", "xcopy /y", "robocopy", "bitsadmin /create", "bitsadmin /addfile",
     "useradd", "adduser", "usermod -ag sudo", "usermod -ag wheel", "usermod -g 0", "usermod -u 0", "gpasswd -a", ">> /etc/sudoers", "> /etc/sudoers",
-    "/etc/sudoers.d/", ">> ~/.ssh/authorized_keys", ">> /root/.ssh/authorized_keys", "> /root/.ssh/authorized_keys", ">> /home/", "crontab -",
+    "/etc/sudoers.d/", ">> ~/.ssh/authorized_keys", ">> /root/.ssh/authorized_keys", "> /root/.ssh/authorized_keys", "crontab -",
     "crontab -l", "(crontab", "systemctl enable", "systemctl --user enable", ">> /etc/ld.so.preload", "> /etc/ld.so.preload",
     "tee -a /etc/", "tee /etc/", ">> /etc/rc.local", ">> /etc/profile", ">> ~/.bashrc", ">> /root/.bashrc", "echo \"*/", "echo '*/", "echo \"@reboot",
     "echo '@reboot", "update-rc.d", "chkconfig", "insmod ", "ln -s /etc/init.d", "cp /etc/passwd", "chpasswd", " passwd ", "mkpasswd",
@@ -307,7 +421,16 @@ pub static RULES: &[Rule] = &[
         attack: "T1218",
         level: Level::High,
         title: "LOLBin fetching remote content",
-        check: |r| is_windows(r) && any(&r.command_lower, &["http://", "https://", "ftp://", "\\\\"]) && (has_tool(r, LOLBINS) || LOLBINS.contains(&stem(&r.launcher))),
+        check: |r| {
+            if !is_windows(r) {
+                return false;
+            }
+            let cmd = plain(&r.command_lower);
+            let is = |names: &[&str]| names.contains(&stem(&r.image_name)) || names.contains(&stem(&r.launcher));
+            // (a switch is not a tool: `/update` is not Squirrel's `update`)
+            let named = |names: &[&str]| tokens(&cmd).any(|t| !t.starts_with(['/', '-']) && names.contains(&stem(t.rsplit(['\\', '/']).next().unwrap_or(t))));
+            (any(&cmd, &["http://", "https://", "ftp://"]) && (is(FETCHERS) || named(FETCHERS))) || (cmd.contains("\\\\") && is(UNC_LOADERS))
+        },
     },
     Rule {
         id: "H1002",
@@ -316,11 +439,11 @@ pub static RULES: &[Rule] = &[
         title: "PowerShell with hidden window or policy bypass",
         check: |r| {
             is_windows(r)
-                && any(&r.command_lower, &["powershell", "pwsh"])
-                && any(
-                    &r.command_lower,
+                && powershell(&r.command_lower).is_some()
+                && (any(
+                    &plain(&r.command_lower),
                     &["-w hidden", "-w h ", "-win hidden", "-windowstyle hidden", "-windowstyle h", "-ep bypass", "-exec bypass", "-executionpolicy bypass", "-ep unrestricted", "-nop ", "-noprofile", "-noni", "-noninteractive", "-sta "],
-                )
+                ) || powershell(&r.command_lower).is_some_and(|ps| ps.hidden || ps.bypass || ps.quiet))
         },
     },
     Rule {
@@ -426,7 +549,18 @@ pub static RULES: &[Rule] = &[
         attack: "T1564.004",
         level: Level::High,
         title: "Alternate data stream",
-        check: |r| is_windows(r) && r.image.get(2..).is_some_and(|rest| rest.contains(':')) && !r.image.starts_with("\\\\") && !r.image.contains("://"),
+        // `c:\dir\file.txt:stream`: a drive, a path, and a name after one more colon.
+        // An address (`http:\\host`, once its slashes are turned) and the text of a
+        // script taken as an image (`& c:\…`) are not streams.
+        check: |r| {
+            let image = r.image.as_bytes();
+            is_windows(r)
+                && image.len() > 3
+                && image[0].is_ascii_alphabetic()
+                && image[1] == b':'
+                && image[2] == b'\\'
+                && r.image[3..].rsplit_once(':').is_some_and(|(file, stream)| !file.is_empty() && !file.ends_with('\\') && !stream.is_empty() && !stream.contains(['\\', '/', ' ']))
+        },
     },
     Rule {
         id: "H1012",
@@ -438,7 +572,9 @@ pub static RULES: &[Rule] = &[
                 && RARE_SLOTS.contains(&r.technique.as_str())
                 && !(r.technique == "safeboot_alternateshell" && r.image_name == "cmd.exe")
                 && !(r.technique == "screensaver" && matches!(r.family, DirFamily::System32 | DirFamily::SysWow64 | DirFamily::WindowsDir))
-                && !r.command_lower.trim().is_empty()
+                // (the consumer every Windows since XP carries, which runs nothing any more)
+                && !(r.technique == "wmi_event_subscription" && r.command_lower.contains("kerncap.vbs"))
+                && !matches!(r.command_lower.trim(), "" | "\"\"")
         },
     },
     Rule {
@@ -545,8 +681,13 @@ pub static RULES: &[Rule] = &[
         check: |r| {
             is_linux(r)
                 && r.technique == "ssh:authorized_key"
-                && r.raw_lower.contains("command=")
-                && any(&r.raw_lower, &["command=\"/tmp/", "command=\"/dev/shm/", "command=\"/var/tmp/", "command=\"/home/", "command=\"/root/", "/.", "base64", "curl ", "wget ", "nc ", "bash -i", "python -c", "perl -e", "| sh", "|sh", "| bash", "|bash"])
+                && forced_command(&r.raw_lower).is_some_and(|forced| {
+                    any(forced, &["/tmp/", "/dev/shm/", "/var/tmp/", "base64", "bash -i", "python -c", "python3 -c", "perl -e", "/dev/tcp/"])
+                        || piped_to_interpreter(forced)
+                        || tokens(forced).any(|t| matches!(t.rsplit('/').next().unwrap_or(t), "nc" | "ncat" | "curl" | "wget" | "socat"))
+                        // (a script of the account is what a forced command usually is: a hidden one is not)
+                        || (any(forced, &["/home/", "/root/"]) && forced.contains("/."))
+                })
         },
     },
     Rule {
@@ -595,11 +736,10 @@ pub static RULES: &[Rule] = &[
         check: |r| {
             is_linux(r)
                 && r.technique.starts_with("sudoers:")
-                && any(
+                && (any(
                     &r.command_lower,
-                    &["!authenticate", "!syslog", "!log_input", "!log_output", "logfile=/dev/null", "ld_preload", "env_keep", "!requiretty", "!use_pty", "pwfeedback", "!mail_badpass", "!mail_no_user", "timestamp_timeout=-1", "setenv", "!lecture", "runaspw", "targetpw", "rootpw"],
-                )
-                && !r.command_lower.contains("env_keep += \"lang")
+                    &["!authenticate", "!syslog", "!log_input", "!log_output", "logfile=/dev/null", "ld_preload", "!use_pty", "timestamp_timeout=-1", "setenv", "runaspw", "targetpw", "rootpw"],
+                ) || (r.command_lower.contains("env_keep") && any(&r.command_lower, &["ld_", "pythonpath", "perl5lib", "rubylib", "bash_env", "path"])))
         },
     },
     Rule {
@@ -713,9 +853,12 @@ pub static RULES: &[Rule] = &[
         title: "Downloads and runs content",
         check: |r| {
             !is_browser_technique(r)
-                && (any(&r.command_lower, DOWNLOAD_EXECUTE)
+                && (says(r, DOWNLOAD_EXECUTE)
                     || tokens(&r.command_lower).any(|t| matches!(t, "iwr" | "irm"))
-                    || (any(&r.command_lower, &["curl ", "wget "]) && any(&r.command_lower, &["http://", "https://", "ftp://"])))
+                    || piped_to_interpreter(&r.command_lower)
+                    || any(&r.command_lower, &["urlopen(", "urlretrieve(", "requests.get("]) && r.command_lower.contains("exec(")
+                    // (a job that asks an address and throws the answer away is a ping, not a download)
+                    || (fetches(&r.command_lower) && fetched_is_kept_or_run(&r.command_lower)))
         },
     },
     Rule {
@@ -730,7 +873,13 @@ pub static RULES: &[Rule] = &[
         attack: "T1027",
         level: Level::High,
         title: "Encoded or obfuscated payload",
-        check: |r| !is_browser_technique(r) && (any(&r.command_lower, OBFUSCATION) || tokens(&r.command_lower).any(|t| t == "iex")),
+        check: |r| {
+            !is_browser_technique(r)
+                && (any(&r.command_lower, OBFUSCATION)
+                    || tokens(&r.command_lower).any(|t| t == "iex")
+                    || (r.os == Os::Windows && (caret_in_a_word(&r.command_lower) || powershell(&r.command_lower).is_some_and(|ps| ps.encoded)))
+                    || any(&r.command_lower, &["printf '\\1", "printf \"\\1", "$'\\1"]))
+        },
     },
     Rule {
         id: "H3007",
@@ -765,7 +914,12 @@ pub static RULES: &[Rule] = &[
         attack: "T1543",
         level: Level::Medium,
         title: "Installs further persistence or changes accounts",
-        check: |r| !is_browser_technique(r) && any(&r.command_lower, FURTHER_PERSISTENCE),
+        check: |r| {
+            !is_browser_technique(r)
+                && (says(r, FURTHER_PERSISTENCE)
+                    // appended to what a login reads or to the keys of an account, wherever its home is
+                    || (r.command_lower.contains(">>") && any(&r.command_lower, &["/.ssh/authorized_keys", "/.bashrc", "/.bash_profile", "/.profile", "/.zshrc"])))
+        },
     },
     Rule {
         id: "H3012",
@@ -798,12 +952,37 @@ pub static RULES: &[Rule] = &[
 ];
 
 /// Every rule the row triggers, in catalogue order.
+/// The rules added after the review against what attacks leave (see
+/// `tests/test_hunt_corpus.rs`): kept apart so the catalogue above reads as it did.
+static LATER: &[Rule] = &[
+    Rule {
+        id: "H1020",
+        attack: "T1218",
+        level: Level::High,
+        title: "Signed proxy binary running a file from a user-writable folder",
+        check: |r| is_windows(r) && PROXY_BINARIES.contains(&stem(&r.launcher)) && r.image_name != r.launcher && r.family.is_user_writable() && !r.family.is_scratch(),
+    },
+    Rule {
+        id: "H3016",
+        attack: "T1105",
+        level: Level::Medium,
+        title: "Asks an address on the network",
+        check: |r| {
+            !is_browser_technique(r)
+                && fetches(&r.command_lower)
+                && !fetched_is_kept_or_run(&r.command_lower)
+                // (thrown away, or only looked at: a health check)
+                && !any(&r.command_lower, &["/dev/null", "--spider", "--head", " -i "])
+        },
+    },
+];
+
 pub fn matching(row: &Row) -> Vec<&'static Rule> {
-    RULES.iter().filter(|r| r.matches(row)).collect()
+    RULES.iter().chain(LATER).filter(|r| r.matches(row)).collect()
 }
 
 pub fn by_id(id: &str) -> Option<&'static Rule> {
-    RULES.iter().find(|r| r.id == id)
+    RULES.iter().chain(LATER).find(|r| r.id == id)
 }
 
 #[cfg(test)]

@@ -56,7 +56,6 @@ pub const ROWS_LINUX: u32 = 761;
 pub const MEASURED_WINDOWS: &[(&str, u32)] = &[
     ("H1004", 2),
     ("H1006", 4),
-    ("H1011", 4),
     ("H1012", 10),
     ("H1015", 6),
     ("H3002", 6),
@@ -116,7 +115,8 @@ mod tests {
                 assert!(w[0].0 < w[1].0, "{} before {}", w[0].0, w[1].0);
             }
         }
-        assert_eq!(points("H1011", Os::Windows), 27);
+        // (the four reference rows it fired on were an address and the text of a script read as a stream: it reads neither now)
+        assert_eq!(points("H1011", Os::Windows), 33);
         assert!(counts("H1011", Os::Windows));
         assert_eq!(points("H1001", Os::Windows), 33);
         assert!(counts("H1001", Os::Windows));
