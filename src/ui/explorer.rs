@@ -18,6 +18,8 @@ pub struct HostCard {
     /// Its rows by state ([`data::state_slot`]).
     pub counts: [u32; 5],
     pub top_score: u8,
+    /// Rows of it that were carved out of the raw bytes of a disk.
+    pub carved: u32,
 }
 
 impl HostCard {
@@ -31,7 +33,7 @@ impl HostCard {
 
 /// The hosts of the rows shown: those with something flagged first.
 pub fn hosts(t: &Timeline, shown: &[u32]) -> Vec<HostCard> {
-    let mut cards: Vec<HostCard> = data::by_host(t, shown).into_iter().map(|(name, counts)| HostCard { name, os: "", counts, top_score: 0 }).collect();
+    let mut cards: Vec<HostCard> = data::by_host(t, shown).into_iter().map(|(name, counts)| HostCard { name, os: "", counts, top_score: 0, carved: 0 }).collect();
     let place: std::collections::HashMap<String, usize> = cards.iter().enumerate().map(|(i, c)| (c.name.clone(), i)).collect();
     for &i in shown {
         let r = &t.rows[i as usize];
@@ -42,6 +44,9 @@ pub fn hosts(t: &Timeline, shown: &[u32]) -> Vec<HostCard> {
             }
             if r.hunt.is_flagged() {
                 c.top_score = c.top_score.max(r.score);
+            }
+            if theme::is_carved(&r.cols[col::STATE]) {
+                c.carved += 1;
             }
         }
     }
@@ -284,6 +289,14 @@ fn map(app: &mut App, p: &Painter, rect: Rect, resp: &egui::Response, actions: &
         }
         p.circle_filled(c, r, tint(if hot { theme::CARD_HI } else { theme::CARD }, 0.96 * grow));
         state_ring(p, c, r, &card.counts, (r * 0.22).clamp(2.0, 6.0), grow);
+        if card.carved > 0 {
+            // something of it came back from the raw bytes of its disk
+            let turn = if app.effects { (app.time * 0.5 + i as f64) as f32 } else { 0.6 };
+            for k in 0..3 {
+                let a = turn + k as f32 * std::f32::consts::TAU / 3.0;
+                fx::arc(p, c, r + 6.0, a, a + 1.2, Stroke::new(1.6, tint(theme::FROST, 0.85 * grow)));
+            }
+        }
         if r > 12.0 {
             os_glyph(p, c, r * 0.62, card.os, tint(if flagged > 0 { theme::MOON } else { theme::DIM }, grow));
         }
@@ -309,11 +322,23 @@ fn map(app: &mut App, p: &Painter, rect: Rect, resp: &egui::Response, actions: &
     }
     if !app.explorer.links.is_empty() {
         p.line_segment([pos2(x, y), pos2(x + 22.0, y)], Stroke::new(1.2, tint(theme::EMBER, 0.6)));
-        p.text(pos2(x + 28.0, y), Align2::LEFT_CENTER, "the same flagged entry on both hosts", theme::font(10.5), theme::FAINT);
+        x = p.text(pos2(x + 28.0, y), Align2::LEFT_CENTER, "the same flagged entry on both hosts", theme::font(10.5), theme::FAINT).right() + 16.0;
+    }
+    if cards.iter().any(|c| c.carved > 0) {
+        fx::arc(p, pos2(x + 6.0, y), 6.0, 0.4, 2.6, Stroke::new(1.6, theme::FROST));
+        p.text(pos2(x + 18.0, y), Align2::LEFT_CENTER, "has entries carved from raw bytes", theme::font(10.5), theme::FAINT);
     }
     if let Some(i) = over {
         let card = &cards[i];
-        let text = format!("{}\n{} row(s) · {} significant · {} candidate{}", card.name, thousands(card.total() as u64), card.counts[4], card.counts[3], if card.top_score > 0 { format!(" · highest score {}", card.top_score) } else { String::new() });
+        let text = format!(
+            "{}\n{} row(s) · {} significant · {} candidate{}{}",
+            card.name,
+            thousands(card.total() as u64),
+            card.counts[4],
+            card.counts[3],
+            if card.top_score > 0 { format!(" · highest score {}", card.top_score) } else { String::new() },
+            if card.carved > 0 { format!("\n{} carved from the raw bytes of its disk", card.carved) } else { String::new() }
+        );
         if resp.clicked() {
             actions.push(Action::OpenHost(Some(card.name.clone())));
         }
@@ -464,6 +489,10 @@ fn tiles(app: &App, ui: &mut Ui, branches: &[Branch], grow: f32, actions: &mut V
             fx::diamond(p, tile.left_top() + vec2(17.0, 19.0), 3.0, tint(if flagged > 0 { color } else { theme::GOLD }, 0.9 * appear));
             let count = p.text(tile.right_top() + vec2(-14.0, 19.0), Align2::RIGHT_CENTER, thousands(total(b) as u64), theme::font(12.0), tint(theme::DIM, appear));
             let mut name_right = count.left() - 10.0;
+            let carved = b.rows.iter().filter(|&&row| theme::is_carved(&app.timeline.rows[row as usize].cols[col::STATE])).count();
+            if carved > 0 {
+                name_right = p.text(pos2(name_right, tile.top() + 19.0), Align2::RIGHT_CENTER, format!("{carved} carved"), theme::font(11.0), tint(theme::FROST, appear)).left() - 10.0;
+            }
             if flagged > 0 {
                 name_right = p.text(pos2(name_right, tile.top() + 19.0), Align2::RIGHT_CENTER, format!("{flagged} flagged"), theme::font(11.0), tint(color, appear)).left() - 10.0;
             }
@@ -491,7 +520,19 @@ fn tiles(app: &App, ui: &mut Ui, branches: &[Branch], grow: f32, actions: &mut V
                     p.rect_filled(line, 5, tint(theme::state_color(r.hunt), 0.07 * appear));
                 }
                 score_mark(p, line.left_center() + vec2(4.0, 0.0), r, appear);
-                command_text(p, Rect::from_min_max(line.left_top() + vec2(42.0, 0.0), line.right_bottom() - vec2(4.0, 0.0)), &r.cols[col::COMMAND], 11.0, tint(if r.hunt.is_flagged() || line_r.hovered() { theme::TEXT } else { theme::DIM }, appear));
+                // how an entry that is not on the live system came back: carved in frost, the others in violet
+                let came_back = theme::recovered_color(&r.cols[col::STATE]);
+                let mut right = line.right() - 4.0;
+                if let Some(c) = came_back {
+                    right = p.text(pos2(right - 2.0, line.center().y), Align2::RIGHT_CENTER, r.cols[col::STATE].replace('_', " "), theme::font(10.0), tint(c, appear)).left() - 8.0;
+                    p.rect_filled(Rect::from_min_max(line.left_top() + vec2(0.0, 3.0), line.left_bottom() + vec2(2.5, -3.0)), 1, tint(c, appear));
+                }
+                let ink = match came_back {
+                    Some(c) if theme::is_carved(&r.cols[col::STATE]) => theme::mix(theme::TEXT, c, 0.6),
+                    _ if r.hunt.is_flagged() || line_r.hovered() => theme::TEXT,
+                    _ => theme::DIM,
+                };
+                command_text(p, Rect::from_min_max(line.left_top() + vec2(42.0, 0.0), pos2(right, line.bottom())), &r.cols[col::COMMAND], 11.0, tint(ink, appear));
                 if line_r.clicked() {
                     actions.push(Action::Select(Some(row)));
                 }
@@ -514,7 +555,7 @@ fn tiles(app: &App, ui: &mut Ui, branches: &[Branch], grow: f32, actions: &mut V
 /// flagged first, highest score first.
 fn list(app: &App, ui: &mut Ui, b: &Branch, actions: &mut Vec<Action>) {
     const ROW: f32 = 30.0;
-    let columns = [("SCORE", 54.0f32), ("HUNT", 104.0), ("TIME (UTC)", 152.0), ("USER", 112.0)];
+    let columns = [("SCORE", 54.0f32), ("HUNT", 104.0), ("STATE", 96.0), ("TIME (UTC)", 152.0), ("USER", 112.0)];
     let (head, _) = ui.allocate_exact_size(vec2(ui.available_width() - 8.0, 26.0), Sense::hover());
     ui.painter().rect_filled(head, 7, tint(theme::CARD, 0.9));
     let mut x = head.left() + 14.0;
@@ -554,11 +595,25 @@ fn list(app: &App, ui: &mut Ui, b: &Branch, actions: &mut Vec<Action>) {
             x += columns[0].1;
             p.text(pos2(x, y), Align2::LEFT_CENTER, theme::state_label(data::state_slot(r.hunt)), theme::font(11.5), if flagged { color } else { theme::DIM });
             x += columns[1].1;
-            p.text(pos2(x, y), Align2::LEFT_CENTER, r.cols[col::TIME].get(..19).unwrap_or(&r.cols[col::TIME]), theme::mono(11.5), if r.time.is_some() { theme::SILVER } else { theme::FAINT });
+            let state = r.cols[col::STATE].as_str();
+            let came_back = theme::recovered_color(state);
+            p.text(pos2(x, y), Align2::LEFT_CENTER, state.replace('_', " "), theme::font(11.5), came_back.unwrap_or(theme::FAINT));
+            if theme::is_carved(state) {
+                p.rect_filled(Rect::from_min_max(line.right_top() + vec2(-3.0, 5.0), line.right_bottom() + vec2(0.0, -5.0)), 2, theme::FROST);
+            }
             x += columns[2].1;
-            p.with_clip_rect(Rect::from_min_max(pos2(x, line.top()), pos2(x + columns[3].1 - 10.0, line.bottom()))).text(pos2(x, y), Align2::LEFT_CENTER, r.user(), theme::font(12.0), theme::DIM);
+            p.text(pos2(x, y), Align2::LEFT_CENTER, r.cols[col::TIME].get(..19).unwrap_or(&r.cols[col::TIME]), theme::mono(11.5), if r.time.is_some() { theme::SILVER } else { theme::FAINT });
             x += columns[3].1;
-            command_text(p, Rect::from_min_max(pos2(x, line.top()), line.right_bottom() - vec2(8.0, 0.0)), &r.cols[col::COMMAND], 11.5, if flagged || resp.hovered() { theme::TEXT } else { theme::SILVER });
+            p.with_clip_rect(Rect::from_min_max(pos2(x, line.top()), pos2(x + columns[4].1 - 10.0, line.bottom()))).text(pos2(x, y), Align2::LEFT_CENTER, r.user(), theme::font(12.0), theme::DIM);
+            x += columns[4].1;
+            let ink = if theme::is_carved(state) {
+                theme::mix(theme::TEXT, theme::FROST, 0.6)
+            } else if flagged || resp.hovered() {
+                theme::TEXT
+            } else {
+                theme::SILVER
+            };
+            command_text(p, Rect::from_min_max(pos2(x, line.top()), line.right_bottom() - vec2(8.0, 0.0)), &r.cols[col::COMMAND], 11.5, ink);
             if resp.clicked() {
                 actions.push(Action::Select(Some(row)));
             }

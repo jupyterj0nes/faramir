@@ -43,6 +43,9 @@ pub struct StartOptions {
     /// Show what the window shows while faramir carves (`carve`), hunts (`hunt`)
     /// or has hunted (`found`), with no run going on.
     pub demo: Option<String>,
+    /// The window shows itself: each view of the case in turn, a host, a
+    /// technique, what it draws while it carves and hunts, and closes.
+    pub tour: bool,
     /// Write a picture of the window to this PNG and close (documentation, tests).
     pub shot: Option<PathBuf>,
     /// Draw without anything moving.
@@ -190,6 +193,8 @@ pub struct App {
     /// What the hunt of the run just ended found: when, significant, candidate, rows.
     pub(crate) found: Option<(f64, u64, u64, u64)>,
     pub(crate) demo: Option<String>,
+    /// The step of the tour the window is at, when it shows itself.
+    tour: Option<usize>,
     pub(crate) figures: Figures,
     pub(crate) view: View,
     pub(crate) selected: Option<u32>,
@@ -272,6 +277,7 @@ impl App {
             hunting_rows: 0,
             found: None,
             demo: start.demo.clone(),
+            tour: start.tour.then_some(0),
             figures: Figures::default(),
             view: match (&start.view, &start.host) {
                 (Some(v), _) => View::named(v),
@@ -1025,6 +1031,49 @@ impl App {
         }
     }
 
+    /// `--ui-tour`: every few seconds the window goes to the next thing it has to
+    /// show, and closes after the last.
+    fn tour_step(&mut self, ctx: &egui::Context) {
+        const STEP: f64 = 3.6;
+        let Some(at) = self.tour else { return };
+        ctx.request_repaint();
+        // (the first thing shown has a little longer: the window is still opening)
+        let now = ((self.time - 2.5).max(0.0) / STEP) as usize;
+        if now < at || self.timeline.rows.is_empty() {
+            return;
+        }
+        self.tour = Some(now + 1);
+        // the host with the most flagged, and the technique of it with the most
+        let host = data::by_host(&self.timeline, &self.shown).first().map(|h| h.0.clone());
+        let technique = host.as_ref().and_then(|h| explorer::branches(&self.timeline, &self.shown, h, 1).first().map(|b| b.technique.clone()));
+        self.demo = None;
+        self.grown_from = self.time;
+        self.explorer.since = self.time;
+        match now {
+            0 => self.view = View::Overview,
+            1 => self.view = View::Chronicle,
+            2 => {
+                self.view = View::Explorer;
+                self.explorer.host = None;
+                self.explorer.branch = None;
+            }
+            3 => {
+                self.view = View::Explorer;
+                self.explorer.host = host;
+            }
+            4 => self.explorer.branch = technique,
+            5 => {
+                self.explorer.branch = None;
+                self.explorer.host = None;
+                self.view = View::Overview;
+                self.demo = Some("carve".into());
+            }
+            6 => self.demo = Some("hunt".into()),
+            7 => self.found = Some((self.time, self.timeline.states[4] as u64, self.timeline.states[3] as u64, self.timeline.rows.len() as u64)),
+            _ => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+        }
+    }
+
     /// The safeguard: when the window takes long to draw for long enough (a
     /// remote desktop, a machine busy reading images), what moves goes off on
     /// its own and the window says so; the switch at the bottom brings it back.
@@ -1105,6 +1154,7 @@ impl App {
         let ctx = ui.ctx().clone();
         self.time = ctx.input(|i| i.time);
         self.poll_run();
+        self.tour_step(&ctx);
         self.safeguard();
         let building = std::time::Instant::now();
         let mut actions: Vec<Action> = Vec::new();

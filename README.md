@@ -2,12 +2,14 @@
 
 <p align="center">
 <img src="https://img.shields.io/badge/Rust-stable-orange?logo=rust" alt="Rust">
-<img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-blue" alt="Platform">
+<img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-blue" alt="Platform">
 <img src="https://img.shields.io/badge/tests-1263%20passing-brightgreen" alt="Tests">
 <img src="https://img.shields.io/badge/license-AGPL--3.0-lightgrey" alt="License">
 </p>
 
-**Faramir** is a persistence hunting tool for DFIR. It takes a forensic image, a triage package or a mounted volume, extracts the Windows registry hives and Linux configuration it needs, rebuilds dirty hives from their transaction logs, and writes a timeline of every autostart, hijack and backdoor it finds. Windows and Linux, one binary, no dependencies.
+**Faramir** is a persistence hunting tool for DFIR. It takes a forensic image, a triage package or a mounted volume, extracts the Windows registry hives and Linux configuration it needs, rebuilds dirty hives from their transaction logs, and writes a timeline of every autostart, hijack and backdoor it finds, each one flagged by how much it deserves a look. Windows and Linux evidence, one binary, no dependencies, and a window to read the case in when you want one.
+
+<p align="center"><img src="docs/faramir-tour.gif" alt="The window of Faramir going through a case: the overview, the chronicle, the map of hosts, a host, a technique, carving, hunting" width="100%"></p>
 
 It is the Rust successor of [Boromir](https://github.com/Alexgpsec/Persistence_Boromir), Alejandro Gamboa's Python persistence hunter. *The younger brother, wiser and swifter... and alive!*
 
@@ -23,10 +25,12 @@ It is the Rust successor of [Boromir](https://github.com/Alexgpsec/Persistence_B
 - [What a run takes from the machine](#what-a-run-takes-from-the-machine)
 - [Supported evidence](#supported-evidence)
 - [Detected techniques](#detected-techniques)
+- [Hunting](#hunting)
 - [Output](#output)
 - [Diagnostics](#diagnostics)
 - [How it works](#how-it-works)
 - [Testing](#testing)
+- [Roadmap](#roadmap)
 - [Credits](#credits)
 - [License](#license)
 
@@ -42,9 +46,15 @@ It is the Rust successor of [Boromir](https://github.com/Alexgpsec/Persistence_B
 - **Carving, when you ask for it.** `--carve` scans the raw bytes of an image, a pagefile or a memory dump for whole registry hives that no file system points to any more, and runs every technique on them. The same pass reads the event log chunks that are in no log any more and adds the services, tasks and WMI subscriptions they say were installed, and puts back the hives whose base block is gone from the bins that are left of them. Off by default; every finding it adds is tagged `carved`. The scanner and the hive-bin chain reader are the [blockcarve](https://github.com/jupyterj0nes/blockcarve) crate shared with masstin, allymacb and caarea.
 - **Every row flagged.** Two engines look at each finding: a catalogue of what known-bad persistence looks like (LOLBins fetching URLs, encoded PowerShell, `ld.so.preload`, reverse shells, system names outside their folders, scratch folders…) against what a stock Windows or Linux ships with, and a statistical test, the one masstin's graph-hunt uses, that asks how unusual the entry is compared with the rest of the run: on how many hosts it appears, how common its folder and its name are among its peers, whether it was written in a burst with other techniques. `--baseline <date>` makes everything before the date the reference and puts what came after to the test. Result: `significant`, `candidate`, `habitual`, `baseline` or `not_evaluated`, the same words masstin, caarea and allymacb write, with a 0 to 100 score and the reasons, each one saying whether a rule or the test spoke.
 - **One CSV timeline, 19 columns in [masstin](https://github.com/jupyterj0nes/masstin)'s verticals.** As wide as masstin's timeline, every faramir field in the same column as the masstin field that means the same thing (`timestamp` under `time_created`, `artifact` under `event_type`, `commandline` under `detail`, `source_file` under `log_filename`…), three `reserved_` columns where persistence has nothing to say, and the analysis tail the four tools share (`hunt`, `hunt_score`, `hunt_why` from the hunt, `verdict`, `notes` from the analyst). Persistence and lateral movement from the same case line up column by column, and each tool keeps a header that says what it is.
+- **Rules checked against what attacks leave.** The rules are kept honest by a corpus in the repository: 179 persistence rows in the shape attacks leave them and 124 rows of ordinary software that look a little odd, with a ledger of what the hunt says of each. 176 of the 179 are flagged, 13 of the 124 are said to be significant, and a change to a rule that moves a row fails the tests until the ledger says so.
+- **A window, when you want one.** `faramir --ui`: drop the evidence on it and read the case as charts, as a chronicle of every host over time, as a map of the hosts where each one opens into everything that persists on it, and as the table. It shows a disk being carved and the rows being hunted while it works, what was carved has a colour of its own, and it does nothing the command line cannot.
 - **Nothing silent**: 140+ numbered diagnostic codes with a severity; a corrupt log, a renamed hive or a parser panic is reported and the run goes on.
 
 ## Demo
+
+The recording at the top is the window showing itself (`faramir --ui --case <case> --ui-tour`) on a made-up case: a small company, twenty hosts, one intrusion that starts on a workstation and reaches the domain controllers. It goes through the overview, the chronicle, the map of the explorer, the host with the most flagged, one of its techniques as a list, and what the window draws while a disk is carved, while the rows are hunted and when the hunt ends. The same as a video: [docs/faramir-tour.mp4](docs/faramir-tour.mp4).
+
+And the command line, which is where the work is done:
 
 <p align="center"><img src="docs/demo.svg" alt="Faramir processing a Cortex XDR offline collector package" width="100%"></p>
 
@@ -58,10 +68,12 @@ Download the latest build from the [Releases page](../../releases/latest):
 
 | File | Platform |
 |---|---|
-| `faramir-<version>-windows-x64.zip` | Windows 10/11, Server 2016+ |
-| `faramir-<version>-linux-x64.tar.gz` | Linux x86_64 (glibc) |
+| `faramir-<version>-windows.exe` | Windows 10/11, Server 2016+ |
+| `faramir-<version>-linux` | Linux x86_64 (glibc) |
+| `faramir-<version>-macos-arm64` | macOS on Apple Silicon |
+| `faramir-<version>-macos-x86_64` | macOS on Intel |
 
-Unzip and run. There is no installer and no runtime to install.
+Download and run (`chmod +x` first on Linux and macOS). There is no installer and no runtime to install. The released binaries have the window; a double click on the Windows one opens it.
 
 ### From source
 
@@ -70,7 +82,8 @@ Requires stable Rust (pinned by `rust-toolchain.toml`).
 ```bash
 git clone https://github.com/jupyterj0nes/faramir.git
 cd faramir
-cargo build --release
+cargo build --release                  # the command line
+cargo build --release --features ui    # with the window (faramir --ui)
 # binary at target/release/faramir  (faramir.exe on Windows)
 ```
 
@@ -195,6 +208,7 @@ faramir --ui --case acme -f DC01-triage.zip    # open it with one more piece of 
 faramir --ui --case acme --ui-view explorer    # open on a view: overview, chronicle, explorer, timeline
 faramir --ui --case acme --ui-host DC01        # the explorer, on that host
 faramir --ui --case acme --ui-host DC01 --ui-technique "windows service"   # with that technique as a list
+faramir --ui --case acme --ui-tour             # the window shows itself and closes (a recording, a presentation)
 ```
 
 Drop disk images, triage packages or folders on the window: a case is made of them, and a new one asks once how it is hunted, with every option explained (the date the investigation starts from, carving, clean hosts, alpha). Evidence dropped on an open case is added to it; only the new pieces are read.
@@ -203,6 +217,8 @@ Drop disk images, triage packages or folders on the window: a case is made of th
 - **Chronicle.** The rows over time, one lane a host. What the hunt let pass is a faint band, taller where there is more of it; what it flagged is a mark of its own: point at it to read it, click it to open its row. The wheel goes closer or farther around the pointer, a drag moves along, a double click shows the whole case again; the date the case is investigated from is a line down the lanes.
 - **Explorer.** The hosts of the case as a map: each a ring of its rows by state, those with something flagged at the heart and glowing, and a thread between two hosts that have the same flagged entry. Click a host and everything that persists on it is written out, a tile a technique: its name, how many entries it has and of what state, and the entries themselves with their score and their command, every flagged one first. The techniques with something flagged come first, so the host is read at a glance, with nothing to point at. Click the name of a tile and the technique opens as a list of everything it has (score, state, date, user, command). The left and right arrows go to the next host, `Esc` closes the technique and then goes back to the map, a click on an entry opens its row. It has nothing the timeline does not have: it is the case as a picture, made to be shown.
 - **Timeline.** The rows with their state and score, a search over every column, the highest scores first if you ask, and the detail of a row: its command, where it was read from, why it was flagged. Your verdict (`suspicious`, `confirmed`, `benign`) and notes are written into the CSV and carried onto the next timeline.
+
+**What was carved has a colour of its own.** A row that came back from the raw bytes of a disk (`carved`) is written in frost, a pale blue no state of the hunt has: in the table (its state, and a line down the right edge of the row), in the tiles and the lists of the explorer (the entry, a `carved` tag, and how many each technique has), in the chronicle (a ring around its mark) and on the map, where a host with something carved wears a broken ring of it. What is not on the live system for another reason (deleted, an older copy, a log) stays violet.
 
 While a run goes on the window shows what faramir is doing: a disk being carved, block by block, with the pieces it turns up going to the hive they are put back in (a band at the bottom when the case already has rows, so they can still be read), the rows being hunted, and, as the run ends, what the hunt found. `--ui-demo carve|hunt|found` shows each with no run going on. All of it stops with the motion switch, bottom right.
 

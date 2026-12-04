@@ -810,7 +810,12 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
             clipped(ui, cell(x, fixed[4].1), pos2(x, y), Align2::LEFT_CENTER, &r.technique, theme::font(12.5), if quiet { theme::DIM } else { theme::SILVER });
             x += fixed[4].1;
             let state = r.cols[col::STATE].as_str();
-            clipped(ui, cell(x, fixed[5].1), pos2(x, y), Align2::LEFT_CENTER, state, theme::font(11.5), if state == "live" { theme::FAINT } else { theme::VIOLET });
+            clipped(ui, cell(x, fixed[5].1), pos2(x, y), Align2::LEFT_CENTER, state, theme::font(11.5), theme::recovered_color(state).unwrap_or(theme::FAINT));
+            if theme::is_carved(state) {
+                // what was carved is known at once: a line of frost down its right edge
+                p.rect_filled(Rect::from_min_max(rect.right_top() + vec2(-3.0, 4.0), rect.right_bottom() + vec2(0.0, -4.0)), 2, theme::FROST);
+                fx::diamond(p, pos2(x - 12.0, y), 3.0, theme::FROST);
+            }
             x += fixed[5].1;
             clipped(ui, cell(x, fixed[6].1), pos2(x, y), Align2::LEFT_CENTER, r.user(), theme::font(12.0), theme::DIM);
             x += fixed[6].1;

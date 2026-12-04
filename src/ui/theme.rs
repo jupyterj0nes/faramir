@@ -31,6 +31,23 @@ pub const MOSS: Color32 = Color32::from_rgb(64, 132, 96);
 pub const STEEL: Color32 = Color32::from_rgb(104, 146, 186);
 pub const ASH: Color32 = Color32::from_rgb(110, 124, 116);
 pub const VIOLET: Color32 = Color32::from_rgb(168, 140, 255);
+/// What came back from the raw bytes of a disk: the light of frost, unlike any state of the hunt.
+pub const FROST: Color32 = Color32::from_rgb(104, 214, 240);
+
+/// The colour of a row that is not on the live system, by how it came back:
+/// carved out of raw bytes, or read from what was deleted, an older copy or a log.
+pub fn recovered_color(state: &str) -> Option<Color32> {
+    match state {
+        "" | "live" => None,
+        s if s.starts_with("carved") => Some(FROST),
+        _ => Some(VIOLET),
+    }
+}
+
+/// Whether a row was carved (`carved`, `carved_deleted`).
+pub fn is_carved(state: &str) -> bool {
+    state.starts_with("carved")
+}
 
 /// The colour of a hunt state, by its slot in `data::STATES`.
 pub const STATE: [Color32; 5] = [MOSS, STEEL, ASH, AMBER, EMBER];

@@ -280,6 +280,10 @@ struct Args {
     #[arg(long = "ui-demo", value_name = "WHAT", value_parser = ["carve", "hunt", "found"], help_heading = "Window")]
     ui_demo: Option<String>,
 
+    /// With --ui and --case: the window shows itself and closes. Every few seconds it goes to the next thing: the overview, the chronicle, the map of the explorer, the host with the most flagged, a technique of it as a list, and what it draws while a disk is carved, while the rows are hunted and when the hunt ends. For a recording or a presentation: nothing is read, written or run
+    #[arg(long = "ui-tour", requires = "case", help_heading = "Window")]
+    ui_tour: bool,
+
     /// With --ui: what draws the window. `glow` (OpenGL), `software` (the CPU, with a rasteriser made for this kind of window that redraws only what changed), `wgpu` (Direct3D, Vulkan or Metal) or `wgpu-cpu` (wgpu on the system's software rasteriser). Default: OpenGL; `software` in a remote desktop session, on a machine with no GPU driver, or when OpenGL cannot open the window. The bottom right of the window says which one is drawing
     #[arg(long = "ui-renderer", value_name = "RENDERER", help_heading = "Window")]
     ui_renderer: Option<String>,
@@ -1201,6 +1205,7 @@ fn main() -> Result<()> {
                 host: args.ui_host.clone(),
                 technique: args.ui_technique.clone(),
                 demo: args.ui_demo.clone(),
+                tour: args.ui_tour,
                 shot: args.ui_shot.clone(),
                 still: args.ui_still,
                 renderer: args.ui_renderer.clone(),

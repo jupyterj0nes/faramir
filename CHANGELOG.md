@@ -8,6 +8,15 @@
 - The name of a tile opens the technique as a list of everything it has: score, state, date, user, command (`--ui-technique`). A path too long for its line shows its end, where the name of the file is.
 - The hosts of the map no longer drift: what is to be clicked stays where it is.
 
+### What was carved has a colour of its own
+
+- A row carved out of the raw bytes of a disk is written in frost, a pale blue no state of the hunt has: the table (its state, a line down the right edge of the row), the tiles and lists of the explorer (the entry, a `carved` tag, a count on each technique), the chronicle (a ring around its mark) and the map (a broken ring around the host). What is not live for another reason stays violet.
+
+### The window shows itself
+
+- `--ui-tour`: with a case, the window goes by itself through the overview, the chronicle, the map, the host with the most flagged, one of its techniques, and what it draws while it carves, hunts and ends a hunt, and closes. Nothing is read, written or run. The recording in the README is this, on a made-up case.
+- The README says what the released files are called, has the macOS binaries, and builds the window from source.
+
 ## 0.6.0 (2026-12-04)
 
 ### The hunt, reviewed against what attacks leave

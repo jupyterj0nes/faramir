@@ -18,6 +18,8 @@ pub struct Mark {
     pub row: u32,
     pub hunt: Hunt,
     pub score: u8,
+    /// The row was carved out of the raw bytes of a disk.
+    pub carved: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -52,7 +54,7 @@ pub fn lanes(t: &Timeline, shown: &[u32], from: i64, to: i64, columns: usize, ma
         lane.rows += 1;
         if r.hunt.is_flagged() {
             lane.flagged += 1;
-            lane.marks.push(Mark { at, row: i, hunt: r.hunt, score: r.score });
+            lane.marks.push(Mark { at, row: i, hunt: r.hunt, score: r.score, carved: theme::is_carved(&r.cols[col::STATE]) });
         } else {
             let n = lane.quiet.len();
             lane.quiet[((at * n as f32) as usize).min(n - 1)] += 1;
@@ -206,6 +208,10 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                 fx::glow_disc(&p, c, 13.0, tint(color, 0.14 + 0.16 * beat));
             }
             fx::diamond(&p, c, size, color);
+            if m.carved {
+                // what was carved wears a ring of frost
+                p.circle_stroke(c, size + 4.0, Stroke::new(1.4, theme::FROST));
+            }
             if let Some(q) = pointer {
                 let d = (q - c).length();
                 if d < 11.0 && nearest.as_ref().is_none_or(|(best, ..)| d <= *best) {
