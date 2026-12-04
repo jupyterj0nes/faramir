@@ -272,6 +272,10 @@ struct Args {
     #[arg(long = "ui-host", value_name = "HOST", help_heading = "Window")]
     ui_host: Option<String>,
 
+    /// With --ui-host: open that host with this technique opened wide (its name as the explorer writes it, `registry run key`, `systemd · service`), as a click on it does: its entries drawn large and all of them listed at the side
+    #[arg(long = "ui-technique", value_name = "TECHNIQUE", requires = "ui_host", help_heading = "Window")]
+    ui_technique: Option<String>,
+
     /// With --ui: show what the window shows while faramir works, with no run going on: `carve` (a disk being carved), `hunt` (the rows being hunted) or `found` (what the hunt found, as it is said when a run ends). For a presentation, and for checking the window
     #[arg(long = "ui-demo", value_name = "WHAT", value_parser = ["carve", "hunt", "found"], help_heading = "Window")]
     ui_demo: Option<String>,
@@ -1195,6 +1199,7 @@ fn main() -> Result<()> {
                 case: args.case.clone(),
                 view: args.ui_view.clone(),
                 host: args.ui_host.clone(),
+                technique: args.ui_technique.clone(),
                 demo: args.ui_demo.clone(),
                 shot: args.ui_shot.clone(),
                 still: args.ui_still,

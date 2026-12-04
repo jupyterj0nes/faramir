@@ -138,6 +138,9 @@ pub fn spiral(n: usize) -> Vec<(f32, f32)> {
 pub struct State {
     /// The host opened; none: the map.
     pub host: Option<String>,
+    /// The technique of the host opened wide, its entries large enough to point
+    /// at and listed at the side; none: every technique has its share of the ring.
+    pub branch: Option<String>,
     /// When the map or the host was opened: what it shows opens from there.
     pub since: f64,
     key: Option<u64>,
@@ -145,12 +148,14 @@ pub struct State {
     links: Vec<(usize, usize, u32)>,
     branch_key: Option<(u64, String)>,
     branches: Vec<Branch>,
+    /// The first line of the list at the side that is shown.
+    list_at: f32,
 }
 
 impl State {
     /// The view, opened on a host or on the map.
-    pub fn on(host: Option<String>) -> State {
-        State { host, ..Default::default() }
+    pub fn on(host: Option<String>, branch: Option<String>) -> State {
+        State { host, branch, ..Default::default() }
     }
 
     /// The host `by` places after the one opened, round the map.
@@ -322,16 +327,22 @@ fn map(app: &mut App, p: &Painter, rect: Rect, resp: &egui::Response, actions: &
 fn one(app: &mut App, ui: &mut Ui, p: &Painter, rect: Rect, resp: &egui::Response, host: &str, actions: &mut Vec<Action>) {
     let key = (app.generation, host.to_string());
     if app.explorer.branch_key.as_ref() != Some(&key) {
-        app.explorer.branches = branches(&app.timeline, &app.shown, host, 90);
+        app.explorer.branches = branches(&app.timeline, &app.shown, host, 400);
         app.explorer.branch_key = Some(key);
     }
+    // a technique the host does not have is not kept open
+    if app.explorer.branch.as_ref().is_some_and(|b| !app.explorer.branches.iter().any(|x| &x.technique == b)) {
+        app.explorer.branch = None;
+    }
+    let focus: Option<usize> = app.explorer.branch.as_ref().and_then(|b| app.explorer.branches.iter().position(|x| &x.technique == b));
+    let mut open_branch: Option<Option<String>> = None;
     let Some(card) = app.explorer.cards.iter().find(|c| c.name == host).cloned() else { return };
-    let branches = &app.explorer.branches;
+    let branches = &app.explorer.branches.clone();
     let grow = open_grow(app, 1.0);
     let panel_w = if rect.width() > 1000.0 { 340.0 } else { 0.0 };
     let stage = Rect::from_min_max(rect.left_top() + vec2(10.0, 54.0), rect.right_bottom() - vec2(panel_w + 10.0, 14.0));
     let c = stage.center();
-    let reach = (stage.width().min(stage.height() * 1.25) * 0.5 - 34.0).max(120.0);
+    let reach = (stage.width().min(stage.height()) * 0.5 - 30.0).max(120.0);
     let (hub_r, inner, outer) = (reach * 0.30, reach * 0.60, reach);
     let pointer = resp.hover_pos();
 
@@ -339,7 +350,12 @@ fn one(app: &mut App, ui: &mut Ui, p: &Painter, rect: Rect, resp: &egui::Respons
     for (k, r) in [hub_r, inner, outer].into_iter().enumerate() {
         p.circle_stroke(c, r * grow, Stroke::new(1.0, tint(theme::BORDER, 0.35 - 0.08 * k as f32)));
     }
-    let weights: Vec<f32> = branches.iter().map(|b| (b.rows.len() as f32).sqrt() + 1.6).collect();
+    // every technique has a share of the ring; the one opened takes most of it
+    let mut weights: Vec<f32> = branches.iter().map(|b| (b.rows.len().min(90) as f32).sqrt() + 1.6).collect();
+    if let Some(f) = focus {
+        let others: f32 = weights.iter().enumerate().filter(|(i, _)| *i != f).map(|x| *x.1).sum();
+        weights[f] = (others * 2.6).max(4.0);
+    }
     let whole: f32 = weights.iter().sum::<f32>().max(1.0);
     let turn = -0.5 * (1.0 - grow) + if app.effects { (app.time * 0.012) as f32 } else { 0.0 };
     let mut from = turn;
@@ -361,9 +377,11 @@ fn one(app: &mut App, ui: &mut Ui, p: &Painter, rect: Rect, resp: &egui::Respons
         }
         // what persists there: the flagged on the outer rings, the rest inside
         let pad = (0.05f32).min(span * 0.12);
-        let mut left = b.rows.as_slice();
+        let opened = focus == Some(n);
+        // closed, a technique shows its first entries small; opened, all it has, large
+        let mut left = if opened { b.rows.as_slice() } else { &b.rows[..b.rows.len().min(if focus.is_some() { 24 } else { 90 })] };
         let mut ring = outer;
-        let gap = 13.0f32;
+        let gap = if opened { 21.0f32 } else { 13.0f32 };
         while !left.is_empty() && ring > inner - 1.0 {
             let fits = ((((span - 2.0 * pad) * ring) / gap) as usize).max(1);
             let take = fits.min(left.len());
@@ -371,7 +389,7 @@ fn one(app: &mut App, ui: &mut Ui, p: &Painter, rect: Rect, resp: &egui::Respons
                 let a = from + pad + (span - 2.0 * pad) * (k as f32 + 0.5) / take as f32 - std::f32::consts::FRAC_PI_2;
                 let at = c + vec2(a.cos(), a.sin()) * ring * grow;
                 let r = &app.timeline.rows[row as usize];
-                let size = if r.hunt.is_flagged() { 4.2 + (r.score as f32 / 60.0).min(1.0) * 3.4 } else { 2.3 };
+                let size = if r.hunt.is_flagged() { 4.2 + (r.score as f32 / 60.0).min(1.0) * 3.4 } else if opened { 5.0 } else { 2.3 } + if opened && r.hunt.is_flagged() { 2.0 } else { 0.0 };
                 if r.hunt.is_flagged() {
                     let c2 = theme::heat(r.score as f32);
                     let beat = if app.effects { fx::pulse(app.time + row as f64 * 0.17, 2.0) } else { 0.5 };
@@ -382,22 +400,29 @@ fn one(app: &mut App, ui: &mut Ui, p: &Painter, rect: Rect, resp: &egui::Respons
                         p.circle_stroke(at, size + 4.0, Stroke::new(1.6, theme::MOON));
                     }
                 } else {
-                    p.circle_filled(at, size, tint(theme::state_color(r.hunt), 0.55 * grow));
+                    p.circle_filled(at, size, tint(theme::state_color(r.hunt), (if opened { 0.85 } else if focus.is_some() { 0.3 } else { 0.55 }) * grow));
                 }
-                nodes.push((at, size, row));
+                // (with a technique opened, the entries of the others are not what is pointed at)
+                if opened || focus.is_none() {
+                    nodes.push((at, size, row));
+                }
             }
             left = &left[take..];
             ring -= gap;
         }
         // the technique
-        let hot = pointer.is_some_and(|q| (q - hub).length() < 16.0);
+        let hot = pointer.is_some_and(|q| (q - hub).length() < 22.0);
         if hot {
             hub_over = Some(n);
+        }
+        if opened {
+            p.circle_stroke(hub, 13.0, Stroke::new(1.6, tint(theme::MOON, 0.9 * grow)));
         }
         fx::glow_disc(p, hub, if hot { 24.0 } else { 17.0 }, tint(color, 0.22 * grow));
         p.circle_filled(hub, if hot { 8.5 } else { 7.0 }, tint(theme::CARD, grow));
         state_ring(p, hub, if hot { 8.5 } else { 7.0 }, &b.counts, 2.6, grow);
-        if span > 0.16 || hot || flagged > 0 {
+        // (with a technique opened the others are close together: each says its name when pointed at)
+        if (span > 0.16 || hot || flagged > 0) && (focus.is_none() || opened || hot) {
             // its name, outward of it, on a ground of its own so what is behind does not cross it
             let align = if dir.x > 0.35 {
                 Align2::LEFT_CENTER
@@ -413,7 +438,12 @@ fn one(app: &mut App, ui: &mut Ui, p: &Painter, rect: Rect, resp: &egui::Respons
             let g = p.layout_no_wrap(name.clone(), theme::font(if hot { 12.5 } else { 11.0 }), theme::TEXT);
             let wide = g.size().x.max(count.len() as f32 * 5.4) + 12.0;
             let ground = Rect::from_center_size(at + vec2(align.x().to_factor() * -wide + wide * 0.5, 0.0), vec2(wide, 30.0));
-            p.rect_filled(ground, 6, tint(theme::BG_DEEP, 0.82 * grow));
+            p.rect_filled(ground, 6, tint(if opened { theme::CARD_HI } else { theme::BG_DEEP }, 0.82 * grow));
+            // the name is as good a place to click as the point it names
+            if pointer.is_some_and(|q| ground.expand(3.0).contains(q)) {
+                hub_over = Some(n);
+                p.rect_stroke(ground, 6, Stroke::new(1.0, tint(theme::ACCENT, 0.7)), egui::StrokeKind::Outside);
+            }
             p.text(at + vec2(0.0, -7.0), align, name, theme::font(if hot { 12.5 } else { 11.0 }), tint(if flagged > 0 || hot { theme::TEXT } else { theme::DIM }, grow));
             p.text(at + vec2(0.0, 7.0), align, count, theme::font(10.0), tint(if flagged > 0 { color } else { theme::FAINT }, grow));
         }
@@ -434,13 +464,15 @@ fn one(app: &mut App, ui: &mut Ui, p: &Painter, rect: Rect, resp: &egui::Respons
 
     // its name, and the way back
     p.text(rect.left_top() + vec2(22.0, 20.0), Align2::LEFT_CENTER, card.name.chars().flat_map(|ch| [ch.to_ascii_uppercase(), ' ']).collect::<String>().trim_end(), theme::display(15.0), theme::MOON);
-    p.text(rect.left_top() + vec2(22.0, 40.0), Align2::LEFT_CENTER, format!("{} technique(s) · {} significant · {} candidate · left and right arrows: the next host · Esc: the map", branches.len(), card.counts[4], card.counts[3]), theme::font(11.5), theme::FAINT);
+    let help = if focus.is_some() { "click an entry or a line of the list to open its row · click the technique again, or Esc, to close it" } else { "click a technique to open it · left and right arrows: the next host · Esc: the map" };
+    p.text(rect.left_top() + vec2(22.0, 40.0), Align2::LEFT_CENTER, format!("{} technique(s) · {} significant · {} candidate · {help}", branches.len(), card.counts[4], card.counts[3]), theme::font(11.5), theme::FAINT);
     let back = Rect::from_min_size(pos2(stage.left() + 12.0, stage.bottom() - 34.0), vec2(96.0, 26.0));
     let back_r = ui.interact(back, ui.scope_id().with("explorer_back"), Sense::click());
     p.rect_filled(back, 8, tint(theme::CARD_HI, if back_r.hovered() { 1.0 } else { 0.8 }));
     p.rect_stroke(back, 8, Stroke::new(1.0, theme::BORDER), egui::StrokeKind::Inside);
     p.text(back.center(), Align2::CENTER_CENTER, "‹  All hosts", theme::font(12.0), theme::SILVER);
     if back_r.clicked() {
+        app.explorer.branch = None;
         actions.push(Action::OpenHost(None));
     }
 
@@ -450,16 +482,39 @@ fn one(app: &mut App, ui: &mut Ui, p: &Painter, rect: Rect, resp: &egui::Respons
         let panel = Rect::from_min_max(pos2(rect.right() - panel_w, rect.top() + 14.0), rect.right_bottom() - vec2(12.0, 14.0));
         fx::card(p, panel, tint(theme::CARD, 0.9), theme::BORDER_SOFT);
         fx::diamond(p, panel.left_top() + vec2(18.0, 19.0), 3.0, tint(theme::GOLD, 0.85));
-        p.text(panel.left_top() + vec2(28.0, 19.0), Align2::LEFT_CENTER, "FLAGGED ON THIS HOST", theme::display(11.0), theme::mix(theme::DIM, theme::GOLD, 0.6));
-        let mut flagged: Vec<u32> = branches.iter().flat_map(|b| b.rows.iter().copied()).filter(|&r| app.timeline.rows[r as usize].hunt.is_flagged()).collect();
-        flagged.sort_by_key(|&r| std::cmp::Reverse(app.timeline.rows[r as usize].score));
+        let title = match focus {
+            Some(f) => format!("{} · {}", branches[f].technique.to_uppercase(), branches[f].counts.iter().sum::<u32>()),
+            None => "FLAGGED ON THIS HOST".to_string(),
+        };
+        p.with_clip_rect(panel.shrink(8.0)).text(panel.left_top() + vec2(28.0, 19.0), Align2::LEFT_CENTER, title, theme::display(11.0), theme::mix(theme::DIM, theme::GOLD, 0.6));
+        let mut flagged: Vec<u32> = match focus {
+            // everything the technique has, what was flagged first (the order of its branch)
+            Some(f) => branches[f].rows.clone(),
+            None => branches.iter().flat_map(|b| b.rows.iter().copied()).filter(|&r| app.timeline.rows[r as usize].hunt.is_flagged()).collect(),
+        };
+        if focus.is_none() {
+            flagged.sort_by_key(|&r| std::cmp::Reverse(app.timeline.rows[r as usize].score));
+        }
         if flagged.is_empty() {
-            p.text(panel.center(), Align2::CENTER_CENTER, "nothing flagged here", theme::font(12.5), theme::FAINT);
+            p.text(panel.center(), Align2::CENTER_CENTER, "nothing flagged here: click a technique to see what it has", theme::font(12.0), theme::FAINT);
         }
         let line_h = 46.0f32;
         let fit = ((panel.height() - 46.0) / line_h) as usize;
-        for (i, &row) in flagged.iter().take(fit).enumerate() {
-            let line = Rect::from_min_size(panel.left_top() + vec2(10.0, 38.0 + line_h * i as f32), vec2(panel.width() - 20.0, line_h - 4.0));
+        // the wheel, over the list, goes down it
+        let pages = flagged.len().saturating_sub(fit);
+        if pointer.is_some_and(|q| panel.contains(q)) {
+            let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+            app.explorer.list_at = (app.explorer.list_at - wheel / line_h).clamp(0.0, pages as f32);
+        }
+        let first = (app.explorer.list_at.round() as usize).min(pages);
+        if pages > 0 {
+            let track = Rect::from_min_max(pos2(panel.right() - 6.0, panel.top() + 40.0), pos2(panel.right() - 3.0, panel.bottom() - 26.0));
+            p.rect_filled(track, 1, tint(theme::BORDER, 0.6));
+            let h = (track.height() * fit as f32 / flagged.len() as f32).max(18.0);
+            p.rect_filled(Rect::from_min_size(pos2(track.left(), track.top() + (track.height() - h) * first as f32 / pages as f32), vec2(3.0, h)), 1, theme::ACCENT);
+        }
+        for (i, &row) in flagged.iter().skip(first).take(fit).enumerate() {
+            let line = Rect::from_min_size(panel.left_top() + vec2(10.0, 38.0 + line_h * i as f32), vec2(panel.width() - 22.0, line_h - 4.0));
             let lr = ui.interact(line, ui.scope_id().with(("explorer_flagged", i)), Sense::click());
             let r = &app.timeline.rows[row as usize];
             let appear = fx::ease((grow * 2.0 - i as f32 * 0.1).clamp(0.0, 1.0));
@@ -471,7 +526,8 @@ fn one(app: &mut App, ui: &mut Ui, p: &Painter, rect: Rect, resp: &egui::Respons
             p.rect_filled(pill, 8, tint(theme::heat(r.score as f32), 0.92 * appear));
             p.text(pill.center(), Align2::CENTER_CENTER, r.score, theme::font(11.0), theme::BG_DEEP);
             let clip = p.with_clip_rect(line.shrink2(vec2(6.0, 0.0)));
-            clip.text(line.left_top() + vec2(50.0, 14.0), Align2::LEFT_CENTER, &r.technique, theme::font(11.5), tint(theme::SILVER, appear));
+            let what = if focus.is_some() { format!("{}  ·  {}", theme::state_label(data::state_slot(r.hunt)), r.cols[col::TIME].get(..16).unwrap_or(&r.cols[col::TIME])) } else { r.technique.clone() };
+            clip.text(line.left_top() + vec2(50.0, 14.0), Align2::LEFT_CENTER, what, theme::font(11.5), tint(if focus.is_some() { theme::state_color(r.hunt) } else { theme::SILVER }, appear));
             clip.text(line.left_top() + vec2(8.0, 32.0), Align2::LEFT_CENTER, &r.cols[col::COMMAND], theme::mono(10.5), tint(theme::TEXT, appear));
             if lr.clicked() {
                 actions.push(Action::Select(Some(row)));
@@ -479,11 +535,15 @@ fn one(app: &mut App, ui: &mut Ui, p: &Painter, rect: Rect, resp: &egui::Respons
             lr.on_hover_text(format!("{}\n\n{}", r.cols[col::COMMAND], r.cols[col::WHY]));
         }
         if flagged.len() > fit {
-            p.text(panel.center_bottom() - vec2(0.0, 12.0), Align2::CENTER_CENTER, format!("+ {} more: they are in the timeline", flagged.len() - fit), theme::font(10.5), theme::FAINT);
+            p.text(panel.center_bottom() - vec2(0.0, 12.0), Align2::CENTER_CENTER, format!("{} to {} of {} · the wheel shows the rest", first + 1, (first + fit).min(flagged.len()), flagged.len()), theme::font(10.5), theme::FAINT);
+        }
+        if let Some(f) = focus.filter(|f| branches[*f].more > 0) {
+            p.text(panel.center_bottom() - vec2(0.0, 26.0), Align2::CENTER_CENTER, format!("+ {} more are in the timeline", branches[f].more), theme::font(10.5), theme::FAINT);
         }
     }
     // the entry under the pointer, or the one pointed at in the list
-    let near = pointer.and_then(|q| nodes.iter().filter(|(at, size, _)| (q - *at).length() < size + 6.0).min_by(|a, b| (q - a.0).length().total_cmp(&(q - b.0).length()))).map(|n| n.2);
+    // (a point of a few pixels is not asked to be hit: the nearest within reach is taken)
+    let near = pointer.filter(|q| stage.contains(*q) && hub_over.is_none()).and_then(|q| nodes.iter().filter(|(at, size, _)| (q - *at).length() < (size + 6.0).max(16.0)).min_by(|a, b| (q - a.0).length().total_cmp(&(q - b.0).length()))).map(|n| n.2);
     if let Some(row) = near.or(list_over) {
         if let Some((at, size, _)) = nodes.iter().find(|n| n.2 == row) {
             p.circle_stroke(*at, size + 5.0, Stroke::new(1.8, theme::MOON));
@@ -502,8 +562,17 @@ fn one(app: &mut App, ui: &mut Ui, p: &Painter, rect: Rect, resp: &egui::Respons
         resp.clone().on_hover_text_at_pointer(text);
     } else if let Some(n) = hub_over {
         let b = &branches[n];
-        let text = format!("{}\n{} entr{}{}", b.technique, b.counts.iter().sum::<u32>(), if b.counts.iter().sum::<u32>() == 1 { "y" } else { "ies" }, if b.more > 0 { format!(" · {} not drawn", b.more) } else { String::new() });
+        let total: u32 = b.counts.iter().sum();
+        let text = format!("{}\n{} entr{} · click to {}", b.technique, total, if total == 1 { "y" } else { "ies" }, if focus == Some(n) { "close it" } else { "open it: its entries large, and listed at the side" });
+        if resp.clicked() {
+            open_branch = Some(if focus == Some(n) { None } else { Some(b.technique.clone()) });
+        }
         resp.clone().on_hover_text_at_pointer(text);
+    }
+    if let Some(branch) = open_branch {
+        app.explorer.branch = branch;
+        app.explorer.since = app.time;
+        app.explorer.list_at = 0.0;
     }
 }
 

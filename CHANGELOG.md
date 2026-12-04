@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (2026-12-04)
 
 ### The hunt, reviewed against what attacks leave
 
@@ -27,7 +27,7 @@ The rules were read against a corpus written for it: 179 persistence rows in the
 ### The window: a chronicle, an explorer, and what faramir is doing
 
 - **Chronicle** (`--ui-view chronicle`, key `2`): the rows over time, one lane a host; a faint band for what the hunt let pass, a mark for each row it flagged (point: what it is; click: its row). Wheel to go closer, drag to move along, double click for the whole case.
-- **Explorer** (`--ui-view explorer`, key `3`; `--ui-host HOST` opens it on a host): the hosts as a map, the flagged at its heart, a thread between hosts with the same flagged entry. A host clicked shows everything that persists on it, a branch a technique, with what was flagged listed at the side. Left and right arrows: the next host. Made to be shown.
+- **Explorer** (`--ui-view explorer`, key `3`; `--ui-host HOST` opens it on a host): the hosts as a map, the flagged at its heart, a thread between hosts with the same flagged entry. A host clicked shows everything that persists on it, a branch a technique, with what was flagged listed at the side. A technique clicked opens wide (`--ui-technique`): its entries large, and all of them listed at the side to go down with the wheel; the nearest entry within reach of the pointer is the one taken, so a point of a few pixels does not have to be hit. Left and right arrows: the next host. Made to be shown.
 - **Carving and hunting are seen.** While a run carves, the window shows the disk and the blade going over it; while it hunts, the rows and the sight going from one to the next; when it ends, what the hunt found. `--ui-demo carve|hunt|found` shows each without a run.
 - `--progress-json` says more: `carve` and `carve_done` around the carving of an image or a file, and `hunting` (with the rows) before the hunt, whose result is still `hunt`.
 - The views are now `1` Overview, `2` Chronicle, `3` Explorer, `4` Timeline (the table was `2`).

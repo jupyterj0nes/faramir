@@ -37,8 +37,9 @@ pub struct StartOptions {
     pub case: Option<PathBuf>,
     /// `overview`, `chronicle`, `explorer` or `timeline`.
     pub view: Option<String>,
-    /// The host the explorer opens on.
+    /// The host the explorer opens on, and the technique of it opened wide.
     pub host: Option<String>,
+    pub technique: Option<String>,
     /// Show what the window shows while faramir carves (`carve`), hunts (`hunt`)
     /// or has hunted (`found`), with no run going on.
     pub demo: Option<String>,
@@ -265,7 +266,7 @@ impl App {
             shown: Vec::new(),
             generation: 0,
             chronicle: chronicle::State::default(),
-            explorer: explorer::State::on(start.host.clone()),
+            explorer: explorer::State::on(start.host.clone(), start.technique.clone()),
             carving: Vec::new(),
             hunting: false,
             hunting_rows: 0,
@@ -982,13 +983,20 @@ impl App {
                 }
             }
             Action::OpenAbout => self.about_open = !self.about_open,
+            // (Esc, with a technique opened, closes the technique first)
+            Action::OpenHost(None) if self.explorer.branch.is_some() => {
+                self.explorer.branch = None;
+                self.explorer.since = self.time;
+            }
             Action::OpenHost(host) => {
+                self.explorer.branch = None;
                 self.explorer.host = host;
                 self.explorer.since = self.time;
                 self.view = View::Explorer;
             }
             Action::HostStep(by) => {
                 if let Some(next) = self.explorer.step(by) {
+                    self.explorer.branch = None;
                     self.explorer.host = Some(next);
                     self.explorer.since = self.time;
                 }
