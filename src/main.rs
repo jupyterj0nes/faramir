@@ -264,7 +264,7 @@ struct Args {
     #[arg(long = "ui", help_heading = "Window")]
     ui: bool,
 
-    /// With --ui: the view the window opens on. `overview` (the charts; the default), `chronicle` (the rows over time, one lane a host, what the hunt flagged as marks to click), `explorer` (the hosts of the case as a map; a host clicked shows everything that persists on it, a branch a technique) or `timeline` (the table). In the window: the tabs at the top, or the keys 1 to 4
+    /// With --ui: the view the window opens on. `overview` (the charts; the default), `chronicle` (the rows over time, one lane a host, what the hunt flagged as marks to click), `explorer` (the hosts of the case as a map; a host clicked shows everything that persists on it written out, a tile a technique) or `timeline` (the table). In the window: the tabs at the top, or the keys 1 to 4
     #[arg(long = "ui-view", value_name = "VIEW", value_parser = ["overview", "chronicle", "explorer", "timeline"], help_heading = "Window")]
     ui_view: Option<String>,
 
@@ -272,7 +272,7 @@ struct Args {
     #[arg(long = "ui-host", value_name = "HOST", help_heading = "Window")]
     ui_host: Option<String>,
 
-    /// With --ui-host: open that host with this technique opened wide (its name as the explorer writes it, `registry run key`, `systemd · service`), as a click on it does: its entries drawn large and all of them listed at the side
+    /// With --ui-host: open that host with this technique as a list of everything it has (its name as the explorer writes it, `registry run key`, `systemd · service`), as a click on the name of its tile does
     #[arg(long = "ui-technique", value_name = "TECHNIQUE", requires = "ui_host", help_heading = "Window")]
     ui_technique: Option<String>,
 

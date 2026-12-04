@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### The explorer writes out what a host has
+
+- **A host is tiles, not points.** 0.6.0 drew a host as a ring of points, a branch a technique: to know what a technique held, each point had to be pointed at, and they were small and moved. A host is now a tile a technique, each with its name, its count, a bar of its states and its entries written out (score and command, every flagged one first, the techniques with something flagged first). Nothing has to be clicked to read a host.
+- The name of a tile opens the technique as a list of everything it has: score, state, date, user, command (`--ui-technique`). A path too long for its line shows its end, where the name of the file is.
+- The hosts of the map no longer drift: what is to be clicked stays where it is.
+
 ## 0.6.0 (2026-12-04)
 
 ### The hunt, reviewed against what attacks leave

@@ -1,5 +1,5 @@
 //! The explorer: the hosts of the case as lights on a map of the night, and,
-//! one opened, everything that persists on it around it, a branch a technique.
+//! one opened, everything that persists on it, a tile a technique, written out.
 //! Made to be shown: nothing here that the timeline does not have, but said
 //! as a picture.
 
@@ -138,8 +138,8 @@ pub fn spiral(n: usize) -> Vec<(f32, f32)> {
 pub struct State {
     /// The host opened; none: the map.
     pub host: Option<String>,
-    /// The technique of the host opened wide, its entries large enough to point
-    /// at and listed at the side; none: every technique has its share of the ring.
+    /// The technique of the host opened as a list of everything it has; none:
+    /// every technique is a tile with its first entries.
     pub branch: Option<String>,
     /// When the map or the host was opened: what it shows opens from there.
     pub since: f64,
@@ -148,8 +148,6 @@ pub struct State {
     links: Vec<(usize, usize, u32)>,
     branch_key: Option<(u64, String)>,
     branches: Vec<Branch>,
-    /// The first line of the list at the side that is shown.
-    list_at: f32,
 }
 
 impl State {
@@ -220,7 +218,7 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
     fx::card(&p, rect, tint(theme::BG_DEEP, 0.55), theme::BORDER_SOFT);
     match app.explorer.host.clone() {
         None => map(app, &p, rect, &resp, actions),
-        Some(host) => one(app, ui, &p, rect, &resp, &host, actions),
+        Some(host) => one(app, ui, &p, rect, &host, actions),
     }
 }
 
@@ -247,8 +245,8 @@ fn map(app: &mut App, p: &Painter, rect: Rect, resp: &egui::Response, actions: &
         .into_iter()
         .enumerate()
         .map(|(i, (x, y))| {
-            let drift = if app.effects { vec2((app.time * 0.31 + i as f64 * 1.7).sin() as f32, (app.time * 0.27 + i as f64 * 2.3).cos() as f32) * 2.2 } else { vec2(0.0, 0.0) };
-            let c = field.center() + vec2(x * field.width() * 0.5, y * field.height() * 0.5) * grow + drift;
+            // (a host stays where it is: what is to be clicked does not move)
+            let c = field.center() + vec2(x * field.width() * 0.5, y * field.height() * 0.5) * grow;
             (c, big * (0.45 + 0.55 * (cards[i].total() as f32 / most).sqrt()))
         })
         .collect();
@@ -323,257 +321,250 @@ fn map(app: &mut App, p: &Painter, rect: Rect, resp: &egui::Response, actions: &
     }
 }
 
-/// One host: its techniques around it, and on each branch what persists there.
-fn one(app: &mut App, ui: &mut Ui, p: &Painter, rect: Rect, resp: &egui::Response, host: &str, actions: &mut Vec<Action>) {
+/// A button drawn as the others of the view are.
+fn back_button(ui: &Ui, p: &Painter, rect: Rect, id: &str, text: &str) -> bool {
+    let r = ui.interact(rect, ui.scope_id().with(id), Sense::click());
+    p.rect_filled(rect, 8, tint(theme::CARD_HI, if r.hovered() { 1.0 } else { 0.8 }));
+    p.rect_stroke(rect, 8, Stroke::new(1.0, if r.hovered() { tint(theme::ACCENT, 0.7) } else { theme::BORDER }), egui::StrokeKind::Inside);
+    p.text(rect.center(), Align2::CENTER_CENTER, text, theme::font(12.0), theme::SILVER);
+    r.clicked()
+}
+
+/// The score of a row as a pill, or the point of its state when it has none.
+fn score_mark(p: &Painter, at: Pos2, r: &data::Row, alpha: f32) {
+    if r.score > 0 {
+        let pill = Rect::from_min_size(at + vec2(0.0, -8.0), vec2(30.0, 16.0));
+        p.rect_filled(pill, 8, tint(theme::heat(r.score as f32), 0.92 * alpha));
+        p.text(pill.center(), Align2::CENTER_CENTER, r.score, theme::font(11.0), theme::BG_DEEP);
+    } else {
+        p.circle_filled(at + vec2(15.0, 0.0), 3.5, tint(theme::state_color(r.hunt), 0.8 * alpha));
+    }
+}
+
+/// A command written in what room there is. A path with no room for all of it
+/// shows its end, where the name of the file is; anything else shows its start.
+fn command_text(p: &Painter, room: Rect, text: &str, size: f32, color: Color32) {
+    let galley = p.layout_no_wrap(text.to_string(), theme::mono(size), color);
+    let clip = p.with_clip_rect(room);
+    if galley.size().x > room.width() && !text.contains(' ') && text.contains(['\\', '/']) {
+        clip.text(room.left_center(), Align2::LEFT_CENTER, "…", theme::mono(size), color);
+        let tail = p.with_clip_rect(Rect::from_min_max(room.left_top() + vec2(12.0, 0.0), room.right_bottom()));
+        tail.galley(pos2(room.right() - galley.size().x, room.center().y - galley.size().y / 2.0), galley, color);
+    } else {
+        clip.galley(pos2(room.left(), room.center().y - galley.size().y / 2.0), galley, color);
+    }
+}
+
+fn row_tip(r: &data::Row) -> String {
+    format!("{}\n\n{}  ·  {}{}\n{}", r.cols[col::COMMAND], theme::state_label(data::state_slot(r.hunt)), r.cols[col::TIME].get(..19).unwrap_or(&r.cols[col::TIME]), if r.score > 0 { format!("  ·  score {}", r.score) } else { String::new() }, r.cols[col::WHY])
+}
+
+/// One host: a tile a technique, and on each tile what persists there, written
+/// out. Nothing has to be pointed at to be read: the techniques with something
+/// flagged come first, each with its flagged entries and their commands.
+fn one(app: &mut App, ui: &mut Ui, p: &Painter, rect: Rect, host: &str, actions: &mut Vec<Action>) {
     let key = (app.generation, host.to_string());
     if app.explorer.branch_key.as_ref() != Some(&key) {
-        app.explorer.branches = branches(&app.timeline, &app.shown, host, 400);
+        app.explorer.branches = branches(&app.timeline, &app.shown, host, 2000);
         app.explorer.branch_key = Some(key);
     }
     // a technique the host does not have is not kept open
     if app.explorer.branch.as_ref().is_some_and(|b| !app.explorer.branches.iter().any(|x| &x.technique == b)) {
         app.explorer.branch = None;
     }
-    let focus: Option<usize> = app.explorer.branch.as_ref().and_then(|b| app.explorer.branches.iter().position(|x| &x.technique == b));
-    let mut open_branch: Option<Option<String>> = None;
     let Some(card) = app.explorer.cards.iter().find(|c| c.name == host).cloned() else { return };
-    let branches = &app.explorer.branches.clone();
-    let grow = open_grow(app, 1.0);
-    let panel_w = if rect.width() > 1000.0 { 340.0 } else { 0.0 };
-    let stage = Rect::from_min_max(rect.left_top() + vec2(10.0, 54.0), rect.right_bottom() - vec2(panel_w + 10.0, 14.0));
-    let c = stage.center();
-    let reach = (stage.width().min(stage.height()) * 0.5 - 30.0).max(120.0);
-    let (hub_r, inner, outer) = (reach * 0.30, reach * 0.60, reach);
-    let pointer = resp.hover_pos();
+    let branches = app.explorer.branches.clone();
+    let focus: Option<usize> = app.explorer.branch.as_ref().and_then(|b| branches.iter().position(|x| &x.technique == b));
+    let grow = open_grow(app, 0.9);
 
-    // rings of the night around the host
-    for (k, r) in [hub_r, inner, outer].into_iter().enumerate() {
-        p.circle_stroke(c, r * grow, Stroke::new(1.0, tint(theme::BORDER, 0.35 - 0.08 * k as f32)));
-    }
-    // every technique has a share of the ring; the one opened takes most of it
-    let mut weights: Vec<f32> = branches.iter().map(|b| (b.rows.len().min(90) as f32).sqrt() + 1.6).collect();
-    if let Some(f) = focus {
-        let others: f32 = weights.iter().enumerate().filter(|(i, _)| *i != f).map(|x| *x.1).sum();
-        weights[f] = (others * 2.6).max(4.0);
-    }
-    let whole: f32 = weights.iter().sum::<f32>().max(1.0);
-    let turn = -0.5 * (1.0 - grow) + if app.effects { (app.time * 0.012) as f32 } else { 0.0 };
-    let mut from = turn;
-    let mut nodes: Vec<(Pos2, f32, u32)> = Vec::new();
-    let mut hub_over: Option<usize> = None;
-    for (n, b) in branches.iter().enumerate() {
-        let span = std::f32::consts::TAU * weights[n] / whole;
-        let mid = from + span * 0.5 - std::f32::consts::FRAC_PI_2;
-        let dir = vec2(mid.cos(), mid.sin());
-        let hub = c + dir * hub_r * grow;
-        let flagged = b.counts[3] + b.counts[4];
-        let color = if b.counts[4] > 0 { theme::EMBER } else if flagged > 0 { theme::AMBER } else { theme::MOSS };
-        // from the host to the technique, with a light going out along it
-        p.line_segment([c + dir * 46.0, hub], Stroke::new(if flagged > 0 { 1.6 } else { 1.0 }, tint(color, if flagged > 0 { 0.6 } else { 0.32 })));
-        if app.effects {
-            let u = ((app.time * if flagged > 0 { 0.6 } else { 0.25 } + n as f64 * 0.31) % 1.0) as f32;
-            let a = c + dir * 46.0;
-            fx::streak(p, a + (hub - a) * (u - 0.25).max(0.0), a + (hub - a) * u, 2.2, tint(color, 0.85 * grow));
-        }
-        // what persists there: the flagged on the outer rings, the rest inside
-        let pad = (0.05f32).min(span * 0.12);
-        let opened = focus == Some(n);
-        // closed, a technique shows its first entries small; opened, all it has, large
-        let mut left = if opened { b.rows.as_slice() } else { &b.rows[..b.rows.len().min(if focus.is_some() { 24 } else { 90 })] };
-        let mut ring = outer;
-        let gap = if opened { 21.0f32 } else { 13.0f32 };
-        while !left.is_empty() && ring > inner - 1.0 {
-            let fits = ((((span - 2.0 * pad) * ring) / gap) as usize).max(1);
-            let take = fits.min(left.len());
-            for (k, &row) in left[..take].iter().enumerate() {
-                let a = from + pad + (span - 2.0 * pad) * (k as f32 + 0.5) / take as f32 - std::f32::consts::FRAC_PI_2;
-                let at = c + vec2(a.cos(), a.sin()) * ring * grow;
-                let r = &app.timeline.rows[row as usize];
-                let size = if r.hunt.is_flagged() { 4.2 + (r.score as f32 / 60.0).min(1.0) * 3.4 } else if opened { 5.0 } else { 2.3 } + if opened && r.hunt.is_flagged() { 2.0 } else { 0.0 };
-                if r.hunt.is_flagged() {
-                    let c2 = theme::heat(r.score as f32);
-                    let beat = if app.effects { fx::pulse(app.time + row as f64 * 0.17, 2.0) } else { 0.5 };
-                    p.line_segment([hub, at], Stroke::new(1.0, tint(c2, 0.28 * grow)));
-                    fx::glow_disc(p, at, size * (2.6 + beat), tint(c2, (0.16 + 0.14 * beat) * grow));
-                    p.circle_filled(at, size, tint(c2, grow));
-                    if app.selected == Some(row) {
-                        p.circle_stroke(at, size + 4.0, Stroke::new(1.6, theme::MOON));
-                    }
-                } else {
-                    p.circle_filled(at, size, tint(theme::state_color(r.hunt), (if opened { 0.85 } else if focus.is_some() { 0.3 } else { 0.55 }) * grow));
-                }
-                // (with a technique opened, the entries of the others are not what is pointed at)
-                if opened || focus.is_none() {
-                    nodes.push((at, size, row));
-                }
-            }
-            left = &left[take..];
-            ring -= gap;
-        }
-        // the technique
-        let hot = pointer.is_some_and(|q| (q - hub).length() < 22.0);
-        if hot {
-            hub_over = Some(n);
-        }
-        if opened {
-            p.circle_stroke(hub, 13.0, Stroke::new(1.6, tint(theme::MOON, 0.9 * grow)));
-        }
-        fx::glow_disc(p, hub, if hot { 24.0 } else { 17.0 }, tint(color, 0.22 * grow));
-        p.circle_filled(hub, if hot { 8.5 } else { 7.0 }, tint(theme::CARD, grow));
-        state_ring(p, hub, if hot { 8.5 } else { 7.0 }, &b.counts, 2.6, grow);
-        // (with a technique opened the others are close together: each says its name when pointed at)
-        if (span > 0.16 || hot || flagged > 0) && (focus.is_none() || opened || hot) {
-            // its name, outward of it, on a ground of its own so what is behind does not cross it
-            let align = if dir.x > 0.35 {
-                Align2::LEFT_CENTER
-            } else if dir.x < -0.35 {
-                Align2::RIGHT_CENTER
-            } else {
-                Align2::CENTER_CENTER
-            };
-            let at = hub + dir * if align == Align2::CENTER_CENTER { 30.0 } else { 16.0 };
-            let name = if b.technique.chars().count() > 26 { format!("{}…", b.technique.chars().take(25).collect::<String>()) } else { b.technique.clone() };
-            let total: u32 = b.counts.iter().sum();
-            let count = if flagged > 0 { format!("{total} · {flagged} flagged") } else { format!("{total}") };
-            let g = p.layout_no_wrap(name.clone(), theme::font(if hot { 12.5 } else { 11.0 }), theme::TEXT);
-            let wide = g.size().x.max(count.len() as f32 * 5.4) + 12.0;
-            let ground = Rect::from_center_size(at + vec2(align.x().to_factor() * -wide + wide * 0.5, 0.0), vec2(wide, 30.0));
-            p.rect_filled(ground, 6, tint(if opened { theme::CARD_HI } else { theme::BG_DEEP }, 0.82 * grow));
-            // the name is as good a place to click as the point it names
-            if pointer.is_some_and(|q| ground.expand(3.0).contains(q)) {
-                hub_over = Some(n);
-                p.rect_stroke(ground, 6, Stroke::new(1.0, tint(theme::ACCENT, 0.7)), egui::StrokeKind::Outside);
-            }
-            p.text(at + vec2(0.0, -7.0), align, name, theme::font(if hot { 12.5 } else { 11.0 }), tint(if flagged > 0 || hot { theme::TEXT } else { theme::DIM }, grow));
-            p.text(at + vec2(0.0, 7.0), align, count, theme::font(10.0), tint(if flagged > 0 { color } else { theme::FAINT }, grow));
-        }
-        from += span;
-    }
-    // the host itself
+    // the host: its ring, its name, what it has
+    let head = Rect::from_min_max(rect.left_top(), pos2(rect.right(), rect.top() + 66.0));
+    let c = head.left_center() + vec2(44.0, 2.0);
     let color = if card.counts[4] > 0 { theme::EMBER } else if card.flagged() > 0 { theme::AMBER } else { theme::ACCENT };
     let beat = if app.effects { fx::pulse(app.time, 3.0) } else { 0.5 };
-    fx::glow_disc(p, c, 92.0 + 10.0 * beat, tint(color, 0.13 + 0.07 * beat));
-    p.circle_filled(c, 44.0, tint(theme::CARD, 0.97));
-    state_ring(p, c, 44.0, &card.counts, 5.0, 1.0);
+    fx::glow_disc(p, c, 42.0 + 5.0 * beat, tint(color, 0.13 + 0.08 * beat));
+    p.circle_filled(c, 22.0, tint(theme::CARD, 0.97));
+    state_ring(p, c, 22.0, &card.counts, 4.0, 1.0);
     if app.effects {
-        fx::arc(p, c, 51.0, (app.time * 0.8) as f32, (app.time * 0.8) as f32 + 1.1, Stroke::new(1.4, tint(theme::MOON, 0.6)));
+        fx::arc(p, c, 27.0, (app.time * 0.8) as f32, (app.time * 0.8) as f32 + 1.1, Stroke::new(1.2, tint(theme::MOON, 0.55)));
     }
-    os_glyph(p, c - vec2(0.0, 9.0), 17.0, card.os, theme::MOON);
-    p.text(c + vec2(0.0, 13.0), Align2::CENTER_CENTER, thousands(card.total() as u64), theme::font(13.0), theme::TEXT);
-    p.text(c + vec2(0.0, 27.0), Align2::CENTER_CENTER, "entries", theme::font(9.5), theme::FAINT);
-
-    // its name, and the way back
-    p.text(rect.left_top() + vec2(22.0, 20.0), Align2::LEFT_CENTER, card.name.chars().flat_map(|ch| [ch.to_ascii_uppercase(), ' ']).collect::<String>().trim_end(), theme::display(15.0), theme::MOON);
-    let help = if focus.is_some() { "click an entry or a line of the list to open its row · click the technique again, or Esc, to close it" } else { "click a technique to open it · left and right arrows: the next host · Esc: the map" };
-    p.text(rect.left_top() + vec2(22.0, 40.0), Align2::LEFT_CENTER, format!("{} technique(s) · {} significant · {} candidate · {help}", branches.len(), card.counts[4], card.counts[3]), theme::font(11.5), theme::FAINT);
-    let back = Rect::from_min_size(pos2(stage.left() + 12.0, stage.bottom() - 34.0), vec2(96.0, 26.0));
-    let back_r = ui.interact(back, ui.scope_id().with("explorer_back"), Sense::click());
-    p.rect_filled(back, 8, tint(theme::CARD_HI, if back_r.hovered() { 1.0 } else { 0.8 }));
-    p.rect_stroke(back, 8, Stroke::new(1.0, theme::BORDER), egui::StrokeKind::Inside);
-    p.text(back.center(), Align2::CENTER_CENTER, "‹  All hosts", theme::font(12.0), theme::SILVER);
-    if back_r.clicked() {
+    os_glyph(p, c, 11.0, card.os, theme::MOON);
+    p.text(head.left_top() + vec2(84.0, 23.0), Align2::LEFT_CENTER, card.name.chars().flat_map(|ch| [ch.to_ascii_uppercase(), ' ']).collect::<String>().trim_end(), theme::display(15.0), theme::MOON);
+    let what = match focus {
+        Some(f) => format!("{} · {} entr{} · a line clicked opens its row · Esc: all the techniques", branches[f].technique, branches[f].counts.iter().sum::<u32>(), if branches[f].counts.iter().sum::<u32>() == 1 { "y" } else { "ies" }),
+        None => format!("{} entries in {} technique(s) · {} significant · {} candidate · left and right arrows: the next host · Esc: the map", thousands(card.total() as u64), branches.len(), card.counts[4], card.counts[3]),
+    };
+    p.with_clip_rect(head).text(head.left_top() + vec2(84.0, 44.0), Align2::LEFT_CENTER, what, theme::font(11.5), theme::FAINT);
+    let hosts = Rect::from_min_size(pos2(head.right() - 118.0, head.top() + 20.0), vec2(100.0, 26.0));
+    if back_button(ui, p, hosts, "explorer_back", "‹  All hosts") {
         app.explorer.branch = None;
         actions.push(Action::OpenHost(None));
     }
+    if focus.is_some() && back_button(ui, p, Rect::from_min_size(pos2(hosts.left() - 148.0, hosts.top()), vec2(138.0, 26.0)), "explorer_techniques", "‹  All techniques") {
+        app.explorer.branch = None;
+        app.explorer.since = app.time;
+    }
 
-    // what was flagged on it, to read
-    let mut list_over: Option<u32> = None;
-    if panel_w > 0.0 {
-        let panel = Rect::from_min_max(pos2(rect.right() - panel_w, rect.top() + 14.0), rect.right_bottom() - vec2(12.0, 14.0));
-        fx::card(p, panel, tint(theme::CARD, 0.9), theme::BORDER_SOFT);
-        fx::diamond(p, panel.left_top() + vec2(18.0, 19.0), 3.0, tint(theme::GOLD, 0.85));
-        let title = match focus {
-            Some(f) => format!("{} · {}", branches[f].technique.to_uppercase(), branches[f].counts.iter().sum::<u32>()),
-            None => "FLAGGED ON THIS HOST".to_string(),
-        };
-        p.with_clip_rect(panel.shrink(8.0)).text(panel.left_top() + vec2(28.0, 19.0), Align2::LEFT_CENTER, title, theme::display(11.0), theme::mix(theme::DIM, theme::GOLD, 0.6));
-        let mut flagged: Vec<u32> = match focus {
-            // everything the technique has, what was flagged first (the order of its branch)
-            Some(f) => branches[f].rows.clone(),
-            None => branches.iter().flat_map(|b| b.rows.iter().copied()).filter(|&r| app.timeline.rows[r as usize].hunt.is_flagged()).collect(),
-        };
-        if focus.is_none() {
-            flagged.sort_by_key(|&r| std::cmp::Reverse(app.timeline.rows[r as usize].score));
-        }
-        if flagged.is_empty() {
-            p.text(panel.center(), Align2::CENTER_CENTER, "nothing flagged here: click a technique to see what it has", theme::font(12.0), theme::FAINT);
-        }
-        let line_h = 46.0f32;
-        let fit = ((panel.height() - 46.0) / line_h) as usize;
-        // the wheel, over the list, goes down it
-        let pages = flagged.len().saturating_sub(fit);
-        if pointer.is_some_and(|q| panel.contains(q)) {
-            let wheel = ui.input(|i| i.smooth_scroll_delta.y);
-            app.explorer.list_at = (app.explorer.list_at - wheel / line_h).clamp(0.0, pages as f32);
-        }
-        let first = (app.explorer.list_at.round() as usize).min(pages);
-        if pages > 0 {
-            let track = Rect::from_min_max(pos2(panel.right() - 6.0, panel.top() + 40.0), pos2(panel.right() - 3.0, panel.bottom() - 26.0));
-            p.rect_filled(track, 1, tint(theme::BORDER, 0.6));
-            let h = (track.height() * fit as f32 / flagged.len() as f32).max(18.0);
-            p.rect_filled(Rect::from_min_size(pos2(track.left(), track.top() + (track.height() - h) * first as f32 / pages as f32), vec2(3.0, h)), 1, theme::ACCENT);
-        }
-        for (i, &row) in flagged.iter().skip(first).take(fit).enumerate() {
-            let line = Rect::from_min_size(panel.left_top() + vec2(10.0, 38.0 + line_h * i as f32), vec2(panel.width() - 22.0, line_h - 4.0));
-            let lr = ui.interact(line, ui.scope_id().with(("explorer_flagged", i)), Sense::click());
-            let r = &app.timeline.rows[row as usize];
-            let appear = fx::ease((grow * 2.0 - i as f32 * 0.1).clamp(0.0, 1.0));
-            if lr.hovered() {
-                list_over = Some(row);
+    let body = Rect::from_min_max(pos2(rect.left() + 14.0, head.bottom() + 2.0), rect.right_bottom() - vec2(8.0, 10.0));
+    let mut open: Option<String> = None;
+    let app_ref: &App = app;
+    ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| match focus {
+        Some(f) => list(app_ref, ui, &branches[f], actions),
+        None => tiles(app_ref, ui, &branches, grow, actions, &mut open),
+    });
+    if let Some(technique) = open {
+        app.explorer.branch = Some(technique);
+        app.explorer.since = app.time;
+    }
+}
+
+/// The techniques of a host as tiles, each with its first entries written out.
+fn tiles(app: &App, ui: &mut Ui, branches: &[Branch], grow: f32, actions: &mut Vec<Action>, open: &mut Option<String>) {
+    const LINE: f32 = 23.0;
+    egui::ScrollArea::vertical().id_salt("explorer_tiles").auto_shrink([false, false]).show(ui, |ui| {
+        let w = ui.available_width() - 10.0;
+        let gap = 12.0f32;
+        let columns = (((w + gap) / 372.0).floor() as usize).clamp(1, 6);
+        let tile_w = (w - gap * (columns as f32 - 1.0)) / columns as f32;
+        let total = |b: &Branch| b.counts.iter().sum::<u32>() as usize;
+        // every flagged entry of a technique is written, up to nine; with none, its first four
+        let lines: Vec<usize> = branches.iter().map(|b| ((b.counts[3] + b.counts[4]) as usize).clamp(4, 9).min(b.rows.len())).collect();
+        let height = |i: usize| 52.0 + LINE * lines[i] as f32 + if total(&branches[i]) > lines[i] { 26.0 } else { 8.0 };
+        // each tile goes under the shortest column so far
+        let mut tops = vec![0.0f32; columns];
+        let places: Vec<(usize, f32)> = (0..branches.len())
+            .map(|i| {
+                let column = (0..columns).min_by(|a, b| tops[*a].total_cmp(&tops[*b])).unwrap_or(0);
+                let at = (column, tops[column]);
+                tops[column] += height(i) + gap;
+                at
+            })
+            .collect();
+        let (area, _) = ui.allocate_exact_size(vec2(w, tops.iter().copied().fold(0.0, f32::max)), Sense::hover());
+        let p = ui.painter();
+        for (i, b) in branches.iter().enumerate() {
+            let tile = Rect::from_min_size(area.left_top() + vec2(places[i].0 as f32 * (tile_w + gap), places[i].1), vec2(tile_w, height(i)));
+            if !ui.is_rect_visible(tile) {
+                continue;
             }
-            p.rect_filled(line, 7, tint(if lr.hovered() { theme::CARD_HI } else { theme::BG_DEEP }, 0.8 * appear));
-            let pill = Rect::from_min_size(line.left_top() + vec2(8.0, 6.0), vec2(34.0, 16.0));
-            p.rect_filled(pill, 8, tint(theme::heat(r.score as f32), 0.92 * appear));
-            p.text(pill.center(), Align2::CENTER_CENTER, r.score, theme::font(11.0), theme::BG_DEEP);
-            let clip = p.with_clip_rect(line.shrink2(vec2(6.0, 0.0)));
-            let what = if focus.is_some() { format!("{}  ·  {}", theme::state_label(data::state_slot(r.hunt)), r.cols[col::TIME].get(..16).unwrap_or(&r.cols[col::TIME])) } else { r.technique.clone() };
-            clip.text(line.left_top() + vec2(50.0, 14.0), Align2::LEFT_CENTER, what, theme::font(11.5), tint(if focus.is_some() { theme::state_color(r.hunt) } else { theme::SILVER }, appear));
-            clip.text(line.left_top() + vec2(8.0, 32.0), Align2::LEFT_CENTER, &r.cols[col::COMMAND], theme::mono(10.5), tint(theme::TEXT, appear));
-            if lr.clicked() {
+            let appear = fx::ease((grow * 2.4 - i as f32 * 0.07).clamp(0.0, 1.0));
+            let flagged = b.counts[3] + b.counts[4];
+            let color = if b.counts[4] > 0 { theme::EMBER } else if flagged > 0 { theme::AMBER } else { theme::MOSS };
+            if b.counts[4] > 0 {
+                let beat = if app.effects { fx::pulse(app.time + i as f64 * 0.4, 2.6) } else { 0.5 };
+                fx::halo(p, tile, 12, color, (0.25 + 0.3 * beat) * appear);
+            }
+            fx::card(p, tile, tint(theme::CARD, 0.94 * appear), if flagged > 0 { tint(color, 0.55 * appear) } else { theme::BORDER_SOFT });
+            // its name, how many it has, and of what state
+            let head = Rect::from_min_size(tile.min, vec2(tile_w, 44.0));
+            let head_r = ui.interact(head, ui.scope_id().with(("tile", i)), Sense::click());
+            if head_r.hovered() {
+                p.rect_filled(head.shrink(3.0), 9, tint(theme::ACCENT, 0.09));
+            }
+            fx::diamond(p, tile.left_top() + vec2(17.0, 19.0), 3.0, tint(if flagged > 0 { color } else { theme::GOLD }, 0.9 * appear));
+            let count = p.text(tile.right_top() + vec2(-14.0, 19.0), Align2::RIGHT_CENTER, thousands(total(b) as u64), theme::font(12.0), tint(theme::DIM, appear));
+            let mut name_right = count.left() - 10.0;
+            if flagged > 0 {
+                name_right = p.text(pos2(name_right, tile.top() + 19.0), Align2::RIGHT_CENTER, format!("{flagged} flagged"), theme::font(11.0), tint(color, appear)).left() - 10.0;
+            }
+            p.with_clip_rect(Rect::from_min_max(tile.left_top(), pos2(name_right, tile.bottom()))).text(tile.left_top() + vec2(28.0, 19.0), Align2::LEFT_CENTER, b.technique.to_uppercase(), theme::display(11.5), tint(if flagged > 0 { theme::TEXT } else { theme::mix(theme::DIM, theme::GOLD, 0.6) }, appear));
+            let bar = Rect::from_min_max(tile.left_top() + vec2(14.0, 37.0), tile.right_top() + vec2(-14.0, 40.0));
+            let all: u32 = b.counts.iter().sum::<u32>().max(1);
+            let mut x = bar.left();
+            for slot in [4usize, 3, 0, 1, 2] {
+                let part = bar.width() * b.counts[slot] as f32 / all as f32;
+                if part > 0.0 {
+                    p.rect_filled(Rect::from_min_max(pos2(x, bar.top()), pos2(x + part, bar.bottom())), 1, tint(theme::STATE[slot], 0.85 * appear));
+                    x += part;
+                }
+            }
+            let mut opens = head_r.clicked();
+            head_r.on_hover_text(format!("{}: every one of its {} entr{}, as a list", b.technique, total(b), if total(b) == 1 { "y" } else { "ies" }));
+            // what persists there, written out
+            for (k, &row) in b.rows.iter().take(lines[i]).enumerate() {
+                let line = Rect::from_min_size(tile.left_top() + vec2(8.0, 48.0 + LINE * k as f32), vec2(tile_w - 16.0, LINE - 2.0));
+                let line_r = ui.interact(line, ui.scope_id().with(("tile_line", i, k)), Sense::click());
+                let r = &app.timeline.rows[row as usize];
+                if line_r.hovered() {
+                    p.rect_filled(line, 5, theme::CARD_HI);
+                } else if r.hunt.is_flagged() {
+                    p.rect_filled(line, 5, tint(theme::state_color(r.hunt), 0.07 * appear));
+                }
+                score_mark(p, line.left_center() + vec2(4.0, 0.0), r, appear);
+                command_text(p, Rect::from_min_max(line.left_top() + vec2(42.0, 0.0), line.right_bottom() - vec2(4.0, 0.0)), &r.cols[col::COMMAND], 11.0, tint(if r.hunt.is_flagged() || line_r.hovered() { theme::TEXT } else { theme::DIM }, appear));
+                if line_r.clicked() {
+                    actions.push(Action::Select(Some(row)));
+                }
+                line_r.on_hover_text(row_tip(r));
+            }
+            if total(b) > lines[i] {
+                let more = Rect::from_min_max(pos2(tile.left() + 8.0, tile.bottom() - 26.0), tile.right_bottom() - vec2(8.0, 5.0));
+                let more_r = ui.interact(more, ui.scope_id().with(("tile_more", i)), Sense::click());
+                p.text(more.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, format!("+ {} more  ›", thousands((total(b) - lines[i]) as u64)), theme::font(11.0), if more_r.hovered() { theme::ACCENT } else { tint(theme::FAINT, appear) });
+                opens |= more_r.clicked();
+            }
+            if opens {
+                *open = Some(b.technique.clone());
+            }
+        }
+    });
+}
+
+/// Everything a technique has on the host, a line an entry: what the hunt
+/// flagged first, highest score first.
+fn list(app: &App, ui: &mut Ui, b: &Branch, actions: &mut Vec<Action>) {
+    const ROW: f32 = 30.0;
+    let columns = [("SCORE", 54.0f32), ("HUNT", 104.0), ("TIME (UTC)", 152.0), ("USER", 112.0)];
+    let (head, _) = ui.allocate_exact_size(vec2(ui.available_width() - 8.0, 26.0), Sense::hover());
+    ui.painter().rect_filled(head, 7, tint(theme::CARD, 0.9));
+    let mut x = head.left() + 14.0;
+    for (name, width) in columns {
+        ui.painter().text(pos2(x, head.center().y), Align2::LEFT_CENTER, name, theme::font(10.5), theme::DIM);
+        x += width;
+    }
+    ui.painter().text(pos2(x, head.center().y), Align2::LEFT_CENTER, "COMMAND", theme::font(10.5), theme::DIM);
+    if b.more > 0 {
+        ui.painter().text(head.right_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, format!("the first {} · {} more are in the timeline", b.rows.len(), b.more), theme::font(10.5), theme::FAINT);
+    }
+    ui.spacing_mut().item_spacing.y = 2.0;
+    egui::ScrollArea::vertical().id_salt("explorer_list").auto_shrink([false, false]).show_rows(ui, ROW, b.rows.len(), |ui, range| {
+        for n in range {
+            let row = b.rows[n];
+            let r = &app.timeline.rows[row as usize];
+            let (line, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 8.0, ROW), Sense::click());
+            let p = ui.painter();
+            let color = theme::state_color(r.hunt);
+            let flagged = r.hunt.is_flagged();
+            if app.selected == Some(row) {
+                p.rect_filled(line, 7, tint(theme::ACCENT, 0.16));
+                p.rect_stroke(line, 7, Stroke::new(1.0, tint(theme::ACCENT, 0.8)), egui::StrokeKind::Inside);
+            } else if resp.hovered() {
+                p.rect_filled(line, 7, theme::CARD_HI);
+            } else if flagged {
+                p.rect_filled(line, 7, tint(color, 0.09));
+            } else if n % 2 == 0 {
+                p.rect_filled(line, 7, tint(theme::CARD, 0.5));
+            }
+            if flagged {
+                p.rect_filled(Rect::from_min_max(line.left_top() + vec2(0.0, 5.0), line.left_bottom() + vec2(3.0, -5.0)), 2, color);
+            }
+            let y = line.center().y;
+            let mut x = line.left() + 14.0;
+            score_mark(p, pos2(x, y), r, 1.0);
+            x += columns[0].1;
+            p.text(pos2(x, y), Align2::LEFT_CENTER, theme::state_label(data::state_slot(r.hunt)), theme::font(11.5), if flagged { color } else { theme::DIM });
+            x += columns[1].1;
+            p.text(pos2(x, y), Align2::LEFT_CENTER, r.cols[col::TIME].get(..19).unwrap_or(&r.cols[col::TIME]), theme::mono(11.5), if r.time.is_some() { theme::SILVER } else { theme::FAINT });
+            x += columns[2].1;
+            p.with_clip_rect(Rect::from_min_max(pos2(x, line.top()), pos2(x + columns[3].1 - 10.0, line.bottom()))).text(pos2(x, y), Align2::LEFT_CENTER, r.user(), theme::font(12.0), theme::DIM);
+            x += columns[3].1;
+            command_text(p, Rect::from_min_max(pos2(x, line.top()), line.right_bottom() - vec2(8.0, 0.0)), &r.cols[col::COMMAND], 11.5, if flagged || resp.hovered() { theme::TEXT } else { theme::SILVER });
+            if resp.clicked() {
                 actions.push(Action::Select(Some(row)));
             }
-            lr.on_hover_text(format!("{}\n\n{}", r.cols[col::COMMAND], r.cols[col::WHY]));
+            resp.on_hover_text(row_tip(r));
         }
-        if flagged.len() > fit {
-            p.text(panel.center_bottom() - vec2(0.0, 12.0), Align2::CENTER_CENTER, format!("{} to {} of {} · the wheel shows the rest", first + 1, (first + fit).min(flagged.len()), flagged.len()), theme::font(10.5), theme::FAINT);
-        }
-        if let Some(f) = focus.filter(|f| branches[*f].more > 0) {
-            p.text(panel.center_bottom() - vec2(0.0, 26.0), Align2::CENTER_CENTER, format!("+ {} more are in the timeline", branches[f].more), theme::font(10.5), theme::FAINT);
-        }
-    }
-    // the entry under the pointer, or the one pointed at in the list
-    // (a point of a few pixels is not asked to be hit: the nearest within reach is taken)
-    let near = pointer.filter(|q| stage.contains(*q) && hub_over.is_none()).and_then(|q| nodes.iter().filter(|(at, size, _)| (q - *at).length() < (size + 6.0).max(16.0)).min_by(|a, b| (q - a.0).length().total_cmp(&(q - b.0).length()))).map(|n| n.2);
-    if let Some(row) = near.or(list_over) {
-        if let Some((at, size, _)) = nodes.iter().find(|n| n.2 == row) {
-            p.circle_stroke(*at, size + 5.0, Stroke::new(1.8, theme::MOON));
-            fx::glow_disc(p, *at, 26.0, tint(theme::MOON, 0.22));
-            if list_over.is_some() {
-                p.line_segment([c, *at], Stroke::new(1.0, tint(theme::MOON, 0.35)));
-            }
-        }
-    }
-    if let Some(row) = near {
-        let r = &app.timeline.rows[row as usize];
-        let text = format!("{}  ·  {}{}\n{}\n{}", r.technique, theme::state_label(data::state_slot(r.hunt)), if r.score > 0 { format!("  ·  score {}", r.score) } else { String::new() }, r.cols[col::TIME].get(..19).unwrap_or(&r.cols[col::TIME]), r.cols[col::COMMAND].chars().take(240).collect::<String>());
-        if resp.clicked() {
-            actions.push(Action::Select(Some(row)));
-        }
-        resp.clone().on_hover_text_at_pointer(text);
-    } else if let Some(n) = hub_over {
-        let b = &branches[n];
-        let total: u32 = b.counts.iter().sum();
-        let text = format!("{}\n{} entr{} · click to {}", b.technique, total, if total == 1 { "y" } else { "ies" }, if focus == Some(n) { "close it" } else { "open it: its entries large, and listed at the side" });
-        if resp.clicked() {
-            open_branch = Some(if focus == Some(n) { None } else { Some(b.technique.clone()) });
-        }
-        resp.clone().on_hover_text_at_pointer(text);
-    }
-    if let Some(branch) = open_branch {
-        app.explorer.branch = branch;
-        app.explorer.since = app.time;
-        app.explorer.list_at = 0.0;
-    }
+    });
 }
 
 #[cfg(test)]
