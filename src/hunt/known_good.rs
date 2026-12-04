@@ -1033,6 +1033,7 @@ impl KnownGood {
                         continue;
                     }
                 };
+                let rec: csv::StringRecord = rec.iter().map(crate::csv_out::undefuse).collect();
                 let Some(artifact) = rec.get(ci_art) else { continue };
                 let cmd = rec.get(ci_cmd).unwrap_or("");
                 let e = crate::event::Event {
