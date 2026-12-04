@@ -1840,6 +1840,9 @@ pub fn get_settings_json_files(source: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// The files of the Startup folders under `source`: those whose folder is
+/// named `Startup`. The `Scripts\Startup` folder of Group Policy is not one of
+/// them: its scripts are run by Group Policy and are rows of that technique.
 pub fn get_startup_files(source: &Path) -> Vec<PathBuf> {
     out!("+ Searching for startup files...");
     let mut files = Vec::new();
@@ -1848,11 +1851,9 @@ pub fn get_startup_files(source: &Path) -> Vec<PathBuf> {
         if !path.is_file() {
             continue;
         }
-        let in_startup = path
-            .parent()
-            .and_then(|p| p.file_name())
-            .map(|n| n.to_string_lossy().eq_ignore_ascii_case("Startup"))
-            .unwrap_or(false);
+        let named = |dir: Option<&Path>, name: &str| dir.and_then(|p| p.file_name()).map(|n| n.to_string_lossy().eq_ignore_ascii_case(name)).unwrap_or(false);
+        let folder = path.parent();
+        let in_startup = named(folder, "Startup") && !named(folder.and_then(|p| p.parent()), "Scripts");
         if in_startup {
             out!("\tFound startup file: {}", path.display());
             files.push(path.to_path_buf());

@@ -658,6 +658,52 @@ fn scheduled_tasks_staged_from_a_disk_image_are_read() {
 // ─── Filesystem techniques ───────────────────────────────────────────────────
 
 #[test]
+fn a_script_of_group_policy_is_not_a_startup_folder_entry() {
+    let d = TempDir::new("t_startup_gpo");
+    d.write("C/ProgramData/Microsoft/Windows/Start Menu/Programs/StartUp/run.bat", b"x");
+    d.write("C/Windows/System32/GroupPolicy/Machine/Scripts/Startup/gpo.ps1", b"x");
+    d.write("C/Windows/System32/GroupPolicy/Machine/Scripts/scripts.ini", b"[Startup]\r\n0CmdLine=gpo.ps1\r\n0Parameters=\r\n");
+    let mut set = HiveSet::empty();
+    let startup = run_technique(TechniqueId::StartupPrograms, &mut set, Some(&d.path));
+    assert_eq!(startup.len(), 1, "{startup:?}");
+    assert!(startup[0].path.ends_with("run.bat"), "{startup:?}");
+    // the script is still a row, of its own technique
+    let gpo = run_technique(TechniqueId::GpoScripts, &mut set, Some(&d.path));
+    assert_eq!(values(&gpo), ["gpo.ps1"]);
+}
+
+fn faramir(args: &[&str]) -> (String, String, bool) {
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_faramir")).args(args).output().expect("run faramir");
+    (String::from_utf8_lossy(&o.stdout).to_string(), String::from_utf8_lossy(&o.stderr).to_string(), o.status.success())
+}
+
+/// A volume of an image with no hive on it (a data disk, a system whose
+/// registry is gone) is still read for the files of its persistence folders
+/// and for what it says of those that are gone.
+#[test]
+fn a_staged_volume_with_no_hive_still_gives_its_files_and_its_traces() {
+    let d = TempDir::new("t_no_hive");
+    d.write("stage/partition_0/Windows/System32/config/readme.txt", b"no hive here");
+    d.write("stage/partition_0/ProgramData/Microsoft/Windows/Start Menu/Programs/StartUp/run.bat", b"x");
+    let trace = r#"[{"kind":"logfile","what":"deleted","path":"/Windows/System32/Tasks/Gone","record":4001,"time":"2026-11-10 08:00:10.000","created":"2026-11-10 08:00:10.000","deleted":"2026-11-10 08:00:12.000","size":3400,"staged":null,"offset":4660,"after":"2026-11-10 08:00:10.000","before":"2026-11-10 08:00:20.000"}]"#;
+    d.write("stage/partition_0.traces/faramir_traces.json", trace.as_bytes());
+    let out = d.join("out.csv");
+    let (stdout, stderr, ok) = faramir(&["-d", d.join("stage").to_str().unwrap(), "--no-hunt", "-o", out.to_str().unwrap()]);
+    assert!(ok, "{stdout}\n{stderr}");
+    let text = std::fs::read_to_string(&out).unwrap_or_default();
+    assert!(text.contains("run.bat"), "the Startup file of a volume with no hive: {stdout}\n{text}");
+    assert!(text.contains(r"\Windows\System32\Tasks\Gone") && text.contains("logfile:0x1234"), "what the log says of a volume with no hive: {stdout}\n{text}");
+
+    // traces alone are enough
+    let only = TempDir::new("t_no_hive_traces");
+    only.write("stage/partition_0.traces/faramir_traces.json", trace.as_bytes());
+    let out = only.join("out.csv");
+    let (stdout, stderr, ok) = faramir(&["-d", only.join("stage").to_str().unwrap(), "--no-hunt", "-o", out.to_str().unwrap()]);
+    assert!(ok, "{stdout}\n{stderr}");
+    assert!(std::fs::read_to_string(&out).unwrap_or_default().contains("logfile:0x1234"), "{stdout}");
+}
+
+#[test]
 fn startup_folder_programs() {
     let d = TempDir::new("t_startup");
     d.write("C/Users/bob/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/evil.lnk", b"lnk");

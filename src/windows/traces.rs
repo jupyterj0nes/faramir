@@ -370,6 +370,12 @@ fn manifests(source: &Path) -> Vec<(PathBuf, Vec<Trace>)> {
     out
 }
 
+/// Does `source` hold what a volume says of persistence files that are gone?
+/// A volume can say it with no hive on it.
+pub fn any(source: &Path) -> bool {
+    manifests(source).iter().any(|(_, traces)| !traces.is_empty())
+}
+
 /// The traces folder a staged file is in, with the record number its path
 /// starts with: `…/partition_0.traces/1234/Windows/System32/Tasks/X`.
 fn staged_record(origin: &str) -> Option<(PathBuf, u64)> {

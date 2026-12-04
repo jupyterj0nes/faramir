@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixed
+
+- **A script of Group Policy was also a Startup Folder row.** Every file whose folder is named `Startup` was taken as an entry of a Startup folder, and `GroupPolicy\Machine\Scripts\Startup` is named so. Its scripts are run by Group Policy and are rows of `Group Policy Script`; they are no longer rows of `Startup Folder` as well.
+- **A volume with no hive gave no Windows row.** A volume of an image with no registry on it (a data disk, a system whose hives are gone) was left unread: not its tasks, not its Startup files, not what its `$MFT`, its change journal and its `$LogFile` say of the files that are gone. It is read now for all that needs no registry.
+
 ### The log of NTFS (`$LogFile`) is read for the persistence files that are gone
 
 - **`$LogFile` is read on every NTFS volume of an image**, with no option, in both its layouts: version 1.1 and the 2.0 that Windows 10 and later write (32 pages of copies after the restart pages; what is done and how to undo it in records of their own). A record is known by its number, which says where in the file it is, so every page is read on its own and a record that goes on in the next page is put together only when that page was written with it.

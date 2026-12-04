@@ -363,6 +363,20 @@ fn windows_findings(set: &mut HiveSet, action: &Action, path: &Path) -> Vec<wind
     found
 }
 
+/// Is there something of Windows to read in an evidence folder that has no
+/// hive? A `Windows` folder, in it or in a volume staged out of an image, or
+/// what a volume says of persistence files that are gone: the files of the
+/// Tasks and Startup folders are read with no registry.
+fn windows_without_hives(path: &Path) -> bool {
+    let has_windows = |dir: &Path| dir.join("Windows").exists() || dir.join("windows").exists();
+    if has_windows(path) || windows::traces::any(path) {
+        return true;
+    }
+    std::fs::read_dir(path)
+        .map(|rd| rd.flatten().any(|e| e.file_name().to_string_lossy().starts_with("partition_") && e.path().is_dir() && has_windows(&e.path())))
+        .unwrap_or(false)
+}
+
 /// Analyse one evidence directory. Returns the Windows findings so a carving
 /// pass over the same image can fold what the live registry already shows.
 fn process_target_directory(
@@ -431,7 +445,7 @@ fn process_target_directory(
         // Windows volumes of the same image, if any, are handled below;
         // the generic Linux detection must not re-read the volumes just done.
         let mut set = HiveSet::discover(path);
-        if set.is_empty() {
+        if set.is_empty() && !windows_without_hives(path) {
             return Vec::new();
         }
         if !silent {
@@ -455,7 +469,7 @@ fn process_target_directory(
         }
         // What looks like Linux can be a Windows volume (a cygwin tree in it, a
         // folder named after a tool): when it holds hives, they are read too.
-        if *action == Action::GetLinuxPersistence || HiveSet::discover(path).is_empty() {
+        if *action == Action::GetLinuxPersistence || (HiveSet::discover(path).is_empty() && !windows::traces::any(path)) {
             return Vec::new();
         }
     }
@@ -463,7 +477,7 @@ fn process_target_directory(
     // 2. Windows artifacts
     if *action != Action::GetLinuxPersistence {
         let mut set = HiveSet::discover(path);
-        if set.is_empty() && !path.join("Windows").exists() && !path.join("windows").exists() {
+        if set.is_empty() && !windows_without_hives(path) {
             return Vec::new();
         }
         if !silent {
