@@ -827,12 +827,24 @@ const LINUX_STOCK_CANON_SUBSTRINGS: &[&str] = &[
     "defaults:",
 ];
 
+/// What [`stock_reason`] says of a row that is stock only by where it is: its
+/// technique and its folder (a service in System32), with no name that says
+/// which one. Whoever can write there can put anything there, so this vouches
+/// for the place and not for what the entry runs.
+pub const STOCK_FOLDER: &str = "stock Windows folder";
+
+/// The lines of a shell profile the parser brings because of what they do
+/// (history turned off, a tool shadowed, a library preloaded): their first
+/// word (`export`, `unset`, `alias`) is the language, and says nothing of them.
+const SHELL_LINES_JUDGED: &[&str] = &["shell:history_tampering", "shell:tool_shadowing_alias", "shell:library_preload_hook", "shell:credential_harvesting_function"];
+
 /// Why a row counts as stock, or none.
 pub fn stock_reason(row: &Row) -> Option<&'static str> {
     match row.os {
         Os::Windows => {
             // the LSA rows carry one technique per value; the stock list names them as one
             let technique = if row.technique.starts_with("lsa_") && row.technique.ends_with(['s', '_']) && row.technique.contains("_packages") { "lsa_packages" } else { row.technique.as_str() };
+            let mut by_folder = false;
             for s in WINDOWS_STOCK {
                 if !s.technique.is_empty() && s.technique != technique {
                     continue;
@@ -843,9 +855,13 @@ pub fn stock_reason(row: &Row) -> Option<&'static str> {
                 if !s.families.is_empty() && !s.families.contains(&row.family) {
                     continue;
                 }
-                return Some("stock Windows entry");
+                // an entry known by its name is said first, wherever it is in the list
+                if !s.image.is_empty() {
+                    return Some("stock Windows entry");
+                }
+                by_folder = true;
             }
-            None
+            by_folder.then_some(STOCK_FOLDER)
         }
         Os::Linux => {
             let canon_cmd = row.canon.split_once('|').map(|x| x.1).unwrap_or("");
@@ -857,6 +873,9 @@ pub fn stock_reason(row: &Row) -> Option<&'static str> {
             }
             let name = row.image_name.as_str();
             for (prefix, image) in LINUX_STOCK_IMAGES {
+                if SHELL_LINES_JUDGED.contains(&row.technique.as_str()) {
+                    break;
+                }
                 if !row.technique.starts_with(prefix) {
                     continue;
                 }

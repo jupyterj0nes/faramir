@@ -201,5 +201,104 @@ fn the_attacks_are_flagged_and_the_ordinary_is_not_said_to_be_significant() {
 }
 
 /// Before the review of December 2026: 121 and 26.
-const MIN_ATTACKS_FLAGGED: usize = 133;
-const MAX_ORDINARY_SIGNIFICANT: usize = 16;
+const MIN_ATTACKS_FLAGGED: usize = 148;
+const MAX_ORDINARY_SIGNIFICANT: usize = 13;
+
+/// What the hunt says of one row, hunted alone.
+fn verdict(artifact: &str, command: &str) -> Hunt {
+    hunted(&Entry { id: String::new(), artifact: artifact.into(), value: command.into(), path: String::new(), user: "System".into() }).0
+}
+
+#[test]
+fn a_stock_folder_does_not_vouch_for_what_a_command_does() {
+    const TASK: &str = "windows:persistence:scheduled_task";
+    const SERVICE: &str = "windows:persistence:windows_service";
+    // whoever can write a task can make it run a tool of System32: what it does with it is read
+    for does in [
+        "C:\\Windows\\System32\\reg.exe add HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run /v Upd /d C:\\ProgramData\\u.exe /f",
+        "C:\\Windows\\System32\\net.exe user support P@ssw0rd /add",
+        "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -w hidden -ep bypass -file C:\\Windows\\System32\\upd.ps1",
+    ] {
+        assert_eq!(verdict(TASK, does), Hunt::Candidate, "{does}: {:?}", ids(TASK, does));
+    }
+    // a service of System32 that does nothing a rule reads is still taken as the system's
+    assert_eq!(verdict(SERVICE, "C:\\Windows\\System32\\svchost.exe -k netsvcs -p"), Hunt::Habitual);
+    assert_eq!(verdict(TASK, "C:\\Windows\\System32\\sc.exe start w32time task_started"), Hunt::Habitual);
+}
+
+#[test]
+fn a_stock_folder_does_not_vouch_for_what_was_written_after_the_baseline() {
+    let row = |host: &str, cmd: &str, when: &str| Event {
+        timestamp: when.into(),
+        computer: host.into(),
+        artifact: "windows:persistence:windows_service".into(),
+        subject_username: "System".into(),
+        target_username: "System".into(),
+        commandline: Some(cmd.into()),
+        ..Default::default()
+    };
+    let events = [
+        row("WS01", "C:\\Windows\\System32\\hlpsvc.exe", "2026-11-02 03:00:00.000"),
+        row("WS01", "C:\\Windows\\System32\\oldsvc.exe", "2025-01-02 03:00:00.000"),
+    ];
+    let settings = HuntSettings { baseline: Some(faramir::hunt::parse_baseline("2026-10-20").unwrap()), ..Default::default() };
+    let (v, _) = evaluate(&events, &settings);
+    assert_eq!((v[0].hunt, v[1].hunt), (Hunt::Candidate, Hunt::Habitual), "{:?}", v);
+}
+
+#[test]
+fn what_loads_after_the_arrow_is_what_the_rules_read() {
+    for (technique, row) in [
+        ("shell_extension___bho", "ctx = {6B9C1D0E-0000-4000-8000-000000000001} -> C:\\Users\\Public\\ctx.dll"),
+        ("credential_provider", "{6B9C1D0E-0000-4000-8000-000000000002} Helper -> C:\\ProgramData\\cp.dll"),
+        ("com_treatas_redirect", "{6B9C1D0E-0000-4000-8000-000000000003} -> C:\\Users\\alice\\AppData\\Roaming\\x\\t.dll"),
+        ("shellserviceobjectdelayload", "{6B9C1D0E-0000-4000-8000-000000000004} -> C:\\Windows\\Temp\\s.dll"),
+    ] {
+        let hit = ids(&format!("windows:persistence:{technique}"), row);
+        assert!(hit.contains(&"H1008"), "{technique}: {hit:?}");
+    }
+    // in the system folders, or where the common software of a user puts them, nothing high
+    for (technique, row) in [
+        ("shell_extension___bho", "x = {6B9C1D0E-0000-4000-8000-000000000005} -> C:\\Windows\\System32\\shell32.dll"),
+        ("shell_extension___bho", "FileSyncEx = {6B9C1D0E-0000-4000-8000-000000000006} -> C:\\Users\\alice\\AppData\\Local\\Microsoft\\OneDrive\\24.1\\FileSyncShell64.dll"),
+    ] {
+        let hit = ids(&format!("windows:persistence:{technique}"), row);
+        assert!(!hit.contains(&"H1008"), "{row}: {hit:?}");
+    }
+}
+
+#[test]
+fn what_runs_behind_a_wrapper_or_an_interpreter_is_what_the_rules_read() {
+    for cmd in [
+        "User Cron: nice -n 19 /dev/shm/.k/kswapd0",
+        "User Cron: timeout 1d /tmp/.x/run",
+        "User Cron: sudo -u www-data /var/tmp/w",
+        "User Cron: flock -n /run/lock/a.lock /tmp/job",
+        "User Cron: python3 /dev/shm/a.py",
+        "System Cron: @reboot /tmp/.s/boot",
+    ] {
+        assert!(ids(CRON, cmd).contains(&"H3001"), "{cmd}: {:?}", ids(CRON, cmd));
+    }
+    // the file a job locks is not what it runs, nor is the number given to nice
+    let hit = ids(CRON, "User Cron: flock -n /tmp/backup.lock /usr/local/bin/backup.sh");
+    assert!(!hit.contains(&"H3001"), "{hit:?}");
+    // a hidden name, or a hidden folder under the system tree
+    for cmd in ["User Cron: /usr/bin/.dbus-daemon --session", "User Cron: /usr/share/man/.cache/x"] {
+        assert!(ids(CRON, cmd).contains(&"H2023"), "{cmd}: {:?}", ids(CRON, cmd));
+    }
+    assert!(!ids(CRON, "User Cron: /usr/bin/find /var/log -name *.gz -delete").contains(&"H2023"));
+}
+
+#[test]
+fn a_job_of_every_minute_and_the_lines_of_a_profile_reach_their_rules() {
+    assert!(ids(CRON, "User Cron * * * * *: /usr/local/bin/keep.sh").contains(&"H2006"));
+    assert!(ids("linux:cron:system_job", "System Cron */1 * * * *: /usr/local/bin/keep.sh").contains(&"H2006"));
+    assert!(!ids(CRON, "User Cron: /usr/local/bin/keep.sh").contains(&"H2006"));
+    // what the schedule says does not change what runs
+    assert!(ids("linux:cron:system_job", "System Cron * * * * *: /tmp/.x/run").contains(&"H3001"));
+    assert!(ids("linux:shell:library_preload_hook", ".bashrc [line 9]: export LD_PRELOAD=/usr/lib/libc-x.so").contains(&"H2015"));
+    for (technique, line) in [("history_tampering", "unset HISTFILE"), ("history_tampering", "HISTSIZE=0"), ("tool_shadowing_alias", "alias ps='ps aux | grep -v kworkerd'")] {
+        let hunt = verdict(&format!("linux:shell:{technique}"), &format!(".bashrc [line 4]: {line}"));
+        assert!(matches!(hunt, Hunt::Candidate | Hunt::Significant), "{line}: {hunt:?}");
+    }
+}

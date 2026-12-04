@@ -309,3 +309,30 @@ fn test_parse_profile_base64_decode_in_script() {
     assert_eq!(evs.len(), 1);
     assert_eq!(evs[0].artifact, "linux:shell:base64_encoded_payload");
 }
+
+// ─── lines that hide or hook, which no rule could see ───────────────────────
+
+#[test]
+fn lines_that_hide_the_history_preload_a_library_or_shadow_a_tool_are_rows() {
+    for (line, what) in [
+        ("export LD_PRELOAD=/usr/lib/libc-x.so", "library_preload_hook"),
+        ("LD_AUDIT=/var/lib/a.so", "library_preload_hook"),
+        ("unset HISTFILE", "history_tampering"),
+        ("export HISTFILE=/dev/null", "history_tampering"),
+        ("HISTSIZE=0", "history_tampering"),
+        ("set +o history", "history_tampering"),
+        ("alias ps='ps aux | grep -v kworkerd'", "tool_shadowing_alias"),
+        ("alias netstat='/var/lib/.l/n'", "tool_shadowing_alias"),
+        ("sudo() { read -s p; echo $p >> /var/lib/.p; command sudo \"$@\"; }", "credential_harvesting_function"),
+        ("function ssh { /usr/bin/ssh \"$@\"; }", "credential_harvesting_function"),
+    ] {
+        assert_eq!(evaluate_shell_line(line), Some(what), "{line}");
+    }
+}
+
+#[test]
+fn the_lines_every_stock_profile_has_are_not_rows() {
+    for line in ["HISTSIZE=1000", "HISTFILESIZE=2000", "HISTCONTROL=ignoreboth", "alias ls='ls --color=auto'", "alias ll='ls -alF'", "alias grep='grep --color=auto'", "alias cat='/usr/bin/cat'", "shopt -s histappend", "export PATH=\"$HOME/bin:$PATH\""] {
+        assert_eq!(evaluate_shell_line(line), None, "{line}");
+    }
+}

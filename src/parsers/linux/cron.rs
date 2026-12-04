@@ -75,7 +75,7 @@ pub fn parse_cron_system_file(file_path: &Path, computer_name: &str) -> Result<V
             subject_username: user.clone(),
             target_username: user,
             processname: proc_name,
-            commandline: Some(format!("System Cron: {}", command)),
+            commandline: Some(if user_idx == 5 && every_minute(&tokens[..5]) { format!("System Cron {}: {}", tokens[..5].join(" "), command) } else { format!("System Cron: {}", command) }),
             source_file: super::evidence_path(file_path),
             ..Default::default()
         });
@@ -157,7 +157,7 @@ pub fn parse_cron_spool_file(file_path: &Path, computer_name: &str) -> Result<Ve
                 subject_username: user.clone(),
                 target_username: user.clone(),
                 processname: proc_name,
-                commandline: Some(format!("User Cron: {}", command)),
+                commandline: Some(if every_minute(&tokens[..5]) { format!("User Cron {}: {}", tokens[..5].join(" "), command) } else { format!("User Cron: {}", command) }),
                 source_file: super::evidence_path(file_path),
                 ..Default::default()
             });
@@ -265,4 +265,10 @@ pub fn parse_cron_periodic_script(file_path: &Path, computer_name: &str) -> Resu
         source_file: super::evidence_path(file_path),
         ..Default::default()
     }])
+}
+
+/// The five fields of a schedule say "every minute": a job that is run again
+/// as soon as it is killed. The row says it, as it says `@reboot`.
+fn every_minute(fields: &[&str]) -> bool {
+    fields.len() == 5 && matches!(fields[0], "*" | "*/1") && fields[1..].iter().all(|f| *f == "*")
 }

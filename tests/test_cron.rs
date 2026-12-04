@@ -325,3 +325,17 @@ fn test_cron_periodic_not_found_err() {
     let err = parse_cron_periodic_script(&p, "HOST").unwrap_err();
     assert_eq!(err.code(), "ERR_LNX_IO_NOT_FOUND");
 }
+
+// ─── a job of every minute says so ───────────────────────────────────────────
+
+#[test]
+fn a_job_of_every_minute_carries_its_schedule_and_the_others_do_not() {
+    let (p, _g) = create_temp_cron("* * * * * root /usr/local/bin/keep.sh\n*/1 * * * * root /usr/local/bin/too.sh\n*/5 * * * * root /usr/local/bin/five.sh\n@reboot root /usr/local/bin/boot.sh\n", "sys_minute");
+    let evs = parse_cron_system_file(&p, "HOST").unwrap();
+    let said: Vec<&str> = evs.iter().map(|e| e.commandline.as_deref().unwrap()).collect();
+    assert_eq!(said, ["System Cron * * * * *: /usr/local/bin/keep.sh", "System Cron */1 * * * *: /usr/local/bin/too.sh", "System Cron: /usr/local/bin/five.sh", "System Cron: @reboot /usr/local/bin/boot.sh"]);
+    // the command the hunt reads is the same with and without the schedule
+    for (line, cmd) in [(said[0], "/usr/local/bin/keep.sh"), (said[2], "/usr/local/bin/five.sh")] {
+        assert_eq!(faramir::hunt::normalize::linux_command_of(line), cmd);
+    }
+}

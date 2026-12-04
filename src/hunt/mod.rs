@@ -247,6 +247,8 @@ pub fn evaluate(events: &[Event], settings: &HuntSettings) -> (Vec<Verdict>, Hun
     let stock: Vec<Option<&'static str>> = rows.iter().map(known_good::stock_reason).collect();
     let in_kg: Vec<Option<&'static str>> = rows.iter().map(|r| kg.reason(r)).collect();
     let exempt: Vec<bool> = stock.iter().zip(&in_kg).map(|(s, k)| s.is_some() || k.is_some()).collect();
+    // vouched for by its folder alone (a service in System32 no clean host and no list knows)
+    let by_folder: Vec<bool> = stock.iter().zip(&in_kg).map(|(s, k)| *s == Some(known_good::STOCK_FOLDER) && k.is_none()).collect();
     let matched: Vec<Vec<&'static Rule>> = rows.iter().map(rules::matching).collect();
 
     let (stats, rar) = rarity::rarity(&rows, settings.baseline, &exempt, settings.alpha);
@@ -293,7 +295,11 @@ pub fn evaluate(events: &[Event], settings: &HuntSettings) -> (Vec<Verdict>, Hun
         let vouched = exempt[i];
         let st = &stats[i];
         let after_baseline = settings.baseline.is_some_and(|b| row.ts.is_none_or(|t| t >= b)) && row.state == State::Live;
-        let review_floor = (after_baseline && !vouched) || (row.state != State::Live && !clean);
+        // the folder of an entry does not vouch for when it was written, nor for
+        // what its command line does: written after the baseline it is to be
+        // looked at, and the rules that read the command still speak
+        let review_floor = (after_baseline && (!vouched || by_folder[i])) || (row.state != State::Live && !clean);
+        let command_speaks = by_folder[i] && counting.iter().any(|r| r.level == Level::Medium && rules::READS_THE_COMMAND.contains(&r.id));
 
         // what the statistics (and the row's state) say
         let by_test = if st.significant {
@@ -317,7 +323,7 @@ pub fn evaluate(events: &[Event], settings: &HuntSettings) -> (Vec<Verdict>, Hun
         let by_rule = match strongest {
             _ if clean => None,
             Some(Level::High) => Some(Hunt::Significant),
-            Some(Level::Medium) if !vouched => Some(Hunt::Candidate),
+            Some(Level::Medium) if !vouched || command_speaks => Some(Hunt::Candidate),
             Some(Level::Low) if !vouched && by_test == Hunt::NotEvaluated => Some(Hunt::Candidate),
             _ => None,
         };

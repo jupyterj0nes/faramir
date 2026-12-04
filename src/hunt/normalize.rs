@@ -236,7 +236,9 @@ pub fn linux_command_of(commandline: &str) -> String {
         }
         return r.to_string();
     }
-    if let Some(r) = c.strip_prefix("System Cron: ") {
+    // (`System Cron: cmd`, and `System Cron * * * * *: cmd` for a job of every minute)
+    if let Some(r) = c.strip_prefix("System Cron") {
+        let r = r.split_once(": ").map(|x| x.1).unwrap_or(r);
         if let Some(i) = r.rfind(" (File: ") {
             return r[..i].trim().to_string();
         }
@@ -336,6 +338,13 @@ const LINUX_WRAPPERS: &[&str] = &["nohup", "setsid", "sudo", "env", "nice", "ion
 fn strip_shell_wrappers(cmd: &str) -> (String, String) {
     let mut s: &str = cmd.trim();
     let mut launcher = String::new();
+    // (`@reboot cmd` in a crontab of the system: the word is when, not what)
+    for when in ["@reboot ", "@hourly ", "@daily ", "@weekly ", "@monthly ", "@yearly ", "@annually ", "@midnight "] {
+        if let Some(r) = s.strip_prefix(when) {
+            s = r.trim_start();
+            break;
+        }
+    }
     while let Some(r) = s.strip_prefix(['-', '@', '+', '!', ':']) {
         s = r.trim_start();
     }
@@ -366,14 +375,38 @@ fn strip_shell_wrappers(cmd: &str) -> (String, String) {
                 launcher = name.clone();
             }
             let mut r = rest;
+            let skip_word = |r: &str| -> usize { r.find(char::is_whitespace).unwrap_or(r.len()) };
             while r.starts_with('-') {
-                let end = r.find(char::is_whitespace).unwrap_or(r.len());
+                let end = skip_word(r);
+                let option = &r[..end];
                 r = r[end..].trim_start();
+                // an option given its value as the next word: `nice -n 19`, `sudo -u www-data`
+                let takes_value = matches!(
+                    (name.as_str(), option),
+                    ("nice", "-n") | ("ionice", "-c" | "-n" | "-p") | ("sudo", "-u" | "-g" | "-h" | "-p" | "-r" | "-t" | "-C") | ("timeout", "-s" | "-k") | ("stdbuf", "-i" | "-o" | "-e") | ("env", "-u" | "-C") | ("xargs", "-n" | "-P" | "-I" | "-L" | "-d") | ("flock", "-w" | "-E") | ("su", "-s" | "-g")
+                );
+                if takes_value {
+                    r = r[skip_word(r)..].trim_start();
+                }
+            }
+            // what a wrapper is given before the command: how long, the file it locks
+            if matches!(name.as_str(), "timeout" | "flock") && !r.is_empty() {
+                r = r[skip_word(r)..].trim_start();
+                if let Some(body) = r.strip_prefix("-c ") {
+                    r = body.trim_start().trim_matches(|c| c == '"' || c == '\'');
+                }
             }
             if r.is_empty() {
                 break;
             }
             s = r;
+            continue;
+        }
+        // `python3 /dev/shm/a.py`: what runs is the script, as with `sh script`
+        let interpreter = matches!(name.as_str(), "perl" | "php" | "ruby" | "node" | "nodejs" | "lua") || (name.starts_with("python") && name[6..].bytes().all(|b| b.is_ascii_digit() || b == b'.'));
+        if interpreter && !rest.is_empty() && !rest.starts_with('-') {
+            launcher = name.clone();
+            s = rest;
             continue;
         }
         if LINUX_SHELLS.contains(&name.as_str()) {
@@ -470,6 +503,18 @@ pub fn canonical(os: Os, technique: &str, command_lower: &str) -> String {
 }
 
 /// Build the hunt's view of one event.
+/// Techniques whose rows are written `{CLSID} -> C:\path\x.dll` or
+/// `name = {CLSID} -> dll`: what loads is after the arrow.
+const ARROW_TECHNIQUES: &[&str] = &["shell_extension___bho", "credential_provider", "com_treatas_redirect", "shellserviceobjectdelayload"];
+
+fn what_loads<'a>(technique: &str, command: &'a str) -> &'a str {
+    if ARROW_TECHNIQUES.contains(&technique) {
+        command.rsplit_once(" -> ").map(|x| x.1.trim()).filter(|dll| !dll.is_empty()).unwrap_or(command)
+    } else {
+        command
+    }
+}
+
 pub fn normalize(index: usize, e: &Event) -> Row {
     let (os, state, technique) = split_artifact(&e.artifact);
     let raw = e.commandline.as_deref().unwrap_or("");
@@ -480,7 +525,7 @@ pub fn normalize(index: usize, e: &Event) -> Row {
     let command_lower = command.to_lowercase();
     let ex = match os {
         Os::Linux => extract_linux(&command),
-        _ => extract_windows(&command),
+        _ => extract_windows(what_loads(&technique, &command)),
     };
     let (image, family, image_name) = match os {
         Os::Linux => {

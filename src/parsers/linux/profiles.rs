@@ -42,6 +42,28 @@ pub fn evaluate_shell_line(line: &str) -> Option<&'static str> {
     if (trimmed.contains("/tmp/") || trimmed.contains("/dev/shm/") || trimmed.contains("/var/tmp/")) && (trimmed.contains(".sh") || trimmed.contains("./") || trimmed.ends_with('&')) {
         return Some("temp_directory_script_execution");
     }
+    // a library loaded into every program the shell starts
+    if trimmed.contains("LD_PRELOAD=") || trimmed.contains("LD_AUDIT=") {
+        return Some("library_preload_hook");
+    }
+    // the history of the shell turned off or thrown away
+    if ["HISTFILE=/dev/null", "unset HISTFILE", "HISTSIZE=0", "HISTFILESIZE=0", "set +o history", "history -c"].iter().any(|h| trimmed.contains(h)) {
+        return Some("history_tampering");
+    }
+    // a function named as the command that asks for a password
+    if ["sudo", "su", "ssh", "passwd"].iter().any(|n| trimmed.starts_with(&format!("{n}()")) || trimmed.starts_with(&format!("{n} ()")) || trimmed.starts_with(&format!("function {n} ")) || trimmed.starts_with(&format!("function {n}("))) {
+        return Some("credential_harvesting_function");
+    }
+    // a tool one looks at the system with, answered by something else (`alias ls='ls --color'` is the tool itself)
+    if let Some((name, body)) = trimmed.strip_prefix("alias ").and_then(|a| a.split_once('=')) {
+        let name = name.trim();
+        let first = body.trim().trim_matches(|c| c == '"' || c == '\'').split_whitespace().next().unwrap_or("");
+        // (itself, unless what it prints goes through something else: `ps aux | grep -v miner`)
+        let itself = (first == name || first.rsplit('/').next() == Some(name) || first == "command") && !body.contains('|') && !body.contains(';') && !body.contains("&&");
+        if ["ls", "ps", "netstat", "ss", "top", "htop", "lsof", "find", "crontab", "systemctl", "cat", "who", "w", "last", "id", "history", "kill"].contains(&name) && !itself {
+            return Some("tool_shadowing_alias");
+        }
+    }
     if let Some(target) = executed_path(trimmed) {
         if is_unusual_exec_location(target) {
             return Some("unusual_location_execution");

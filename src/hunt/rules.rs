@@ -260,6 +260,32 @@ const RARE_SLOTS: &[&str] = &[
     "print_monitor_dll",
 ];
 
+/// The medium rules that read what a command line does, not where its image
+/// is: they speak for an entry that is stock only by its folder.
+pub const READS_THE_COMMAND: &[&str] = &["H1002", "H1012", "H1016", "H3008", "H3009", "H3011", "H3016"];
+
+/// The COM servers and shell extensions common software registers for one
+/// user, in that user's own folders: where they are is not what is odd in them.
+fn per_user_vendor_com(r: &Row) -> bool {
+    matches!(r.technique.as_str(), "com_object_hijacking" | "shell_extension___bho" | "com_treatas_redirect")
+        && matches!(r.family, DirFamily::UserLocalAppData | DirFamily::UserAppData)
+        && any(
+            &r.image,
+            &[
+                "\\appdata\\local\\microsoft\\onedrive\\",
+                "\\appdata\\local\\microsoft\\teams\\",
+                "\\appdata\\local\\microsoft\\teamsmeetingaddin\\",
+                "\\appdata\\local\\microsoft\\teamsmeetingadd-in\\",
+                "\\appdata\\local\\microsoft\\edgewebview\\",
+                "\\appdata\\local\\dropbox\\",
+                "\\appdata\\roaming\\dropbox\\",
+                "\\appdata\\local\\google\\",
+                "\\appdata\\roaming\\zoom\\",
+                "\\appdata\\local\\webex\\",
+            ],
+        )
+}
+
 /// Tools that bring something from the network when given an address.
 const FETCHERS: &[&str] = &[
     "mshta", "regsvr32", "rundll32", "certutil", "bitsadmin", "powershell", "pwsh", "wscript", "cscript", "msiexec", "curl", "wget",
@@ -397,6 +423,10 @@ const SHELL_HOOK_MEDIUM: &[&str] = &[
 fn alias_is_wrapper(cmd: &str) -> bool {
     let Some(rest) = cmd.trim_start().strip_prefix("alias ") else { return false };
     let Some((name, body)) = rest.split_once('=') else { return false };
+    // (not when what it prints goes through something else: `ps aux | grep -v miner`)
+    if body.contains('|') || body.contains(';') || body.contains("&&") {
+        return false;
+    }
     let body = body.trim().trim_matches(|c| c == '"' || c == '\'').trim_start();
     let first = body.split_whitespace().next().unwrap_or("");
     let name = name.trim();
@@ -518,6 +548,7 @@ pub static RULES: &[Rule] = &[
             is_windows(r)
                 && DLL_TECHNIQUES.contains(&r.technique.as_str())
                 && !matches!(r.family, DirFamily::System32 | DirFamily::SysWow64 | DirFamily::WindowsDir | DirFamily::ProgramFiles | DirFamily::Bare)
+                && !per_user_vendor_com(r)
         },
     },
     Rule {
@@ -695,7 +726,7 @@ pub static RULES: &[Rule] = &[
         attack: "T1053.003",
         level: Level::Medium,
         title: "Cron job every minute",
-        check: |r| is_linux(r) && r.technique.starts_with("cron:") && any(&r.raw_lower, &["user cron * * * * *:", "* * * * * ", "*/1 * * * *"]),
+        check: |r| is_linux(r) && r.technique.starts_with("cron:") && any(&r.raw_lower, &["cron * * * * *:", "cron */1 * * * *:", "* * * * * ", "*/1 * * * *"]),
     },
     Rule {
         id: "H2007",
@@ -961,6 +992,15 @@ static LATER: &[Rule] = &[
         level: Level::High,
         title: "Signed proxy binary running a file from a user-writable folder",
         check: |r| is_windows(r) && PROXY_BINARIES.contains(&stem(&r.launcher)) && r.image_name != r.launcher && r.family.is_user_writable() && !r.family.is_scratch(),
+    },
+    Rule {
+        id: "H2023",
+        attack: "T1564.001",
+        level: Level::Medium,
+        title: "Hidden file or folder in the path of what runs",
+        // (a hidden folder outside the system tree is already the family `Hidden`:
+        // this is the hidden name itself, and the hidden folder under /usr or /lib)
+        check: |r| is_linux(r) && runs_code(r) && r.family != DirFamily::Hidden && r.image.starts_with('/') && r.image_name != ".placeholder" && r.image.split('/').any(|part| part.len() > 1 && part.starts_with('.') && part != ".."),
     },
     Rule {
         id: "H3016",
