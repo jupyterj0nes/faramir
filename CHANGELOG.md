@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.1 (2026-12-04)
 
 ### The explorer writes out what a host has
 
