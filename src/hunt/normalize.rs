@@ -525,6 +525,8 @@ pub fn normalize(index: usize, e: &Event) -> Row {
     let command_lower = command.to_lowercase();
     let ex = match os {
         Os::Linux => extract_linux(&command),
+        // (`%COMSPEC% /c x`: the variable is the command interpreter, a launcher like any other)
+        _ if command_lower.contains("%comspec%") => extract_windows(&command_lower.replace("%comspec%", "c:\\windows\\system32\\cmd.exe")),
         _ => extract_windows(what_loads(&technique, &command)),
     };
     let (image, family, image_name) = match os {

@@ -262,7 +262,72 @@ const RARE_SLOTS: &[&str] = &[
 
 /// The medium rules that read what a command line does, not where its image
 /// is: they speak for an entry that is stock only by its folder.
-pub const READS_THE_COMMAND: &[&str] = &["H1002", "H1012", "H1016", "H3008", "H3009", "H3011", "H3016"];
+pub const READS_THE_COMMAND: &[&str] = &["H1002", "H1012", "H1016", "H1022", "H1024", "H3008", "H3009", "H3011", "H3016", "H3017"];
+
+/// Folders anybody can write to and nothing is installed in.
+const WINDOWS_SCRATCH_IN_A_PATH: &[&str] = &["\\users\\public\\", "\\windows\\temp\\", "\\appdata\\local\\temp\\", "%temp%\\", "%tmp%\\", "%public%\\", "\\perflogs\\", "\\$recycle.bin\\"];
+const RUNNABLE_EXT: &[&str] = &[".exe", ".dll", ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".hta", ".inf", ".cpl", ".url", ".scr", ".jar", ".sct", ".msi", ".lnk", ".xll"];
+
+/// A file of a scratch folder that the command names and is not its image:
+/// what a trusted binary is given to run (`forfiles /c`, `pcalua -a`, `cmstp
+/// /s x.inf`, `python /dev/shm/a.py -x /tmp/cfg`). Not what a command writes
+/// to (`-o`, `>`), locks or logs, nor what it deletes.
+fn names_a_scratch_file(r: &Row) -> bool {
+    let cmd = &r.command_lower;
+    if any(cmd, &[" del ", "rmdir ", " rd /s", "remove-item", "rm -f", "rm -rf", " erase "]) {
+        return false;
+    }
+    let mut before = "";
+    for word in cmd.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '{' | '}' | '(' | ')' | ';' | '|' | '&')).filter(|w| !w.is_empty()) {
+        let was = std::mem::replace(&mut before, word);
+        if r.image == word || r.image.ends_with(word) {
+            continue;
+        }
+        let hit = match r.os {
+            Os::Windows => WINDOWS_SCRATCH_IN_A_PATH.iter().any(|f| word.contains(f)) && RUNNABLE_EXT.iter().any(|e| word.ends_with(e)),
+            _ => {
+                ["/tmp/", "/dev/shm/", "/var/tmp/"].iter().any(|f| word.starts_with(f))
+                    && !matches!(was, "-o" | ">" | ">>" | "2>" | "2>>" | "&>" | "--output" | "--log" | "--log-file" | "--logfile" | "--pidfile" | "--pid" | "-n" | "flock" | "cd" | "mkdir" | "touch" | "tee" | "-d" | "-C")
+                    && ![".lock", ".pid", ".log", ".sock", ".socket", ".out", ".err", ".txt"].iter().any(|e| word.ends_with(e))
+                    && !was.starts_with("--")
+            }
+        };
+        if hit {
+            return true;
+        }
+    }
+    false
+}
+
+/// The helpers of `netsh` Windows ships: the ones the clean hosts carry, and
+/// those of the features they do not have (wireless, mobile broadband, peer to peer).
+const NETSH_HELPERS: &[&str] = &[
+    "authfwcfg.dll", "dhcpcmonitor.dll", "dot3cfg.dll", "fwcfg.dll", "hnetmon.dll", "ifmon.dll", "netiohlp.dll", "nettrace.dll", "nshhttp.dll",
+    "nshipsec.dll", "nshwfp.dll", "peerdistsh.dll", "rasmontr.dll", "rpcnsh.dll", "whhelper.dll", "wshelper.dll", "netkvmco.dll", "wcnnetsh.dll",
+    "wlancfg.dll", "wwancfg.dll", "p2pnetsh.dll", "napmontr.dll", "nshdnsclient.dll", "dhcpcmonitor.dll",
+];
+
+/// Drivers known for being brought along to be abused: signed, and with a hole
+/// that gives the kernel to whoever loads them.
+const ABUSED_DRIVERS: &[&str] = &["rtcore64.sys", "rtcore32.sys", "gdrv.sys", "dbutil_2_3.sys", "mhyprot2.sys", "zamguard64.sys", "zam64.sys", "aswarpot.sys", "truesight.sys", "kprocesshacker.sys", "iqvw64e.sys", "procexp152.sys", "ene.sys", "asio64.sys", "wnbios.sys"];
+
+/// Names Linux malware is known by: miners and their watchdogs, bots, rootkits.
+const LINUX_MALWARE_NAMES: &[&str] = &[
+    "kinsing", "kdevtmpfsi", "kthreaddi", "watchbog", "kerberods", "sustes", "ddgs", "gcc.sh", "xorddos", "diamorphine", "reptile", "suterusu",
+    "adore-ng", "kovid", "brokepkg", "nuk3gh0st", "bdvl", "azazel", "jynx2", "symbiote", "kaiten", "tsunami", "mirai", "dota3", "kswapd00",
+];
+
+/// One letter away: a letter more, a letter less, another letter, or two swapped.
+fn one_letter_away(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a == b || a.len().abs_diff(b.len()) > 1 {
+        return false;
+    }
+    let start = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let end = a[start..].iter().rev().zip(b[start..].iter().rev()).take_while(|(x, y)| x == y).count();
+    let (ra, rb) = (&a[start..a.len() - end], &b[start..b.len() - end]);
+    matches!((ra.len(), rb.len()), (1, 0) | (0, 1) | (1, 1)) || (ra.len() == 2 && rb.len() == 2 && ra[0] == rb[1] && ra[1] == rb[0])
+}
 
 /// The COM servers and shell extensions common software registers for one
 /// user, in that user's own folders: where they are is not what is odd in them.
@@ -494,7 +559,9 @@ pub static RULES: &[Rule] = &[
                                 "setupapi.dll,installhinfsection", "shdocvw,openurl", "dfshim", "shopenverbapplication", "desk.cpl,installscreensaver",
                                 "comsvcs,minidump", "comsvcs.dll,minidump", "ndfapi", "scrobj", "shimgvw", "msvcrt,system",
                             ],
-                        )))
+                        ))
+                    // (the same with a space after the comma, a caret, `.exe`: read once those are out)
+                    || (r.command_lower.contains("rundll32") && any(&plain(&r.command_lower), &["comsvcs,minidump", "comsvcs.dll,minidump", "comsvcs.dll,#24", "comsvcs,#24", "ieframe.dll,openurl", "ieframe,openurl", "shdocvw.dll,openurl", "davclnt.dll,davsetcookie"])))
         },
     },
     Rule {
@@ -757,7 +824,12 @@ pub static RULES: &[Rule] = &[
         attack: "T1548.003",
         level: Level::Medium,
         title: "sudo without password for a user",
-        check: |r| is_linux(r) && r.technique == "sudoers:nopasswd" && r.command_lower.contains("nopasswd") && !cloud_default_sudoer(&r.command_lower),
+        // (the accounts the images of a cloud give sudo to, in the files those images
+        // write; the same line in a file of somebody's own is somebody's own)
+        check: |r| {
+            let image_file = super::known_good::sudoers_file_of_an_image(r);
+            is_linux(r) && r.technique == "sudoers:nopasswd" && r.command_lower.contains("nopasswd") && !(image_file && cloud_default_sudoer(&r.command_lower))
+        },
     },
     Rule {
         id: "H2010",
@@ -853,7 +925,13 @@ pub static RULES: &[Rule] = &[
         attack: "T1546.016",
         level: Level::Medium,
         title: "udev rule running a shell",
-        check: |r| is_linux(r) && r.technique == "udev:run_action" && any(&r.raw_lower, &["/bin/sh -c", "/bin/bash -c", "sh -c", "bash -c"]),
+        // (a shell, or what hands the command to something that outlives the event:
+        // `systemd-run`, `at`, `nohup`; in a rule of the machine's own)
+        check: |r| {
+            is_linux(r)
+                && r.technique == "udev:run_action"
+                && (any(&r.raw_lower, &["/bin/sh -c", "/bin/bash -c", "sh -c", "bash -c"]) || (r.location.contains("/etc/udev/") && any(&r.raw_lower, &["systemd-run ", "/at ", "\"at ", "nohup ", "setsid ", "batch "])))
+        },
     },
     // ── both systems ─────────────────────────────────────────────────────
     Rule {
@@ -992,6 +1070,115 @@ static LATER: &[Rule] = &[
         level: Level::High,
         title: "Signed proxy binary running a file from a user-writable folder",
         check: |r| is_windows(r) && PROXY_BINARIES.contains(&stem(&r.launcher)) && r.image_name != r.launcher && r.family.is_user_writable() && !r.family.is_scratch(),
+    },
+    Rule {
+        id: "H1021",
+        attack: "T1036.005",
+        level: Level::High,
+        title: "Name one letter away from a system binary",
+        check: |r| {
+            let name = stem(&r.image_name);
+            is_windows(r) && name.len() >= 5 && name != "service" && [".exe", ".dll"].contains(&r.image_ext.as_str()) && !SYSTEM_BINARY_NAMES.contains(&r.image_name.as_str()) && SYSTEM_BINARY_NAMES.iter().any(|known| stem(known).len() >= 5 && one_letter_away(name, stem(known)))
+        },
+    },
+    Rule {
+        id: "H1022",
+        attack: "T1068",
+        level: Level::Medium,
+        title: "Driver known for being brought along and abused",
+        check: |r| is_windows(r) && ABUSED_DRIVERS.contains(&r.image_name.as_str()),
+    },
+    Rule {
+        id: "H1023",
+        attack: "T1546.015",
+        level: Level::High,
+        title: "COM object served by the scriptlet runtime",
+        check: |r| is_windows(r) && matches!(r.technique.as_str(), "com_object_hijacking" | "com_treatas_redirect") && r.image_name == "scrobj.dll",
+    },
+    Rule {
+        id: "H2024",
+        attack: "T1496",
+        level: Level::High,
+        title: "Name of a known Linux malware family",
+        check: |r| is_linux(r) && (LINUX_MALWARE_NAMES.contains(&r.image_name.as_str()) || LINUX_MALWARE_NAMES.contains(&stem(&r.image_name))),
+    },
+    Rule {
+        id: "H2025",
+        attack: "T1543.002",
+        level: Level::High,
+        title: "systemd generator that no package ships",
+        check: |r| is_linux(r) && r.technique == "systemd:generator" && any(&r.image, &["/etc/systemd/", "/run/systemd/", "/usr/local/"]),
+    },
+    Rule {
+        id: "H2026",
+        attack: "T1021.004",
+        level: Level::Medium,
+        title: "A second SSH server, or one given its own keys or port",
+        check: |r| is_linux(r) && r.image_name == "sshd" && any(&r.command_lower, &["-o port=", " -p ", "authorizedkeysfile=", "permitrootlogin=yes", " -f /"]),
+    },
+    Rule {
+        id: "H2027",
+        attack: "T1098.004",
+        level: Level::High,
+        title: "SSH key with the comment of a known botnet",
+        check: |r| is_linux(r) && r.technique == "ssh:authorized_key" && any(&r.raw_lower, &["comment: mdrfckr"]),
+    },
+    Rule {
+        id: "H2028",
+        attack: "T1098.004",
+        level: Level::Medium,
+        title: "SSH key in the home of a service account",
+        check: |r| is_linux(r) && r.technique == "ssh:authorized_key" && any(&r.location, &["/var/www/", "/var/lib/", "/var/spool/", "/srv/", "/usr/sbin/", "/nonexistent/", "/var/run/", "/bin/.ssh"]) && !r.location.contains("/var/lib/gitolite") && !r.location.contains("/var/lib/git/"),
+    },
+    Rule {
+        id: "H2029",
+        attack: "T1574.007",
+        level: Level::Medium,
+        title: "Shell profile puts a scratch or relative folder first in PATH",
+        check: |r| is_linux(r) && r.technique == "shell:path_environment_hijack",
+    },
+    Rule {
+        id: "H1024",
+        attack: "T1546.007",
+        level: Level::Medium,
+        title: "netsh helper that is not one of the system's",
+        check: |r| is_windows(r) && r.technique == "netsh_helper_dll" && !r.image_name.is_empty() && !NETSH_HELPERS.contains(&r.image_name.as_str()),
+    },
+    Rule {
+        id: "H2030",
+        attack: "T1546.004",
+        level: Level::Medium,
+        title: "Shell profile sources a hidden file",
+        check: |r| {
+            let words: Vec<&str> = r.command_lower.split_whitespace().collect();
+            is_linux(r) && r.technique.starts_with("shell:") && words.windows(2).any(|w| matches!(w[0], "." | "source") && w[1].contains("/.") && !w[1].contains("/.config/") && !w[1].contains("/.local/"))
+        },
+    },
+    Rule {
+        id: "H3017",
+        attack: "T1218",
+        level: Level::Medium,
+        title: "Command line names a file in a scratch folder",
+        check: |r| !is_browser_technique(r) && !r.image.is_empty() && !r.family.is_scratch() && names_a_scratch_file(r),
+    },
+    Rule {
+        id: "H3018",
+        attack: "T1572",
+        level: Level::High,
+        title: "Reverse SSH tunnel",
+        // (`-R port:host:port`: a port of this machine given to whoever is at the other end)
+        check: |r| {
+            !is_browser_technique(r) && tokens(&r.command_lower).any(|t| matches!(stem(t.rsplit(['\\', '/']).next().unwrap_or(t)), "ssh" | "plink" | "autossh")) && {
+                let mut words = r.command_lower.split_whitespace();
+                while let Some(w) = words.next() {
+                    let forward = if w == "-r" { words.next().unwrap_or("") } else { w.strip_prefix("-r").unwrap_or("") };
+                    if forward.split(':').count() >= 3 && forward.split(':').any(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) {
+                        return true;
+                    }
+                }
+                false
+            }
+        },
     },
     Rule {
         id: "H2023",

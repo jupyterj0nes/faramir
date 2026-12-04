@@ -123,7 +123,6 @@ const WINDOWS_STOCK: &[Stock] = &[
     Stock { technique: "terminal_server_startup_program", image: "rdpclip.exe", families: SYS_BARE },
     Stock { technique: "startup_folder", image: "desktop.ini", families: &[] },
     Stock { technique: "startup_folder", image: "send to onenote.lnk", families: &[] },
-    Stock { technique: "startup_folder", image: "onenote.lnk", families: &[] },
     Stock { technique: "powershell_profile_script", image: "", families: &[DirFamily::System32, DirFamily::SysWow64, DirFamily::ProgramFiles] },
     Stock { technique: "image_file_execution_options", image: "vsjitdebugger.exe", families: &[] },
     Stock { technique: "image_file_execution_options", image: "", families: &[DirFamily::Bare] },
@@ -838,6 +837,16 @@ pub const STOCK_FOLDER: &str = "stock Windows folder";
 /// word (`export`, `unset`, `alias`) is the language, and says nothing of them.
 const SHELL_LINES_JUDGED: &[&str] = &["shell:history_tampering", "shell:tool_shadowing_alias", "shell:library_preload_hook", "shell:credential_harvesting_function"];
 
+/// A line of sudoers is in a file the system or the image of a cloud writes
+/// (`/etc/sudoers` itself, `90-cloud-init-users`, `google_sudoers`, `waagent`,
+/// `vagrant`), or its file is not known. The file is in the row
+/// (`Sudoers [/etc/sudoers.d/x line 2]: …`) or in where the row was read from.
+pub fn sudoers_file_of_an_image(row: &Row) -> bool {
+    let named = |text: &str| ["cloud-init", "/google", "waagent", "vagrant", "installer", "/etc/sudoers line", "/etc/sudoers]"].iter().any(|f| text.contains(f)) || text.ends_with("/sudoers");
+    let known = row.raw_lower.contains("[/") || row.location.contains("sudoers");
+    !known || named(&row.raw_lower) || named(&row.location)
+}
+
 /// Why a row counts as stock, or none.
 pub fn stock_reason(row: &Row) -> Option<&'static str> {
     match row.os {
@@ -855,6 +864,11 @@ pub fn stock_reason(row: &Row) -> Option<&'static str> {
                 if !s.families.is_empty() && !s.families.contains(&row.family) {
                     continue;
                 }
+                // (the updater of the applications built on Squirrel is `Update.exe` in the
+                // folder of each: the name alone is anybody's, what it is asked to start is not)
+                if s.image == "update.exe" && !row.command_lower.contains("--processstart") {
+                    continue;
+                }
                 // an entry known by its name is said first, wherever it is in the list
                 if !s.image.is_empty() {
                     return Some("stock Windows entry");
@@ -868,13 +882,24 @@ pub fn stock_reason(row: &Row) -> Option<&'static str> {
             // A stock line is found as a line starts, not inside a longer word:
             // `sysadmin ALL=(ALL) NOPASSWD:ALL` is not `admin ALL=(ALL) NOPASSWD:ALL`.
             let at_a_start = |s: &str| canon_cmd.match_indices(s).any(|(i, _)| i == 0 || canon_cmd[..i].ends_with(|c: char| c.is_whitespace() || c == ':'));
-            if LINUX_STOCK_CANON_SUBSTRINGS.iter().any(|s| at_a_start(s)) {
+            // (the accounts the images of a cloud give sudo to are in the files those images write)
+            let own_sudoers_file = row.technique.starts_with("sudoers:") && !sudoers_file_of_an_image(row);
+            if !own_sudoers_file && LINUX_STOCK_CANON_SUBSTRINGS.iter().any(|s| at_a_start(s)) {
                 return Some("stock Linux entry");
             }
             let name = row.image_name.as_str();
             for (prefix, image) in LINUX_STOCK_IMAGES {
                 if SHELL_LINES_JUDGED.contains(&row.technique.as_str()) {
                     break;
+                }
+                // (the first word of a line of a profile is the language: it does not vouch
+                // for a line that reaches into a scratch, hidden or home folder)
+                if *prefix == "shell:" && matches!(*image, "export" | "unset" | "echo" | "eval" | "if" | "source" | "." | "cat") && ["/tmp", "/dev/shm", "/var/tmp", "/.", "/home/", "/root/"].iter().any(|f| row.command_lower.contains(f)) {
+                    continue;
+                }
+                // (the helpers udev rules call are the system's when the rule is: a rule under /etc is the machine's own)
+                if *prefix == "udev:" && row.location.contains("/etc/udev/") {
+                    continue;
                 }
                 if !row.technique.starts_with(prefix) {
                     continue;
