@@ -18,7 +18,7 @@ pub fn ease(t: f32) -> f32 {
 }
 
 /// A number that is always the same for the same `i`, 0 to 1.
-fn noise(i: u32, salt: u32) -> f32 {
+pub(crate) fn noise(i: u32, salt: u32) -> f32 {
     let mut x = i.wrapping_mul(0x9E37_79B1) ^ salt.wrapping_mul(0x85EB_CA6B);
     x ^= x >> 15;
     x = x.wrapping_mul(0x2C1B_3C6D);

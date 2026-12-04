@@ -2,20 +2,27 @@
 
 ## Unreleased
 
+### The window: a chronicle, an explorer, and what faramir is doing
+
+- **Chronicle** (`--ui-view chronicle`, key `2`): the rows over time, one lane a host; a faint band for what the hunt let pass, a mark for each row it flagged (point: what it is; click: its row). Wheel to go closer, drag to move along, double click for the whole case.
+- **Explorer** (`--ui-view explorer`, key `3`; `--ui-host HOST` opens it on a host): the hosts as a map, the flagged at its heart, a thread between hosts with the same flagged entry. A host clicked shows everything that persists on it, a branch a technique, with what was flagged listed at the side. Left and right arrows: the next host. Made to be shown.
+- **Carving and hunting are seen.** While a run carves, the window shows the disk and the blade going over it; while it hunts, the rows and the sight going from one to the next; when it ends, what the hunt found. `--ui-demo carve|hunt|found` shows each without a run.
+- `--progress-json` says more: `carve` and `carve_done` around the carving of an image or a file, and `hunting` (with the rows) before the hunt, whose result is still `hunt`.
+- The views are now `1` Overview, `2` Chronicle, `3` Explorer, `4` Timeline (the table was `2`).
+
 ### Fixed
 
 - **A script of Group Policy was also a Startup Folder row.** Every file whose folder is named `Startup` was taken as an entry of a Startup folder, and `GroupPolicy\Machine\Scripts\Startup` is named so. Its scripts are run by Group Policy and are rows of `Group Policy Script`; they are no longer rows of `Startup Folder` as well.
 - **A volume with no hive gave no Windows row.** A volume of an image with no registry on it (a data disk, a system whose hives are gone) was left unread: not its tasks, not its Startup files, not what its `$MFT`, its change journal and its `$LogFile` say of the files that are gone. It is read now for all that needs no registry.
 
-### The log of NTFS (`$LogFile`) is read for the persistence files that are gone
+### `$LogFile` is read for the persistence files that are gone
 
-- **`$LogFile` is read on every NTFS volume of an image**, with no option, in both its layouts: version 1.1 and the 2.0 that Windows 10 and later write (32 pages of copies after the restart pages; what is done and how to undo it in records of their own). A record is known by its number, which says where in the file it is, so every page is read on its own and a record that goes on in the next page is put together only when that page was written with it.
-- **Each name is followed**: put in the index of its folder, taken out of it, its record given back. A file of the Tasks, Startup or Group Policy script folders that was deleted, or renamed or moved away, is a row: `state` `deleted`, `recovered_from` `logfile:<record number>`, confidence `high`, with its path (through folders deleted with it), when it was created, when it was last written and its size. A file created inside the log is a second row at its creation.
-- **When it went is two moments, not one.** A record of the log has no time. The record of a new file has the moment it was created, so a deletion is between the creation logged before it and the one logged after it, and the row says both and is placed at the first.
-- **No content**: the log is of what NTFS does to its structures. **Not said twice**: a file the change journal gives is left to the journal, which has the moment; the summary of the volume says how many. A name removed with nothing that says why (an index put in order) is not a row.
-- The line of each volume says it: `N row(s) from M $LogFile record(s)`.
-- Tested with logs written by hand in both layouts, and on a disk made on a Windows machine: five files created and then deleted or renamed with no change journal come back, each deletion inside the two moments its row says; a sixth, deleted with the journal on, is left to the journal. On a 51 GB system image: 153,604 records, eight hours, 861 files deleted, none of a persistence folder, no row.
-- **Not done:** what version 1.1 logs of content kept in the record; a `$LogFile` brought as a file by a triage collection (only images are read, as for the change journal).
+- **Read on every NTFS volume of an image**, with no option, in both layouts (1.1, and the 2.0 of Windows 10 and later).
+- **A file of the Tasks, Startup or Group Policy script folders that was deleted, renamed or moved away is a row**: `state` `deleted`, `recovered_from` `logfile:<record number>`, confidence `high`, with its path (through folders deleted with it), when it was created, when it was last written and its size. A file created inside the log has a second row at its creation.
+- **The log has no times.** A deletion is placed between the two file creations logged around it, and the row says both.
+- **No content**: the log records what NTFS does to its structures. A file the change journal gives is left to the journal, which has the exact moment; the summary line of the volume says how many (`N row(s) from M $LogFile record(s)`).
+- Tested with logs written by hand in both layouts, on a disk made on a Windows machine (five of five files back; a sixth, deleted with the journal on, left to the journal) and on a 51 GB system image (153,604 records, 861 deletions, none in a persistence folder: no row).
+- **Not done:** the content version 1.1 logs for small files; a `$LogFile` brought as a file by a triage collection.
 
 ### `--carve` finds deleted Linux units, crontabs and SSH keys as text; `--carve-unallocated` reads only the free space
 

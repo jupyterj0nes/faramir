@@ -255,7 +255,7 @@ struct Args {
     #[arg(long = "hunt", conflicts_with = "no_hunt", help_heading = "Cases")]
     hunt: bool,
 
-    /// With --case: print what the run is doing as one JSON object per line on standard output (`start`, `target_start`, `target_done`, `evidence_done`, `hunt`, `written`, `end`), and nothing else. It is what the window (--ui) reads; a script can read it too
+    /// With --case: print what the run is doing as one JSON object per line on standard output (`start`, `target_start`, `target_done`, `evidence_done`, `hunting`, `hunt`, `written`, `end`; `carve` and `carve_done` around the carving of an image or a file; `waiting` when the run is held back for room or memory), and nothing else. It is what the window (--ui) reads; a script can read it too
     #[arg(long = "progress-json", help_heading = "Cases")]
     progress_json: bool,
 
@@ -264,9 +264,17 @@ struct Args {
     #[arg(long = "ui", help_heading = "Window")]
     ui: bool,
 
-    /// With --ui: the view the window opens on, `overview` (the charts; the default) or `timeline` (the table)
-    #[arg(long = "ui-view", value_name = "VIEW", help_heading = "Window")]
+    /// With --ui: the view the window opens on. `overview` (the charts; the default), `chronicle` (the rows over time, one lane a host, what the hunt flagged as marks to click), `explorer` (the hosts of the case as a map; a host clicked shows everything that persists on it, a branch a technique) or `timeline` (the table). In the window: the tabs at the top, or the keys 1 to 4
+    #[arg(long = "ui-view", value_name = "VIEW", value_parser = ["overview", "chronicle", "explorer", "timeline"], help_heading = "Window")]
     ui_view: Option<String>,
+
+    /// With --ui: open the explorer on this host (its name as the timeline has it), as a click on it in the map does. In the window, the arrows go to the next host and Esc back to the map
+    #[arg(long = "ui-host", value_name = "HOST", help_heading = "Window")]
+    ui_host: Option<String>,
+
+    /// With --ui: show what the window shows while faramir works, with no run going on: `carve` (a disk being carved), `hunt` (the rows being hunted) or `found` (what the hunt found, as it is said when a run ends). For a presentation, and for checking the window
+    #[arg(long = "ui-demo", value_name = "WHAT", value_parser = ["carve", "hunt", "found"], help_heading = "Window")]
+    ui_demo: Option<String>,
 
     /// With --ui: what draws the window. `glow` (OpenGL), `software` (the CPU, with a rasteriser made for this kind of window that redraws only what changed), `wgpu` (Direct3D, Vulkan or Metal) or `wgpu-cpu` (wgpu on the system's software rasteriser). Default: OpenGL; `software` in a remote desktop session, on a machine with no GPU driver, or when OpenGL cannot open the window. The bottom right of the window says which one is drawing
     #[arg(long = "ui-renderer", value_name = "RENDERER", help_heading = "Window")]
@@ -705,7 +713,9 @@ fn process_target(target: &Target, args: &Args, counts: Counts) -> TargetResult 
             };
             if args.carve {
                 let hostname = img.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Unknown".to_string());
+                progress(args.progress_json, serde_json::json!({"event": "carve", "source": img.to_string_lossy()}));
                 carve_and_process(img, &staging, extracted.as_deref(), &live, &hostname, &args.action, args.carve_unallocated, args.silent, &mut events);
+                progress(args.progress_json, serde_json::json!({"event": "carve_done", "source": img.to_string_lossy()}));
             }
             let _ = std::fs::remove_dir_all(&staging);
         }
@@ -763,7 +773,9 @@ fn process_target(target: &Target, args: &Args, counts: Counts) -> TargetResult 
                 };
                 let staging = staging_dir.path().to_path_buf();
                 let host = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| hostname.to_string());
+                progress(args.progress_json, serde_json::json!({"event": "carve", "source": path.to_string_lossy()}));
                 carve_and_process(path, &staging, None, &[], &host, &args.action, args.carve_unallocated, args.silent, &mut events);
+                progress(args.progress_json, serde_json::json!({"event": "carve_done", "source": path.to_string_lossy()}));
                 let _ = std::fs::remove_dir_all(&staging);
             } else {
                 let parent = path.parent().unwrap_or(path).to_path_buf();
@@ -1040,6 +1052,7 @@ fn run_case(mut args: Args, alpha_given: bool) -> Result<()> {
         alpha: case.settings.alpha,
         known_good: case.settings.known_good.iter().map(PathBuf::from).collect(),
     };
+    progress(json, serde_json::json!({"event": "hunting", "rows": all_events.len(), "enabled": hunt_settings.enabled}));
     let (verdicts, report) = hunt_rows(&all_events, &hunt_settings);
     progress(
         json,
@@ -1181,6 +1194,8 @@ fn main() -> Result<()> {
             let start = faramir::ui::StartOptions {
                 case: args.case.clone(),
                 view: args.ui_view.clone(),
+                host: args.ui_host.clone(),
+                demo: args.ui_demo.clone(),
                 shot: args.ui_shot.clone(),
                 still: args.ui_still,
                 renderer: args.ui_renderer.clone(),

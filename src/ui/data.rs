@@ -107,6 +107,25 @@ fn commonness(b: u8) -> u8 {
 }
 
 impl Row {
+    /// The host of the row, as its place in [`Timeline::hosts`].
+    pub fn host_id(&self) -> u32 {
+        self.host_id
+    }
+
+    /// A row of a test: when, where, what, and what the hunt said of it.
+    #[cfg(test)]
+    pub(crate) fn from_fields(time: &str, host: &str, artifact: &str, command: &str, hunt: &str, score: &str) -> Row {
+        let mut cols: [String; COLUMNS] = Default::default();
+        cols[col::TIME] = time.into();
+        cols[col::HOST] = host.into();
+        cols[col::ARTIFACT] = artifact.into();
+        cols[col::STATE] = "live".into();
+        cols[col::COMMAND] = command.into();
+        cols[col::HUNT] = hunt.into();
+        cols[col::SCORE] = score.into();
+        Row::new(cols)
+    }
+
     fn new(cols: [String; COLUMNS]) -> Row {
         let time = parse_time(&cols[col::TIME]);
         let hunt = Hunt::parse(&cols[col::HUNT]).unwrap_or(Hunt::None);

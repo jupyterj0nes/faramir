@@ -91,18 +91,21 @@ fn a_piece_already_in_the_case_is_not_read_again() {
     assert_eq!(code, 0, "{out}");
     let ev = events(&out);
     let names: Vec<&str> = ev.iter().map(|e| e["event"].as_str().unwrap()).collect();
-    assert_eq!(names, vec!["start", "target_start", "target_done", "evidence_done", "hunt", "written", "end"], "{out}");
+    assert_eq!(names, vec!["start", "target_start", "target_done", "evidence_done", "hunting", "hunt", "written", "end"], "{out}");
     assert_eq!((ev[0]["evidence"].as_u64(), ev[0]["added"].as_u64(), ev[0]["to_read"].as_array().map(|a| a.len())), (Some(2), Some(1), Some(1)));
     assert!(ev[0]["to_read"][0].as_str().unwrap().ends_with("WS02"));
     assert_eq!((ev[3]["rows"].as_u64(), ev[3]["status"].as_str()), (Some(2), Some("done")));
-    assert_eq!((ev[4]["rows"].as_u64(), ev[4]["hosts"].as_u64()), (Some(4), Some(2)));
-    assert_eq!(ev[6]["ok"].as_bool(), Some(true));
+    assert_eq!((ev[4]["rows"].as_u64(), ev[5]["rows"].as_u64(), ev[5]["hosts"].as_u64()), (Some(4), Some(4), Some(2)));
+    assert_eq!(ev[7]["ok"].as_bool(), Some(true));
 
     // nothing new: nothing is read, the timeline is hunted and written again
     let (code, out, _) = run(&["--case", &case, "--progress-json"]);
     assert_eq!(code, 0);
     let names: Vec<String> = events(&out).iter().map(|e| e["event"].as_str().unwrap().to_string()).collect();
-    assert_eq!(names, vec!["start", "hunt", "written", "end"], "{out}");
+    assert_eq!(names, vec!["start", "hunting", "hunt", "written", "end"], "{out}");
+    // the hunt says it starts, with the rows it has, before it says what it found
+    let ev = events(&out);
+    assert_eq!((ev[1]["enabled"].as_bool(), ev[1]["rows"].as_u64()), (Some(true), ev[2]["rows"].as_u64()));
 
     // --reanalyse reads them all
     let (_, out, _) = run(&["--case", &case, "--reanalyse", "--progress-json"]);
@@ -245,4 +248,25 @@ fn the_window_is_asked_of_a_build_that_has_none() {
     let (code, _, err) = run(&["--ui"]);
     assert_eq!(code, 1);
     assert!(err.contains("ERR_CASE_UI_UNAVAILABLE") && err.contains("--features ui"), "{err}");
+}
+
+/// A file that is carved says so as it starts and as it ends: it is what the
+/// window shows a disk being carved from.
+#[test]
+fn carving_is_said_as_it_starts_and_as_it_ends() {
+    let d = TempDir::new("case_carve_events");
+    let blob = d.join("slack.bin");
+    std::fs::write(&blob, vec![0u8; 256 * 1024]).unwrap();
+    let case = s(&d.join("c"));
+    let (code, out, err) = run(&["--case", &case, "-f", &s(&blob), "--carve", "--progress-json"]);
+    assert!(code == 0 || code == 2, "{out}\n{err}");
+    let ev = events(&out);
+    let names: Vec<&str> = ev.iter().map(|e| e["event"].as_str().unwrap()).collect();
+    let at = |name: &str| names.iter().position(|n| *n == name).unwrap_or_else(|| panic!("no {name} in {names:?}"));
+    assert!(at("target_start") < at("carve") && at("carve") < at("carve_done") && at("carve_done") < at("target_done"), "{names:?}");
+    assert!(ev[at("carve")]["source"].as_str().unwrap().ends_with("slack.bin"));
+    assert_eq!(ev[at("carve")]["source"], ev[at("carve_done")]["source"]);
+    // without --carve nothing is carved, and nothing says it is
+    let (_, out, _) = run(&["--case", &s(&d.join("c2")), "-f", &s(&blob), "--no-carve", "--progress-json"]);
+    assert!(!out.contains("\"carve\""), "{out}");
 }

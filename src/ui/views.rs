@@ -110,11 +110,11 @@ pub(super) fn header(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
             ui.add_space(26.0);
             if !app.timeline.rows.is_empty() {
                 let flagged = app.timeline.states[3] + app.timeline.states[4];
-                for (view, name) in [(View::Overview, "Overview".to_string()), (View::Timeline, format!("Timeline  {}", thousands(app.shown.len() as u64)))] {
+                for (view, name) in [(View::Overview, "Overview".to_string()), (View::Chronicle, "Chronicle".to_string()), (View::Explorer, "Explorer".to_string()), (View::Timeline, format!("Timeline  {}", thousands(app.shown.len() as u64)))] {
                     let on = app.view == view;
                     let galley = ui.painter().layout_no_wrap(name.clone(), theme::font(14.0), theme::TEXT);
                     let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 26.0, 36.0), Sense::click());
-                    let how = ui.ctx().animate_bool_with_time(ui.scope_id().with(("tab", view == View::Timeline)), on, 0.18);
+                    let how = ui.ctx().animate_bool_with_time(ui.scope_id().with(("tab", view.name())), on, 0.18);
                     if how > 0.0 {
                         ui.painter().rect_filled(rect, 9, tint(theme::ACCENT, 0.13 * how));
                         let under = Rect::from_min_max(pos2(rect.center().x - rect.width() * 0.3 * how, rect.bottom() - 2.5), pos2(rect.center().x + rect.width() * 0.3 * how, rect.bottom() - 0.5));
@@ -125,7 +125,12 @@ pub(super) fn header(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                     }
                     ui.painter().galley_with_override_text_color(rect.center() - galley.size() / 2.0, galley, if on { theme::TEXT } else { theme::DIM });
                     let clicked = resp.clicked();
-                    resp.on_hover_text(if view == View::Overview { "The case in charts (key 1)" } else { "The rows, one by one (key 2)" });
+                    resp.on_hover_text(match view {
+                        View::Overview => "The case in charts (key 1)",
+                        View::Chronicle => "The rows over time, a lane a host (key 2)",
+                        View::Explorer => "The hosts as a map, and what persists on each (key 3)",
+                        View::Timeline => "The rows, one by one (key 4)",
+                    });
                     if clicked {
                         actions.push(Action::Show(view));
                     }
@@ -420,6 +425,10 @@ pub(super) fn welcome(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
 pub(super) fn waiting(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
     let area = ui.available_rect_before_wrap();
     let c = area.center();
+    // (carving and hunting have a picture of their own: see `rites`)
+    if app.busy() && (app.hunting || !app.carving.is_empty()) {
+        return;
+    }
     if app.busy() {
         let done = app.live.values().filter(|l| matches!(l, Live::Done(_) | Live::Failed)).count();
         let total = app.live.len().max(1);
@@ -458,7 +467,7 @@ pub(super) fn waiting(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
 
 // ───────────────────────────── what narrows the rows ─────────────────────────────
 
-fn filter_bar(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
+pub(super) fn filter_bar(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 7.0;
         let before = app.filter.text.clone();
@@ -1140,7 +1149,7 @@ pub(super) fn about(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action
             let keys = [
                 ("Ctrl+F", "search every column"),
                 ("Ctrl+O", "open a case"),
-                ("1  ·  2", "overview · timeline"),
+                ("1  2  3  4", "overview · chronicle · explorer · timeline"),
                 ("↑ ↓  or  K J", "the row before · after"),
                 ("PgUp  PgDn", "fifteen rows at a time"),
                 ("N", "the next row the hunt flagged"),
@@ -1176,6 +1185,58 @@ pub(super) fn about(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action
 }
 
 // ───────────────────────────── over everything ─────────────────────────────
+
+/// What faramir is doing, as a picture over the middle of the window: the
+/// disk it carves, the rows it hunts, what the hunt found. Nothing of it takes
+/// a click: what is under it can still be used.
+pub(super) fn rites(app: &mut App, ui: &mut Ui, area: Rect) {
+    let demo = app.demo.clone();
+    let p = ui.painter().with_clip_rect(area);
+    let mut moving = false;
+    if app.hunting || demo.as_deref() == Some("hunt") {
+        let rows = if app.hunting { app.hunting_rows } else { app.timeline.rows.len() as u64 };
+        p.rect_filled(area, 10, tint(theme::BG_DEEP, 0.88));
+        super::rites::hunting(&p, area.shrink(8.0), app.time, &format!("{} row(s) of the whole case, each weighed against the others", thousands(rows)), app.effects, 1.0);
+        moving = true;
+    } else if !app.carving.is_empty() || demo.as_deref() == Some("carve") {
+        let names = if app.carving.is_empty() { "disk.E01".to_string() } else { app.carving.join(", ") };
+        let what = format!("the raw bytes of {names}, block by block, for hives and records no file holds any more");
+        if app.timeline.rows.is_empty() || (app.carving.is_empty() && app.view == View::Overview) {
+            if !app.timeline.rows.is_empty() {
+                p.rect_filled(area, 10, tint(theme::BG_DEEP, 0.9));
+            }
+            super::rites::carving(&p, area.shrink(8.0), app.time, &what, app.effects, 1.0);
+        } else {
+            // the case can still be read while a disk is carved: a band at the bottom
+            let band = Rect::from_min_max(pos2(area.left() + 4.0, area.bottom() - 132.0), area.right_bottom() - vec2(10.0, 4.0));
+            fx::halo(&p, band, 12, theme::GOLD, 0.35);
+            p.rect_filled(band, 12, tint(theme::BG_DEEP, 0.95));
+            p.rect_stroke(band, 12, Stroke::new(1.0, tint(theme::GOLD, 0.45)), egui::StrokeKind::Inside);
+            super::rites::carving(&p.with_clip_rect(band), band, app.time, &format!("the raw bytes of {names}"), app.effects, 1.0);
+        }
+        moving = true;
+    }
+    let found = match (&app.found, demo.as_deref()) {
+        (Some(f), _) => Some(((app.time - f.0) as f32, f.1, f.2, f.3)),
+        (None, Some("found")) => Some(((app.time % (super::rites::FOUND_SECONDS as f64 + 1.0)) as f32, app.timeline.states[4] as u64, app.timeline.states[3] as u64, app.timeline.rows.len() as u64)),
+        _ => None,
+    };
+    if let Some((since, significant, candidate, rows)) = found {
+        if since > super::rites::FOUND_SECONDS {
+            app.found = None;
+        } else if !app.busy() || demo.is_some() {
+            super::rites::found(&p, area, since, significant, candidate, rows, app.effects);
+        }
+        moving = true;
+    }
+    if moving {
+        if app.effects {
+            ui.ctx().request_repaint();
+        } else {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        }
+    }
+}
 
 pub(super) fn overlays(app: &mut App, ctx: &egui::Context) {
     let screen = ctx.content_rect();

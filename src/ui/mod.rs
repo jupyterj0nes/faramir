@@ -4,9 +4,12 @@
 //! does the same.
 
 pub mod charts;
+pub mod chronicle;
 pub mod data;
+pub mod explorer;
 pub mod fx;
 pub mod logo;
+pub mod rites;
 pub mod runner;
 pub mod theme;
 mod views;
@@ -32,8 +35,13 @@ const KEY_WINDOW: &str = "window";
 pub struct StartOptions {
     /// The case to open.
     pub case: Option<PathBuf>,
-    /// `overview` or `timeline`.
+    /// `overview`, `chronicle`, `explorer` or `timeline`.
     pub view: Option<String>,
+    /// The host the explorer opens on.
+    pub host: Option<String>,
+    /// Show what the window shows while faramir carves (`carve`), hunts (`hunt`)
+    /// or has hunted (`found`), with no run going on.
+    pub demo: Option<String>,
     /// Write a picture of the window to this PNG and close (documentation, tests).
     pub shot: Option<PathBuf>,
     /// Draw without anything moving.
@@ -73,7 +81,27 @@ pub struct StartOptions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum View {
     Overview,
+    Chronicle,
+    Explorer,
     Timeline,
+}
+
+impl View {
+    pub(crate) const ALL: [View; 4] = [View::Overview, View::Chronicle, View::Explorer, View::Timeline];
+
+    /// Its name on the command line and in the case file.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            View::Overview => "overview",
+            View::Chronicle => "chronicle",
+            View::Explorer => "explorer",
+            View::Timeline => "timeline",
+        }
+    }
+
+    pub(crate) fn named(name: &str) -> View {
+        View::ALL.into_iter().find(|v| v.name() == name).unwrap_or(View::Overview)
+    }
 }
 
 /// Evidence waiting to be read: dropped on the window, not in the case yet.
@@ -137,6 +165,10 @@ pub(crate) enum Action {
     DeleteView(String),
     OpenNotes,
     SaveNotes,
+    /// The explorer opens a host; none: its map.
+    OpenHost(Option<String>),
+    /// The explorer goes to the next host, or the one before.
+    HostStep(i32),
 }
 
 pub struct App {
@@ -146,6 +178,17 @@ pub struct App {
     pub(crate) timeline: Timeline,
     pub(crate) filter: Filter,
     pub(crate) shown: Vec<u32>,
+    /// Counts the times the rows shown changed: what a view worked out of them is good until it moves.
+    pub(crate) generation: u64,
+    pub(crate) chronicle: chronicle::State,
+    pub(crate) explorer: explorer::State,
+    /// What the run going on is carving (the names of the images), and whether it is hunting.
+    pub(crate) carving: Vec<String>,
+    pub(crate) hunting: bool,
+    pub(crate) hunting_rows: u64,
+    /// What the hunt of the run just ended found: when, significant, candidate, rows.
+    pub(crate) found: Option<(f64, u64, u64, u64)>,
+    pub(crate) demo: Option<String>,
     pub(crate) figures: Figures,
     pub(crate) view: View,
     pub(crate) selected: Option<u32>,
@@ -220,8 +263,20 @@ impl App {
             timeline: Timeline::default(),
             filter: if start.flagged { Filter::flagged() } else { Filter::default() },
             shown: Vec::new(),
+            generation: 0,
+            chronicle: chronicle::State::default(),
+            explorer: explorer::State::on(start.host.clone()),
+            carving: Vec::new(),
+            hunting: false,
+            hunting_rows: 0,
+            found: None,
+            demo: start.demo.clone(),
             figures: Figures::default(),
-            view: if start.view.as_deref() == Some("timeline") { View::Timeline } else { View::Overview },
+            view: match (&start.view, &start.host) {
+                (Some(v), _) => View::named(v),
+                (None, Some(_)) => View::Explorer,
+                _ => View::Overview,
+            },
             selected: None,
             notes: String::new(),
             queued: Vec::new(),
@@ -260,7 +315,7 @@ impl App {
             case_notes_edit: String::new(),
             notes_open: start.notes,
             left_as: None,
-            asked_view: start.view.is_some() || start.flagged || start.search.is_some() || start.select.is_some(),
+            asked_view: start.view.is_some() || start.host.is_some() || start.flagged || start.search.is_some() || start.select.is_some(),
             shot: start.shot,
             shot_after: start.shot_after,
             start_analyse: start.analyse,
@@ -307,7 +362,7 @@ impl App {
 
     /// How the window is now, as the case keeps it.
     fn window_state(&self) -> serde_json::Value {
-        serde_json::json!({ "filter": self.filter, "by_score": self.by_score, "view": if self.view == View::Timeline { "timeline" } else { "overview" } })
+        serde_json::json!({ "filter": self.filter, "by_score": self.by_score, "view": self.view.name() })
     }
 
     /// The case remembers how the window was left: its filter, its order, its
@@ -335,7 +390,7 @@ impl App {
                 self.filter = f;
             }
             self.by_score = w.get("by_score").and_then(|b| b.as_bool()).unwrap_or(false);
-            self.view = if w.get("view").and_then(|v| v.as_str()) == Some("timeline") { View::Timeline } else { View::Overview };
+            self.view = View::named(w.get("view").and_then(|v| v.as_str()).unwrap_or(""));
         }
         self.left_as = left;
     }
@@ -445,6 +500,7 @@ impl App {
             top: data::top(t, s, 40),
         };
         self.took_filter_ms = clock.elapsed().as_secs_f64() * 1000.0;
+        self.generation += 1;
         self.grown_from = self.time;
         if let Some(sel) = self.selected {
             if !self.shown.contains(&sel) {
@@ -500,18 +556,26 @@ impl App {
         if ctx.text_edit_focused() || self.options_open || self.notes_open || self.about_open || self.timeline.rows.is_empty() {
             return;
         }
+        let in_host = self.view == View::Explorer && self.explorer.host.is_some();
+        let rows = matches!(self.view, View::Overview | View::Timeline);
         ctx.input(|i| {
-            if i.key_pressed(egui::Key::ArrowDown) || i.key_pressed(egui::Key::J) {
+            if rows && (i.key_pressed(egui::Key::ArrowDown) || i.key_pressed(egui::Key::J)) {
                 actions.push(Action::Step(1));
             }
-            if i.key_pressed(egui::Key::ArrowUp) || i.key_pressed(egui::Key::K) {
+            if rows && (i.key_pressed(egui::Key::ArrowUp) || i.key_pressed(egui::Key::K)) {
                 actions.push(Action::Step(-1));
             }
-            if i.key_pressed(egui::Key::PageDown) {
+            if rows && i.key_pressed(egui::Key::PageDown) {
                 actions.push(Action::Step(15));
             }
-            if i.key_pressed(egui::Key::PageUp) {
+            if rows && i.key_pressed(egui::Key::PageUp) {
                 actions.push(Action::Step(-15));
+            }
+            if in_host && i.key_pressed(egui::Key::ArrowRight) {
+                actions.push(Action::HostStep(1));
+            }
+            if in_host && i.key_pressed(egui::Key::ArrowLeft) {
+                actions.push(Action::HostStep(-1));
             }
             if i.key_pressed(egui::Key::N) {
                 actions.push(Action::NextFlagged);
@@ -520,10 +584,22 @@ impl App {
                 actions.push(Action::Show(View::Overview));
             }
             if i.key_pressed(egui::Key::Num2) {
+                actions.push(Action::Show(View::Chronicle));
+            }
+            if i.key_pressed(egui::Key::Num3) {
+                actions.push(Action::Show(View::Explorer));
+            }
+            if i.key_pressed(egui::Key::Num4) {
                 actions.push(Action::Show(View::Timeline));
             }
             if i.key_pressed(egui::Key::Escape) {
-                actions.push(if self.selected.is_some() { Action::Select(None) } else { Action::ClearFilter });
+                actions.push(if in_host {
+                    Action::OpenHost(None)
+                } else if self.selected.is_some() {
+                    Action::Select(None)
+                } else {
+                    Action::ClearFilter
+                });
             }
         });
     }
@@ -645,7 +721,28 @@ impl App {
                             self.run_waiting = Some(format!("waiting for {}: {}", if s("for") == "disk" { "room on the temporary disk" } else { "memory" }, s("detail")));
                         }
                         "target_done" => self.run_waiting = None,
-                        "hunt" => self.run_phase = format!("hunting {} row(s)", charts::thousands(n("rows"))),
+                        "carve" => {
+                            let name = Path::new(&s("source")).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| s("source"));
+                            self.carving.push(name);
+                        }
+                        "carve_done" => {
+                            let name = Path::new(&s("source")).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| s("source"));
+                            if let Some(at) = self.carving.iter().position(|c| *c == name) {
+                                self.carving.remove(at);
+                            }
+                        }
+                        "hunting" => {
+                            self.carving.clear();
+                            self.hunting = v.get("enabled").and_then(|x| x.as_bool()) != Some(false);
+                            self.hunting_rows = n("rows");
+                            self.run_phase = format!("hunting {} row(s)", charts::thousands(n("rows")));
+                        }
+                        "hunt" => {
+                            self.run_phase = format!("hunted {} row(s)", charts::thousands(n("rows")));
+                            if std::mem::take(&mut self.hunting) {
+                                self.found = Some((self.time, n("significant"), n("candidate"), n("rows")));
+                            }
+                        }
                         "written" => self.run_phase = "writing the timeline".into(),
                         "end" if v.get("ok").and_then(|x| x.as_bool()) == Some(false) => {
                             let why = s("error");
@@ -661,6 +758,11 @@ impl App {
         if let Some(code) = ended {
             let stopped = self.run.as_ref().is_some_and(|r| r.stopped);
             self.run_waiting = None;
+            self.carving.clear();
+            self.hunting = false;
+            if stopped || code != Some(0) {
+                self.found = None;
+            }
             if let Some(r) = self.run.as_ref().filter(|r| r.stopped || code != Some(0)) {
                 // killed, or ended badly: it could not delete what it had copied out
                 let pid = r.pid;
@@ -880,6 +982,17 @@ impl App {
                 }
             }
             Action::OpenAbout => self.about_open = !self.about_open,
+            Action::OpenHost(host) => {
+                self.explorer.host = host;
+                self.explorer.since = self.time;
+                self.view = View::Explorer;
+            }
+            Action::HostStep(by) => {
+                if let Some(next) = self.explorer.step(by) {
+                    self.explorer.host = Some(next);
+                    self.explorer.since = self.time;
+                }
+            }
             Action::Copy(text, what) => {
                 ctx.copy_text(text);
                 self.say(format!("{what} copied"), theme::ACCENT);
@@ -964,7 +1077,7 @@ impl App {
         println!(
             "[bench] {} · {} · motion {} · {} rows, {} shown · {} frames in {:.1} s",
             self.renderer,
-            if self.view == View::Timeline { "timeline" } else { "overview" },
+            self.view.name(),
             if self.effects { "on" } else { "off" },
             self.timeline.rows.len(),
             self.shown.len(),
@@ -1010,6 +1123,7 @@ impl App {
             views::evidence(self, ui, &mut actions);
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::TRANSPARENT).inner_margin(egui::Margin { left: 10, right: 16, top: 10, bottom: 8 })).show(ui, |ui| {
+            let area = ui.max_rect();
             if self.case_path.is_none() {
                 views::welcome(self, ui, &mut actions);
             } else if self.timeline.rows.is_empty() {
@@ -1017,9 +1131,13 @@ impl App {
             } else {
                 match self.view {
                     View::Overview => views::overview(self, ui, &mut actions),
+                    View::Chronicle => chronicle::show(self, ui, &mut actions),
+                    View::Explorer => explorer::show(self, ui, &mut actions),
                     View::Timeline => views::timeline(self, ui, &mut actions),
                 }
             }
+            // what faramir is doing, over what the case had
+            views::rites(self, ui, area);
         });
         if self.options_open {
             views::options(self, &ctx, &mut actions);
