@@ -7,7 +7,6 @@ What is known to be missing or imperfect, in the order it is likely to matter. E
 - **Rows read from files extracted out of a disk image carry the extraction, not the evidence.** Startup-folder entries, Group Policy scripts, forced browser extensions: `timestamp` is the moment faramir extracted the file and `commandline` holds the temporary folder (`…\Temp\faramir_img_<pid>_<n>\…`). They should carry the file's own modification time inside the image and its path in the volume. Until then those rows differ from run to run, the `burst` clause of their `hunt_why` names the minute of the extraction instead of a real burst, and `--carry-marks` never matches them.
 - **Registry findings read with the generic value walker put the hive's path in the finding, not the key.** Run keys and the other `string_values_of_key` techniques: `source_file` shows the hive without the `:key` part the column promises. One line in `techniques.rs` plus the test assertions that encode the current behaviour.
 - **VMware snapshot chains are skipped.** `disk-000001.vmdk` and later deltas are recognised as secondary segments and not read, so a VM with snapshots is analysed from its base disk, not its current state. Reading the chain (parent links, grain lookups falling through to the parent) is the fix.
-- **WMI event subscriptions** (`wbem\Repository\OBJECTS.DATA`) are not read. The planted lab host's WMI consumer is the one technique faramir misses; caarea sees what it launches.
 
 ## Analysis
 
@@ -18,10 +17,9 @@ What is known to be missing or imperfect, in the order it is likely to matter. E
 
 ## Carving and images
 
-- **`$LogFile`.** The NTFS log is not read. Version 2.0 of it, which Windows 10 and later write, lays its records out in its own way (redo-only and undo-only records); it needs its own study before a name is taken from it.
+- **`$LogFile` and `$UsnJrnl` brought as files.** Both are read from the NTFS volumes of an image. A triage collection that brings them as files (with the `$MFT`, to place the folders) is not read for them.
+- **Content from `$LogFile`.** The log is read for names. Version 1.1 of it also logs changes to content kept in the file record, which could give back part of a small script; version 2.0 does not log them.
 - **Deleted files beyond the persistence folders.** The change journal, the deleted `$MFT` records and the index slack are read for the Tasks, Startup and Group Policy script folders; a dropped binary elsewhere on the volume is not followed.
-- **Linux content carving** in free space once the ext4 journal has rotated.
-- **`--carve-unalloc`**: scan only unallocated clusters (`$Bitmap` on NTFS, group bitmaps on ext4) instead of the whole image.
 - **Dirty hives under memory pressure.** A dirty hive is replayed in memory and costs its size while its host is analysed. Writing the replayed copy to the staging folder and mapping it, as clean hives are mapped, would make a 1 GB `SOFTWARE` cost pages, not RAM.
 
 ## Speed

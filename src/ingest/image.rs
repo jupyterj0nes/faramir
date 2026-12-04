@@ -432,8 +432,15 @@ pub fn unpack_disk_image(image_path: &Path, dest_staging: &Path, silent: bool) -
                     log_message(
                         silent,
                         &format!(
-                            "  │    files that are gone: {} deleted $MFT record(s) ({} with content), {} name(s) left in folder indexes, {} row(s) from {} change-journal record(s)",
-                            t.records, t.with_content, t.slack_names, t.journal, t.journal_records
+                            "  │    files that are gone: {} deleted $MFT record(s) ({} with content), {} name(s) left in folder indexes, {} row(s) from {} change-journal record(s), {} row(s) from {} $LogFile record(s){}",
+                            t.records,
+                            t.with_content,
+                            t.slack_names,
+                            t.journal,
+                            t.journal_records,
+                            t.log,
+                            t.log_records,
+                            if t.log_in_journal > 0 { format!(" ({} more that the change journal already said)", t.log_in_journal) } else { String::new() }
                         ),
                     );
                 }

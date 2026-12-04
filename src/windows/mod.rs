@@ -14,6 +14,7 @@ pub mod diag;
 pub mod eventlog;
 pub mod extra;
 pub mod hives;
+pub mod logfile;
 pub mod logged;
 pub mod techniques;
 pub mod traces;
