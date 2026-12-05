@@ -3,6 +3,7 @@
 //! to a case it does by running faramir on it (`--case`), so the command line
 //! does the same.
 
+pub mod agent;
 pub mod charts;
 pub mod chronicle;
 pub mod data;
@@ -35,6 +36,10 @@ const KEY_WINDOW: &str = "window";
 pub struct StartOptions {
     /// The case to open.
     pub case: Option<PathBuf>,
+    /// Timelines written before, opened without a case (`--ui-timeline`).
+    pub timelines: Vec<PathBuf>,
+    /// Only the rows named this way are shown (`--ui-event`, `--ui-events-file`).
+    pub events: Vec<agent::Named>,
     /// `overview`, `chronicle`, `explorer` or `timeline`.
     pub view: Option<String>,
     /// The host the explorer opens on, and the technique of it opened wide.
@@ -64,6 +69,8 @@ pub struct StartOptions {
     pub notes: bool,
     /// Open the About box.
     pub about: bool,
+    /// Open the dialog "On to agentc00pr".
+    pub agent: bool,
     /// Measure the window for this many seconds, print what a frame costs, and close.
     pub bench: Option<f64>,
     /// Evidence put on the list as the window opens (path, given as a folder).
@@ -173,12 +180,26 @@ pub(crate) enum Action {
     OpenHost(Option<String>),
     /// The explorer goes to the next host, or the one before.
     HostStep(i32),
+    /// The dialog that takes the timeline to a case of agentc00pr.
+    OpenAgent,
+    /// These rows in agentc00pr's window.
+    ToAgent(Vec<u32>),
+    /// The dialog said go.
+    AgentGo,
+    /// The rows named from outside are no longer the only ones shown.
+    ClearNamed,
 }
 
 pub struct App {
     pub(crate) renderer: String,
     pub(crate) case_path: Option<PathBuf>,
     pub(crate) case: Option<Case>,
+    /// Timelines opened without a case: what agentc00pr opens this window on.
+    pub(crate) loose: Vec<PathBuf>,
+    /// The rows named from outside: only they are shown, until cleared.
+    pub(crate) named: Vec<agent::Named>,
+    /// The dialog "On to agentc00pr", when open.
+    pub(crate) agent: Option<agent::Dialog>,
     pub(crate) timeline: Timeline,
     pub(crate) filter: Filter,
     pub(crate) shown: Vec<u32>,
@@ -262,10 +283,14 @@ pub struct App {
 impl App {
     pub fn new(ctx: &egui::Context, renderer: String, start: StartOptions) -> App {
         theme::apply(ctx);
+        let named = !start.events.is_empty();
         let mut app = App {
             renderer,
             case_path: None,
             case: None,
+            loose: Vec::new(),
+            named: start.events,
+            agent: None,
             timeline: Timeline::default(),
             filter: if start.flagged { Filter::flagged() } else { Filter::default() },
             shown: Vec::new(),
@@ -282,6 +307,8 @@ impl App {
             view: match (&start.view, &start.host) {
                 (Some(v), _) => View::named(v),
                 (None, Some(_)) => View::Explorer,
+                // rows were named: the table, on them
+                _ if named => View::Timeline,
                 _ => View::Overview,
             },
             selected: None,
@@ -322,7 +349,7 @@ impl App {
             case_notes_edit: String::new(),
             notes_open: start.notes,
             left_as: None,
-            asked_view: start.view.is_some() || start.host.is_some() || start.flagged || start.search.is_some() || start.select.is_some(),
+            asked_view: start.view.is_some() || start.host.is_some() || start.flagged || start.search.is_some() || start.select.is_some() || named,
             shot: start.shot,
             shot_after: start.shot_after,
             start_analyse: start.analyse,
@@ -335,6 +362,15 @@ impl App {
         }
         if let Some(c) = start.case {
             app.open_case(&Case::file_for(&c));
+        } else if !start.timelines.is_empty() {
+            app.open_timelines(start.timelines);
+        }
+        if start.agent && !app.timeline.rows.is_empty() {
+            app.open_agent(Vec::new());
+        }
+        // one row named and found: its detail open
+        if named && app.shown.len() == 1 && app.start_select.is_none() && app.view == View::Timeline {
+            app.start_select = Some(0);
         }
         if app.case.is_none() {
             if let Some(s) = start.settings {
@@ -425,6 +461,7 @@ impl App {
     /// Opens the case at `path`, or takes the path for a case to be made.
     pub(crate) fn open_case(&mut self, path: &Path) {
         self.case_path = Some(path.to_path_buf());
+        self.loose.clear();
         self.views.clear();
         self.case_notes.clear();
         self.case_notes_edit.clear();
@@ -454,6 +491,39 @@ impl App {
             self.options_from_case();
             self.refilter();
         }
+    }
+
+    /// Opens timelines written before, without a case: what agentc00pr does
+    /// with the ones of its own case. One timeline that is the timeline of a
+    /// case of faramir (`x.csv` beside `x.faramir`) opens that case.
+    pub(crate) fn open_timelines(&mut self, paths: Vec<PathBuf>) {
+        if let [one] = paths.as_slice() {
+            let beside = one.with_extension(crate::case::CASE_EXTENSION);
+            let is_its = |c: &Case| crate::case::absolute(&c.timeline_path(&beside).to_string_lossy()).eq_ignore_ascii_case(&crate::case::absolute(&one.to_string_lossy()));
+            if beside.is_file() && Case::load(&beside).is_ok_and(|c| is_its(&c)) {
+                self.open_case(&beside);
+                return;
+            }
+        }
+        self.case_path = None;
+        self.case = None;
+        self.queued.clear();
+        self.live.clear();
+        self.selected = None;
+        let clock = std::time::Instant::now();
+        match Timeline::load_many(&paths) {
+            Ok(t) => {
+                self.timeline = t;
+                self.loose = paths;
+            }
+            Err(e) => {
+                self.timeline = Timeline::default();
+                self.loose.clear();
+                self.say(e, theme::EMBER);
+            }
+        }
+        self.took_load_ms = clock.elapsed().as_secs_f64() * 1000.0;
+        self.refilter();
     }
 
     fn options_from_case(&mut self) {
@@ -488,6 +558,10 @@ impl App {
     pub(crate) fn refilter(&mut self) {
         let clock = std::time::Instant::now();
         self.shown = self.filter.apply(&self.timeline);
+        if !self.named.is_empty() {
+            let (rows, named) = (&self.timeline.rows, &self.named);
+            self.shown.retain(|&i| named.iter().any(|n| n.answers(&rows[i as usize])));
+        }
         if self.by_score {
             let rows = &self.timeline.rows;
             self.shown.sort_by(|&a, &b| {
@@ -560,7 +634,7 @@ impl App {
         if f1 {
             actions.push(Action::OpenAbout);
         }
-        if ctx.text_edit_focused() || self.options_open || self.notes_open || self.about_open || self.timeline.rows.is_empty() {
+        if ctx.text_edit_focused() || self.options_open || self.notes_open || self.about_open || self.agent.is_some() || self.timeline.rows.is_empty() {
             return;
         }
         let in_host = self.view == View::Explorer && self.explorer.host.is_some();
@@ -908,8 +982,16 @@ impl App {
             }
             Action::ClearFilter => {
                 self.filter = Filter::default();
+                self.named.clear();
                 self.refilter();
             }
+            Action::ClearNamed => {
+                self.named.clear();
+                self.refilter();
+            }
+            Action::OpenAgent => self.open_agent(Vec::new()),
+            Action::ToAgent(rows) => self.rows_to_agent(&rows),
+            Action::AgentGo => self.agent_go(),
             Action::Select(row) => {
                 self.selected = row;
                 self.notes = row.and_then(|r| self.timeline.rows.get(r as usize)).map(|r| r.cols[data::col::NOTES].clone()).unwrap_or_default();
@@ -926,7 +1008,13 @@ impl App {
                     return;
                 }
                 self.timeline.mark(row as usize, &verdict, &notes);
-                match self.timeline_path().map(|p| self.timeline.save(&p)) {
+                // without a case, the row goes back to the file it was read from
+                let file = self.timeline.rows.get(row as usize).map(|r| r.file).unwrap_or(0);
+                let written = match self.loose.get(file as usize) {
+                    Some(p) => Some(self.timeline.save_file(p, Some(file))),
+                    None => self.timeline_path().map(|p| self.timeline.save(&p)),
+                };
+                match written {
                     Some(Ok(())) => self.say(if verdict.is_empty() && notes.is_empty() { "mark cleared".to_string() } else { format!("marked {verdict}").trim().to_string() }, theme::ACCENT),
                     Some(Err(e)) => self.say(format!("the timeline could not be written: {e}"), theme::EMBER),
                     None => {}
@@ -948,6 +1036,7 @@ impl App {
                 self.refilter();
                 self.scroll_to = Some(0);
             }
+            Action::SaveView(_) if self.case.is_none() => self.say("a view is kept in a case: these timelines were opened without one", theme::AMBER),
             Action::SaveView(name) => {
                 let name = name.trim().to_string();
                 if name.is_empty() {
@@ -1182,7 +1271,7 @@ impl App {
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::TRANSPARENT).inner_margin(egui::Margin { left: 10, right: 16, top: 10, bottom: 8 })).show(ui, |ui| {
             let area = ui.max_rect();
-            if self.case_path.is_none() {
+            if self.case_path.is_none() && self.timeline.rows.is_empty() {
                 views::welcome(self, ui, &mut actions);
             } else if self.timeline.rows.is_empty() {
                 views::waiting(self, ui, &mut actions);
@@ -1205,6 +1294,9 @@ impl App {
         }
         if self.about_open {
             views::about(self, &ctx, &mut actions);
+        }
+        if self.agent.is_some() {
+            self.agent_window(&ctx, &mut actions);
         }
         let took = building.elapsed().as_secs_f32() * 1000.0;
         // (the first frames lay everything out for the first time: they say nothing of the others)

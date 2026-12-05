@@ -61,6 +61,9 @@ pub struct Row {
     technique_id: u32,
     /// Day of the week (Monday 0) times 24 plus the hour, UTC; 255 without a date.
     week_hour: u8,
+    /// The file the row was read from, when several timelines are open
+    /// without a case ([`Timeline::load_many`]): its place among them.
+    pub file: u16,
 }
 
 /// The columns a search looks in.
@@ -135,7 +138,7 @@ impl Row {
             .and_then(|s| chrono::DateTime::from_timestamp(s, 0))
             .map(|d| (d.weekday().num_days_from_monday() * 24 + d.hour()) as u8)
             .unwrap_or(255);
-        Row { cols, time, hunt, score, os, technique, host_id: 0, technique_id: 0, week_hour }
+        Row { cols, time, hunt, score, os, technique, host_id: 0, technique_id: 0, week_hour, file: 0 }
     }
 
     pub fn is_marked(&self) -> bool {
@@ -154,15 +157,19 @@ impl Row {
 
 /// `2026-10-28 14:40:23.000` (or without the fraction, or with a `T`) as seconds since 1970.
 pub fn parse_time(s: &str) -> Option<i64> {
+    // the epoch itself is what an artifact without a date is written with
+    parse_instant(s).filter(|secs| *secs > 0)
+}
+
+/// The same, the epoch and what is before it included: what was written, read.
+pub fn parse_instant(s: &str) -> Option<i64> {
     let t = s.trim().trim_end_matches('Z');
     if t.is_empty() {
         return None;
     }
     for f in ["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%dT%H:%M:%S%.f"] {
         if let Ok(d) = NaiveDateTime::parse_from_str(t, f) {
-            let secs = d.and_utc().timestamp();
-            // the epoch itself is what an artifact without a date is written with
-            return (secs > 0).then_some(secs);
+            return Some(d.and_utc().timestamp());
         }
     }
     None
@@ -243,6 +250,28 @@ impl Timeline {
 
     /// Reads a faramir CSV. A file that is not one (another header) is refused.
     pub fn load(path: &Path) -> Result<Timeline, String> {
+        Ok(Timeline::from_rows(Timeline::read_rows(path)?))
+    }
+
+    /// Reads several faramir CSVs as one timeline (the timelines of a case of
+    /// agentc00pr, one a host): the rows in the order of time, the ones
+    /// without a date first, each knowing the file it came from.
+    pub fn load_many(paths: &[std::path::PathBuf]) -> Result<Timeline, String> {
+        let mut rows = Vec::new();
+        for (i, p) in paths.iter().enumerate() {
+            let mut of_file = Timeline::read_rows(p)?;
+            for r in of_file.iter_mut() {
+                r.file = i as u16;
+            }
+            rows.append(&mut of_file);
+        }
+        if paths.len() > 1 {
+            rows.sort_by_key(|r| r.time.unwrap_or(0));
+        }
+        Ok(Timeline::from_rows(rows))
+    }
+
+    fn read_rows(path: &Path) -> Result<Vec<Row>, String> {
         let mut reader = csv::ReaderBuilder::new().has_headers(true).flexible(true).from_path(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let header = reader.headers().map_err(|e| format!("{}: {e}", path.display()))?.iter().collect::<Vec<_>>().join(",");
         if !csv_out::is_header(&header) {
@@ -258,11 +287,17 @@ impl Timeline {
             }
             rows.push(Row::new(cols));
         }
-        Ok(Timeline::from_rows(rows))
+        Ok(rows)
     }
 
     /// Writes the timeline back, as faramir writes it (the analyst's marks changed).
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        self.save_file(path, None)
+    }
+
+    /// Writes back the rows read from one of the files of [`Timeline::load_many`]
+    /// (`only`: its place among them), or every row.
+    pub fn save_file(&self, path: &Path, only: Option<u16>) -> std::io::Result<()> {
         use std::io::Write;
         let mut tmp = path.as_os_str().to_os_string();
         tmp.push(".tmp");
@@ -270,7 +305,7 @@ impl Timeline {
         {
             let mut w = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
             writeln!(w, "{}", csv_out::HEADER)?;
-            for r in &self.rows {
+            for r in self.rows.iter().filter(|r| only.is_none_or(|f| r.file == f)) {
                 let base: Vec<String> = r.cols[..14].iter().map(|f| csv_out::q(f)).collect();
                 let c = &r.cols;
                 writeln!(w, "{}{}", base.join(","), csv_out::tail(&c[col::HUNT], &c[col::SCORE], &c[col::WHY], &c[col::VERDICT], &c[col::NOTES]))?;
@@ -286,9 +321,9 @@ impl Timeline {
             let mut cols = r.cols.clone();
             cols[col::VERDICT] = verdict.to_string();
             cols[col::NOTES] = notes.to_string();
-            let (host_id, technique_id) = (r.host_id, r.technique_id);
+            let (host_id, technique_id, file) = (r.host_id, r.technique_id, r.file);
             *r = Row::new(cols);
-            (r.host_id, r.technique_id) = (host_id, technique_id);
+            (r.host_id, r.technique_id, r.file) = (host_id, technique_id, file);
             self.marked = self.rows.iter().filter(|r| r.is_marked()).count();
         }
     }
@@ -567,6 +602,61 @@ pub fn top(t: &Timeline, shown: &[u32], n: usize) -> Vec<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Several timelines are read as one, each row knowing its file; a mark
+    /// goes back to the file its row came from, and only there.
+    #[test]
+    fn timelines_opened_together_are_written_back_each_to_its_file() {
+        let dir = std::env::temp_dir().join(format!("faramir_ui_many_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let line = |time: &str, host: &str, cmd: &str| format!("{time},{host},windows:persistence:registry_run_key,0,live,alice,,,,,,,{cmd},HKLM,habitual,0,,,");
+        let (a, b) = (dir.join("a.csv"), dir.join("b.csv"));
+        std::fs::write(&a, format!("{}\n{}\n{}\n", csv_out::HEADER, line("2026-01-03 00:00:00.000", "A", "a2.exe"), line("", "A", "a0.exe"))).unwrap();
+        std::fs::write(&b, format!("{}\n{}\n", csv_out::HEADER, line("2026-01-02 00:00:00.000", "B", "b1.exe"))).unwrap();
+        let mut t = Timeline::load_many(&[a.clone(), b.clone()]).unwrap();
+        // in the order of time, what has no date first
+        let order: Vec<(&str, u16)> = t.rows.iter().map(|r| (r.cols[col::COMMAND].as_str(), r.file)).collect();
+        assert_eq!(order, vec![("a0.exe", 0), ("b1.exe", 1), ("a2.exe", 0)]);
+        assert_eq!(t.hosts.len(), 2);
+        // the row of B is marked: b.csv has the mark, a.csv is as it was
+        let before = std::fs::read_to_string(&a).unwrap();
+        t.mark(1, "confirmed", "seen");
+        assert_eq!(t.rows[1].file, 1, "a marked row still knows its file");
+        t.save_file(&b, Some(1)).unwrap();
+        let back = Timeline::load(&b).unwrap();
+        assert_eq!((back.rows.len(), back.rows[0].cols[col::VERDICT].as_str(), back.rows[0].cols[col::NOTES].as_str()), (1, "confirmed", "seen"));
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), before);
+        // one of them is no timeline: said, nothing opened
+        std::fs::write(dir.join("c.csv"), "x,y\n1,2\n").unwrap();
+        assert!(Timeline::load_many(&[a.clone(), dir.join("c.csv")]).unwrap_err().contains("not a faramir timeline"));
+        // the epoch is read as written, and is no date of a row
+        assert_eq!((parse_instant("1970-01-01 00:00:00.000"), parse_time("1970-01-01 00:00:00.000")), (Some(0), None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A command that starts like a formula is kept as text in the file and shown, searched and
+    /// named to agentc00pr as it was in the evidence; saving does not add a quote each time.
+    #[test]
+    fn a_formula_is_read_as_it_was_and_saved_as_text_again() {
+        let dir = std::env::temp_dir().join(format!("faramir_ui_formula_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("t.csv");
+        let row = "2026-01-03 00:00:00.000,A,windows:persistence:registry_run_key,0,live,alice,,,,,,,'-enc ZQBj,HKLM,habitual,0,,,";
+        std::fs::write(&f, format!("{}\n{row}\n", csv_out::HEADER)).unwrap();
+        let mut t = Timeline::load(&f).unwrap();
+        assert_eq!(t.rows[0].cols[col::COMMAND], "-enc ZQBj");
+        assert_eq!(crate::ui::agent::event_of_row(&t.rows[0]).as_deref(), Some("2026-01-03 00:00:00.000,alice,,A,windows:persistence:registry_run_key,-enc ZQBj"));
+        for _ in 0..2 {
+            t.mark(0, "confirmed", "");
+            t.save_file(&f, None).unwrap();
+            t = Timeline::load(&f).unwrap();
+        }
+        assert!(std::fs::read_to_string(&f).unwrap().contains(",'-enc ZQBj,HKLM,"));
+        assert_eq!(t.rows[0].cols[col::COMMAND], "-enc ZQBj");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_word_is_found_whatever_the_case_of_the_row() {

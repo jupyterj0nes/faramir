@@ -250,6 +250,36 @@ fn the_window_is_asked_of_a_build_that_has_none() {
     assert!(err.contains("ERR_CASE_UI_UNAVAILABLE") && err.contains("--features ui"), "{err}");
 }
 
+/// What agentc00pr opens the window with is checked before any window opens:
+/// a timeline is for the window and not for a case, and a row badly named is said.
+#[test]
+fn the_options_agentc00pr_opens_the_window_with_are_checked() {
+    let (code, _, err) = run(&["--ui-timeline", "x.csv"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("--ui"), "{err}");
+    let (code, _, err) = run(&["--ui", "--case", "c", "--ui-timeline", "x.csv"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("cannot be used with"), "{err}");
+    let (code, _, err) = run(&["--ui-event", ",,,DC01"]);
+    assert_eq!(code, 2, "{err}");
+    let (_, help, _) = run(&["--help"]);
+    for said in ["--ui-timeline <CSV>", "--ui-event <TIME,USER,ORIGIN,HOST[,ARTIFACT[,COMMAND]]>", "--ui-events-file <FILE>", "--ui-agentc00pr"] {
+        assert!(help.contains(said), "--help does not say {said}");
+    }
+}
+
+/// A row named in a way that names nothing is refused, with what a name is.
+#[cfg(feature = "ui")]
+#[test]
+fn a_row_badly_named_to_the_window_is_refused() {
+    let (code, _, err) = run(&["--ui", "--ui-event", "nope"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("TIME,USER,ORIGIN,HOST"), "{err}");
+    let (code, _, err) = run(&["--ui", "--ui-events-file", "no/such/rows.txt"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("--ui-events-file"), "{err}");
+}
+
 /// A file that is carved says so as it starts and as it ends: it is what the
 /// window shows a disk being carved from.
 #[test]

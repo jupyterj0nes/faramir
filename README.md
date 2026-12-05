@@ -3,7 +3,7 @@
 <p align="center">
 <img src="https://img.shields.io/badge/Rust-stable-orange?logo=rust" alt="Rust">
 <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-blue" alt="Platform">
-<img src="https://img.shields.io/badge/tests-1263%20passing-brightgreen" alt="Tests">
+<img src="https://img.shields.io/badge/tests-1276%20passing-brightgreen" alt="Tests">
 <img src="https://img.shields.io/badge/license-AGPL--3.0-lightgrey" alt="License">
 </p>
 
@@ -209,6 +209,8 @@ faramir --ui --case acme --ui-view explorer    # open on a view: overview, chron
 faramir --ui --case acme --ui-host DC01        # the explorer, on that host
 faramir --ui --case acme --ui-host DC01 --ui-technique "windows service"   # with that technique as a list
 faramir --ui --case acme --ui-tour             # the window shows itself and closes (a recording, a presentation)
+faramir --ui --ui-timeline DC01.csv --ui-timeline WEB01.csv    # timelines written before, without a case
+faramir --ui --case acme --ui-event ",,,DC01,windows:persistence:windows_service"   # only the rows named
 ```
 
 Drop disk images, triage packages or folders on the window: a case is made of them, and a new one asks once how it is hunted, with every option explained (the date the investigation starts from, carving, clean hosts, alpha). Evidence dropped on an open case is added to it; only the new pieces are read.
@@ -225,6 +227,19 @@ While a run goes on the window shows what faramir is doing: a disk being carved,
 Keys: `Ctrl+F` searches, `1` to `4` change view, the arrows and `PgUp` / `PgDn` move through the rows, `N` goes to the next row the hunt flagged, `Esc` closes the row and then clears the filter, `F1` lists them all. A right click on a row copies its command, narrows to its host, its technique or the hour around it, and marks it.
 
 A filter can be kept as a view under a name, next to the usual questions (what the hunt flagged, significant only, no longer on the live system, what you marked), and the case has its notes. Views, notes and how the window was left live in the case file; a run leaves them, and any key it does not know, as they were.
+
+**Both ways with agentc00pr.** agentc00pr is the case workbench of the family: the same evidence through every tool, one timeline of them all. From this window, **agentc00pr** (top right; `--ui-agentc00pr` opens the window on it) takes the timeline into a case of it, a new one or one it has, and opens its window there; **in agentc00pr**, in the detail of a row and over the table for the rows shown, opens it on those rows alone, next to what the other tools say of the same host. A case of faramir remembers the case of agentc00pr it was taken to (its `agentc00pr` key), so the next row goes straight there. From agentc00pr, a right click on a row of persistence opens this window on the timelines of its case, on exactly the rows picked or with the explorer on the row's host. All of it is command lines, and can be typed:
+
+```bash
+# what the window runs to take a timeline to agentc00pr and show rows there
+agentc00pr --case D:\cases\acme --new-case acme --add acme.csv --scan
+agentc00pr --case D:\cases\acme --panel investigate --load-all --events-file rows.txt
+# what agentc00pr runs to show rows here
+faramir --ui --ui-timeline DC01.faramir.csv --ui-timeline WEB01.faramir.csv --ui-events-file rows.txt
+faramir --ui --ui-timeline DC01.faramir.csv --ui-view explorer --ui-host DC01
+```
+
+A row is named the same way in both directions, one a line of the file or one an `--ui-event` (`--event` in agentc00pr): `TIME,USER,ORIGIN,HOST,ARTIFACT,COMMAND`. An empty field is not asked about, the host is taken short or fully qualified, the command is everything after the fifth comma. The first four fields are how agentc00pr and masstin name a connection to each other; a persistence entry has no origin, and has its artifact and its command instead. `--ui-timeline` opens timelines without a case (several are read as one; a verdict or a note goes back to the file its row came from), and one that is the timeline of a case opens that case. agentc00pr is looked for where it said it is when it opened the window, then next to faramir, then on the `PATH`.
 
 The window does nothing the command line cannot: each run is `faramir --case …` in a process of its own, so evidence that exhausts the memory ends that run and not the window, and Stop ends it. The case's CSV is the same 19 columns the other tools open.
 

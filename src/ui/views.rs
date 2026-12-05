@@ -46,7 +46,7 @@ fn fact(ui: &mut Ui, name: &str, name_width: f32, value: impl FnOnce(&mut Ui)) {
 }
 
 /// The button of what the window is waiting for the analyst to do.
-fn primary(ui: &mut Ui, text: &str, time: f64, alive: bool) -> bool {
+pub(super) fn primary(ui: &mut Ui, text: &str, time: f64, alive: bool) -> bool {
     let galley = ui.painter().layout_no_wrap(text.to_string(), theme::font(13.5), theme::BG_DEEP);
     let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 34.0, 32.0), Sense::click());
     let p = ui.painter();
@@ -63,7 +63,7 @@ fn primary(ui: &mut Ui, text: &str, time: f64, alive: bool) -> bool {
     resp.clicked()
 }
 
-fn ghost(ui: &mut Ui, text: &str) -> egui::Response {
+pub(super) fn ghost(ui: &mut Ui, text: &str) -> egui::Response {
     ui.add(egui::Button::new(RichText::new(text).color(theme::SILVER)).fill(tint(theme::CARD_HI, 0.85)).stroke(Stroke::new(1.0, theme::BORDER)).corner_radius(8))
 }
 
@@ -80,6 +80,8 @@ fn chip(ui: &mut Ui, text: &str, on: bool, color: Color32) -> bool {
 }
 
 // ───────────────────────────── the bar at the top ─────────────────────────────
+
+const AGENT_HINT: &str = "On to agentc00pr, the case workbench of the family: this timeline into a case of it, next to what the other tools say of the same evidence. A row is taken there from its detail, the rows shown from the bar over the table.";
 
 pub(super) fn header(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
     egui::Panel::top("header").exact_size(62.0).resizable(false).show_separator_line(false).frame(egui::Frame::new().fill(tint(theme::BG_DEEP, 0.62)).inner_margin(egui::Margin::symmetric(16, 10))).show(ui, |ui| {
@@ -101,11 +103,13 @@ pub(super) fn header(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.add_space(2.0);
                 ui.label(RichText::new("F A R A M I R").font(theme::display(17.0)).color(theme::MOON));
-                let sub = match (&app.case_path, &app.case) {
+                let sub = match (&app.case_path, app.loose.as_slice()) {
                     (Some(p), _) => p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
+                    (None, [one]) => one.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
+                    (None, [_, ..]) => format!("{} timelines, no case", app.loose.len()),
                     _ => "persistence hunting".to_string(),
                 };
-                ui.label(RichText::new(sub).font(theme::font(11.5)).color(if app.case_path.is_some() { theme::ACCENT } else { theme::DIM }));
+                ui.label(RichText::new(sub).font(theme::font(11.5)).color(if app.case_path.is_some() || !app.loose.is_empty() { theme::ACCENT } else { theme::DIM }));
             });
             ui.add_space(26.0);
             if !app.timeline.rows.is_empty() {
@@ -182,8 +186,26 @@ pub(super) fn header(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                     if app.case.is_some() && ghost(ui, "Show timeline file").on_hover_text("The CSV of the case, in its folder. It is the file agentc00pr and the other tools open.").clicked() {
                         actions.push(Action::Reveal);
                     }
+                    if app.case.is_some() && !app.timeline.rows.is_empty() && ghost(ui, "agentc00pr").on_hover_text(AGENT_HINT).clicked() {
+                        actions.push(Action::OpenAgent);
+                    }
                     if ghost(ui, "Open case").clicked() {
                         actions.push(Action::OpenCaseDialog);
+                    }
+                } else if !app.loose.is_empty() {
+                    if ghost(ui, "agentc00pr").on_hover_text(AGENT_HINT).clicked() {
+                        actions.push(Action::OpenAgent);
+                    }
+                    if ghost(ui, "Open case").clicked() {
+                        actions.push(Action::OpenCaseDialog);
+                    }
+                    // timelines opened by themselves have no evidence panel: the way to a case is here
+                    const NEW_CASE: &str = "Starts a case with this evidence: faramir asks where to keep it and reads it. The timelines open now stay as they are, in their files.";
+                    if ghost(ui, "Add a folder…").on_hover_text(NEW_CASE).clicked() {
+                        actions.push(Action::AddFolderDialog);
+                    }
+                    if ghost(ui, "Add files…").on_hover_text(NEW_CASE).clicked() {
+                        actions.push(Action::AddFilesDialog);
                     }
                 }
             });
@@ -208,6 +230,7 @@ pub(super) fn status(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                         last.map(|l| l.faramir.as_str()).unwrap_or("?")
                     )
                 }
+                _ if !app.loose.is_empty() => format!("{} timeline(s) opened without a case · {} row(s) · a mark is written to the file its row came from", app.loose.len(), thousands(app.timeline.rows.len() as u64)),
                 _ if app.case_path.is_some() => "a new case: not analysed yet".to_string(),
                 _ => "no case open".to_string(),
             };
@@ -471,7 +494,7 @@ pub(super) fn filter_bar(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 7.0;
         let before = app.filter.text.clone();
-        let search = ui.add(egui::TextEdit::singleline(&mut app.filter.text).hint_text("Search every column…  (Ctrl+F)").desired_width(250.0));
+        let search = ui.add(egui::TextEdit::singleline(&mut app.filter.text).hint_text("Search every column…  (Ctrl+F)").desired_width(if app.named.is_empty() { 250.0 } else { 200.0 }));
         if std::mem::take(&mut app.focus_search) {
             search.request_focus();
         }
@@ -515,9 +538,17 @@ pub(super) fn filter_bar(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) 
                 app.refilter();
             }
         }
+        if !app.named.is_empty() && chip(ui, &format!("{} named  ×", app.named.len()), true, theme::GOLD) {
+            actions.push(Action::ClearNamed);
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if !app.filter.is_empty() && ghost(ui, "Clear").clicked() {
+            if (!app.filter.is_empty() || !app.named.is_empty()) && ghost(ui, "Clear").clicked() {
                 actions.push(Action::ClearFilter);
+            }
+            // the rows shown, when they are a choice and not the whole timeline
+            let some = !app.shown.is_empty() && app.shown.len() < app.timeline.rows.len() && app.shown.len() <= super::agent::MOST_ROWS;
+            if some && ghost(ui, "in agentc00pr").on_hover_text(format!("The {} row(s) shown, in agentc00pr's window: the case this timeline is in, on them alone, next to what the other tools say of the same hosts. Offered for up to {} rows.", app.shown.len(), super::agent::MOST_ROWS)).clicked() {
+                actions.push(Action::ToAgent(app.shown.clone()));
             }
             if app.view == View::Timeline && chip(ui, "highest score first", app.by_score, theme::EMBER) {
                 actions.push(Action::ToggleOrder);
@@ -894,6 +925,9 @@ fn detail(app: &mut App, ui: &mut Ui, row: u32, actions: &mut Vec<Action>) {
                 ui.label(RichText::new(&r.technique).font(theme::font(16.0)).color(theme::TEXT).strong());
                 if ui.add(egui::Label::new(RichText::new("copy command").font(theme::font(11.0)).color(theme::ACCENT)).sense(Sense::click())).on_hover_text("The command line of this row, to the clipboard.").clicked() {
                     actions.push(Action::Copy(r.cols[col::COMMAND].clone(), "command"));
+                }
+                if ui.add(egui::Label::new(RichText::new("in agentc00pr").font(theme::font(11.0)).color(theme::ACCENT)).sense(Sense::click())).on_hover_text("This row in agentc00pr's window: the case this timeline is in, on this row alone, next to what the other tools say of the host. A timeline that is in no case yet is taken to one first.").clicked() {
+                    actions.push(Action::ToAgent(vec![row]));
                 }
                 ui.label(RichText::new(format!("· {} · {}", r.cols[col::HOST], r.cols[col::STATE])).color(theme::DIM));
                 if r.hunt != Hunt::None {

@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### A timeline a spreadsheet does not run
+
+- **Formulas are written as text.** Most of what a timeline holds was written by whoever was on the host: a Run value, the name of a service, the command of a task. A value that starts like a formula (`=`, `+`, `-`, `@`, a tab, a carriage return) was written as it was, and Excel, LibreOffice or Google Sheets would evaluate it when the timeline was opened. It now has a `'` in front, which makes the cell text. faramir takes it off when it reads a timeline of its own (`--carry-marks`, `--known-good`, the window), so marks, clean hosts and the rows named to agentc00pr are as before; another tool reading the CSV sees the `'` on those cells. By Alejandro Gamboa (@Alexgpsec), #1.
+- With timelines open without a case, the window has `Add files…` and `Add a folder…` beside `Open case`: evidence starts a case from there, as dropping it on the window does.
+
+### Both ways with agentc00pr
+
+- **On to agentc00pr.** The window takes the timeline of the case into a case of agentc00pr, a new one or one it has (the button `agentc00pr`, top right), and opens agentc00pr's window there. `in agentc00pr`, in the detail of a row and over the table for the rows shown, opens it on those rows alone. The case of faramir remembers the case of agentc00pr it was taken to (its `agentc00pr` key): the next row goes straight there. Everything is done with agentc00pr's own command line, which the dialog writes out.
+- **Back from agentc00pr.** `--ui-timeline CSV` (repeatable) opens the window on timelines written before, without a case: several are read as one, and a verdict or a note is written to the file its row came from. One that is the timeline of a case opens that case. It is how agentc00pr opens this window on the timelines of its own case.
+- **Rows named from outside.** `--ui-event TIME,USER,ORIGIN,HOST[,ARTIFACT[,COMMAND]]` and `--ui-events-file FILE` open the window showing only the rows named, in the table; one row found opens its detail. The first four fields are the ones agentc00pr and masstin name a connection with; a persistence entry adds its artifact and its command. The chip "named" over the table brings the other rows back.
+
 ## 0.6.1 (2026-12-04)
 
 ### The explorer writes out what a host has

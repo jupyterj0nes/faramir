@@ -276,6 +276,18 @@ struct Args {
     #[arg(long = "ui-technique", value_name = "TECHNIQUE", requires = "ui_host", help_heading = "Window")]
     ui_technique: Option<String>,
 
+    /// With --ui: open the window on a timeline written before (a faramir CSV), without a case. Repeatable: several timelines are read as one, which is how agentc00pr opens this window on the timelines of its case, one a host. Nothing is read from any evidence; a verdict or a note is written to the file its row came from. One timeline that is the timeline of a case (`x.csv` beside `x.faramir`) opens that case
+    #[arg(long = "ui-timeline", value_name = "CSV", requires = "ui", conflicts_with_all = ["case", "file", "directory"], help_heading = "Window")]
+    ui_timeline: Vec<PathBuf>,
+
+    /// With --ui: open showing only the rows named this way, in the table; one row found opens its detail. Repeatable. A row is named as agentc00pr and masstin name rows to each other, `TIME,USER,ORIGIN,HOST`, with two more fields for a row of persistence: `TIME,USER,ORIGIN,HOST,ARTIFACT,COMMAND`. An empty field is not asked about; the time is UTC to the second (`2026-10-28 14:40:23`, what follows the second is not looked at); the host in any case, short or fully qualified; the command is everything after the fifth comma, whole. ORIGIN is not looked at (a persistence entry has none). `--ui-event ",,,DC01,windows:persistence:windows_service"` shows the services of DC01. It is how agentc00pr shows here the rows picked in its table; in the window, the chip "named" over the table brings the other rows back
+    #[arg(long = "ui-event", value_name = "TIME,USER,ORIGIN,HOST[,ARTIFACT[,COMMAND]]", requires = "ui", help_heading = "Window")]
+    ui_event: Vec<String>,
+
+    /// With --ui: a file with one --ui-event a line (empty lines and lines starting with # are skipped), for a selection too long for a command line
+    #[arg(long = "ui-events-file", value_name = "FILE", requires = "ui", help_heading = "Window")]
+    ui_events_file: Option<PathBuf>,
+
     /// With --ui: show what the window shows while faramir works, with no run going on: `carve` (a disk being carved), `hunt` (the rows being hunted) or `found` (what the hunt found, as it is said when a run ends). For a presentation, and for checking the window
     #[arg(long = "ui-demo", value_name = "WHAT", value_parser = ["carve", "hunt", "found"], help_heading = "Window")]
     ui_demo: Option<String>,
@@ -315,6 +327,10 @@ struct Args {
     /// With --ui: open with the notes of the case shown
     #[arg(long = "ui-notes", help_heading = "Window")]
     ui_notes: bool,
+
+    /// With --ui: open with the dialog "On to agentc00pr" shown: the timeline open in the window, the case of agentc00pr it goes into (a new one, or one agentc00pr has), and the command lines that do it. In the window: the button agentc00pr, top right
+    #[arg(long = "ui-agentc00pr", requires = "ui", help_heading = "Window")]
+    ui_agentc00pr: bool,
 
     /// With --ui: open with the About box shown (what draws the window, what the last things took, the keys)
     #[arg(long = "ui-about", help_heading = "Window")]
@@ -1199,8 +1215,17 @@ fn main() -> Result<()> {
     if args.ui {
         #[cfg(feature = "ui")]
         {
+            let events = match faramir::ui::agent::named_rows(&args.ui_event, args.ui_events_file.as_deref()) {
+                Ok(e) => e,
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(2);
+                }
+            };
             let start = faramir::ui::StartOptions {
                 case: args.case.clone(),
+                timelines: args.ui_timeline.clone(),
+                events,
                 view: args.ui_view.clone(),
                 host: args.ui_host.clone(),
                 technique: args.ui_technique.clone(),
@@ -1215,6 +1240,7 @@ fn main() -> Result<()> {
                 options: args.ui_options,
                 notes: args.ui_notes,
                 about: args.ui_about,
+                agent: args.ui_agentc00pr,
                 bench: args.ui_bench,
                 add: args.directory.iter().map(|d| (d.clone(), true)).chain(args.file.iter().map(|f| (f.clone(), false))).collect(),
                 analyse: args.ui_analyse,
