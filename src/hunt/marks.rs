@@ -74,12 +74,13 @@ impl Marks {
             };
             let mut loaded = 0usize;
             for rec in records.flatten() {
-                let v = rec.get(vi).unwrap_or("");
-                let n = rec.get(ni).unwrap_or("");
+                let v = crate::csv_out::undefuse(rec.get(vi).unwrap_or(""));
+                let n = crate::csv_out::undefuse(rec.get(ni).unwrap_or(""));
                 if v.is_empty() && n.is_empty() {
                     continue;
                 }
-                let base: Vec<&str> = rec.iter().take(BASE_COLUMNS.len()).collect();
+                // the hash is over the values as they were in the evidence, not as the CSV escapes them
+                let base: Vec<&str> = rec.iter().take(BASE_COLUMNS.len()).map(crate::csv_out::undefuse).collect();
                 if base.len() < BASE_COLUMNS.len() {
                     continue;
                 }

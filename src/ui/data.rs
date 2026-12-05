@@ -253,7 +253,8 @@ impl Timeline {
             let rec = rec.map_err(|e| format!("{}: {e}", path.display()))?;
             let mut cols: [String; COLUMNS] = Default::default();
             for (i, f) in rec.iter().take(COLUMNS).enumerate() {
-                cols[i] = f.to_string();
+                // (save() escapes again: reading the escaped value would add a `'` on every save)
+                cols[i] = csv_out::undefuse(f).to_string();
             }
             rows.push(Row::new(cols));
         }
