@@ -1,0 +1,79 @@
+[← faramir](../README.md)
+
+# Detected techniques
+
+## Windows
+
+| Area | Action | What is read | MITRE |
+|---|---|---|---|
+| **Autostart keys** | `get-run` `get-run-once` `get-run-ex` `get-run-once-ex` | HKLM + Wow6432Node + every HKCU / DEFAULT profile | T1547.001 |
+| | `get-startup-programs` | Files in Startup folders | T1547.001 |
+| | `get-active-setup` | Active Setup `StubPath` (HKLM, Wow6432Node, HKCU) | T1547.014 |
+| | `get-screensaver` | `SCRNSAVE.EXE` per user | T1546.002 |
+| | `get-explorer-load` | `Windows\Load` and `Windows\Run` | T1547 |
+| | `get-cmd-autorun` | Command Processor `AutoRun` | T1546 |
+| | `get-terminal-profile-start-on-user-login` | Windows Terminal `startOnUserLogin` | T1547 |
+| | `get-power-shell-profiles` | Every `*profile.ps1` | T1546.013 |
+| **Logon** | `get-winlogon-userinit` `get-winlogon-shell` `get-winlogon-mp-notify` | Winlogon in HKLM and HKCU | T1547.004 |
+| | `get-user-init-mpr-script` | `UserInitMprLogonScript` | T1037.001 |
+| | `get-lsa-packages` | Authentication / Security / Notification packages, OSConfig; defaults filtered | T1547.002, T1556.002 |
+| **Services & tasks** | `get-windows-services` | `ImagePath` of every service in the active ControlSet | T1543.003 |
+| | `get-service-dlls` | `ServiceDll` on the service and its `Parameters` | T1543.003 |
+| | `get-scheduled-tasks` | TaskCache registry + task XML on disk | T1053.005 |
+| | `get-wmi-subscriptions` | WMI repository (`OBJECTS.DATA`): what a `CommandLineEventConsumer` or an `ActiveScriptEventConsumer` runs and the query that starts it; consumers nothing binds; subscriptions deleted and still in an old page | T1546.003 |
+| | `get-boot-execute` | `BootExecute`, `SetupExecute` (defaults filtered) | T1542.003 |
+| **DLL hijacks** | `get-app-init-dlls` | `AppInit_DLLs` honouring `LoadAppInit_DLLs`, Wow6432Node | T1546.010 |
+| | `get-app-cert-dlls` | `AppCertDlls` | T1546.009 |
+| | `get-app-paths` | App Paths default values (HKLM, Wow6432Node, HKCU) | T1546 |
+| | `get-gp-extension-dlls` | Group Policy extension `DllName` | T1547 |
+| | `get-chm-helper-dll` | HtmlHelp Author `Location` | T1546 |
+| | `get-hh-ctrl-hijacking` | hhctrl.ocx CLSID in SOFTWARE, Wow6432Node, NTUSER, UsrClass | T1546.015 |
+| | `get-com-hijacking` | `InprocServer32` / `LocalServer32` under HKCU Classes and UsrClass | T1546.015 |
+| | `get-nldp-dll-override-path` | NLDP stemmer / word-breaker override | T1546 |
+| | `get-print-monitors` | Print monitor DLLs (standard ones filtered) | T1547.010 |
+| | `get-time-providers` | W32Time providers (standard ones filtered) | T1547.003 |
+| | `get-netsh-helper-dlls` | Netsh helpers, Wow6432Node | T1546.007 |
+| **Debugger hooks** | `get-image-file-execution-options` | IFEO `Debugger`, Wow6432Node | T1546.012 |
+| | `get-aedebug` | AeDebug `Debugger` / `ReflectDebugger` | T1546 |
+| | `get-wer-fault-hangs` | WER Hangs debugger (HKLM and HKCU) | T1546 |
+| | `get-silent-process-exit` | `MonitorProcess` | T1546.012 |
+| **Policy and shell** | `get-policies-run` | `Policies\Explorer\Run` (HKLM, Wow6432Node, HKCU) | T1547.001 |
+| | `get-startup-folder-redirect` | `Shell Folders` / `User Shell Folders` pointing the Startup folder somewhere else | T1547.001 |
+| | `get-shell-service-object-delay-load` | `ShellServiceObjectDelayLoad` CLSIDs, resolved to their DLL | T1547 |
+| | `get-shell-extensions` | Browser Helper Objects, ShellExecuteHooks, icon overlays, `shellex` context-menu / property-sheet / copy-hook / drag-drop / column handlers, CLSIDs resolved | T1546.015 |
+| | `get-com-treat-as` | `CLSID\…\TreatAs` redirects | T1546.015 |
+| | `get-file-associations` | `exefile`, `batfile`, `txtfile`, `regfile`, `mscfile`, `ms-settings`, `Folder`… `shell\open\command` that is not the Windows default | T1546.001 |
+| | `get-gpo-scripts` | Group Policy startup / shutdown / logon / logoff scripts in the registry and in `scripts.ini` / `psscripts.ini` | T1037.001 |
+| | `get-office-addins` | Office add-ins with `LoadBehavior`, Outlook add-ins, Excel `OPEN` XLL/XLA entries; ProgID resolved to its DLL | T1137.006 |
+| | `get-browser-extensions` | Force-installed and external extensions from the registry (Chrome, Edge, Brave, Chromium, Firefox), and every extension in Chromium `Preferences` / `Secure Preferences` / manifests and Firefox `extensions.json`, with origin (store, policy, unpacked, sideloaded), install time and risky permissions | T1176 |
+| **Logon and credentials** | `get-security-providers` | `SecurityProviders` SSP DLLs beyond the defaults | T1547.005 |
+| | `get-winlogon-notify` | `Winlogon\Notify` packages | T1547.004 |
+| | `get-network-providers` | `NetworkProvider\Order` and each provider's DLL (credential interception) | T1556.008 |
+| | `get-credential-providers` | Credential providers, filters and PLAP providers whose DLL is not a Microsoft one | T1556 |
+| | `get-terminal-server-programs` | RDP `InitialProgram`, `StartupPrograms` | T1547 |
+| | `get-cor-profiler` | `COR_PROFILER` / `CORECLR_PROFILER` in the user and machine environment | T1574.012 |
+| | `get-service-failure-command` | `FailureCommand` of every service | T1543.003 |
+| | `get-safe-boot-alternate-shell` | SafeBoot `AlternateShell` | T1547 |
+| **Removed** | `get-deleted-persistence` | Keys and values recovered from freed hive cells, placed back on their path and matched against the locations above | |
+| | `get-deleted-persistence` | What the transaction logs still carry and the hive no longer has: the earlier data of a value of a persistence location, values and keys that are gone and whose cells were used again | |
+| | *(automatic on images)* | Scheduled tasks, Startup entries and Group Policy scripts deleted from an NTFS volume: read from the `$MFT` record when its content is still there, named from the slack of the folder's index, and dated from the change journal (created, deleted, renamed away); from the log of the file system (`$LogFile`) when the journal does not have them | |
+| | *(automatic on images)* | Items present in a Volume Shadow Copy but gone from the live volume | |
+| | *(`--carve`)* | Every technique above, run on hives carved from the raw bytes of the image and absent from the live registry | |
+| | *(event logs)* | Services installed (events 7045, 4697) and tasks created, updated or deleted (4698, 4702, 4699; 106, 140, 141) that the system no longer has, and WMI consumers bound to a filter (5861; Sysmon 19, 20, 21), read from the logs of the evidence | T1543.003, T1053.005, T1546.003 |
+| | *(`--carve`)* | Services installed (events 7045, 4697), tasks created, updated or deleted (4698, 4702, 4699; 106, 140, 141) and WMI consumers bound to a filter (5861; Sysmon 19, 20, 21), read from event log chunks that are in no log any more | T1543.003, T1053.005, T1546.003 |
+| | *(automatic on ext4 images)* | Linux files deleted or rewritten under the persistence surface, recovered through the jbd2 journal and run through the Linux techniques | |
+
+## Linux
+
+`get-linux-persistence` runs on a disk image with ext4 volumes, a mounted root, a UAC package or any folder with the usual `etc/`, `var/`, `home/` layout.
+
+| Area | Artifacts |
+|---|---|
+| Scheduled | `/etc/crontab`, `cron.d`, user spools, `cron.{hourly,daily,weekly,monthly}`, anacron |
+| systemd | services, timers, sockets, paths, generators |
+| Shell and session | `/etc/profile`, `profile.d`, `bashrc` / `zshrc` / `.profile`, `rc.local`, XDG autostart |
+| Credentials and access | `authorized_keys`, `AuthorizedKeysCommand`, `ForceCommand`, sudoers `NOPASSWD` and `Defaults` overrides, PAM `pam_exec` backdoors, `pam_permit` placed first in a stack or with a stack-ending control (Debian's stock closers are not reported), custom module paths |
+| Kernel and libraries | `ld.so.preload`, `modules-load.d`, `modprobe.d` `install` commands, udev `RUN` actions |
+| Package manager | APT hooks |
+| Live state | processes running a deleted binary, execution from `/tmp` |
+| Browsers | Chromium and Firefox extensions per profile (origin, install time, risky permissions), policy force-installs |

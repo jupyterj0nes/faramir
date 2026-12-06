@@ -5,7 +5,7 @@
 ### A timeline a spreadsheet does not run
 
 - **Formulas are written as text.** Most of what a timeline holds was written by whoever was on the host: a Run value, the name of a service, the command of a task. A value that starts like a formula (`=`, `+`, `-`, `@`, a tab, a carriage return) was written as it was, and Excel, LibreOffice or Google Sheets would evaluate it when the timeline was opened. It now has a `'` in front, which makes the cell text. faramir takes it off when it reads a timeline of its own (`--carry-marks`, `--known-good`, the window), so marks, clean hosts and the rows named to agentc00pr are as before; another tool reading the CSV sees the `'` on those cells. By Alejandro Gamboa (@Alexgpsec), #1.
-- With timelines open without a case, the window has `Add files…` and `Add a folder…` beside `Open case`: evidence starts a case from there, as dropping it on the window does.
+- With timelines open without a case, the window keeps its left panel: the timelines, each with its rows, and under them the box where evidence is dropped, which starts a case as it does in an empty window.
 
 ### Both ways with agentc00pr
 

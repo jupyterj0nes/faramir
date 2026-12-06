@@ -199,14 +199,6 @@ pub(super) fn header(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                     if ghost(ui, "Open case").clicked() {
                         actions.push(Action::OpenCaseDialog);
                     }
-                    // timelines opened by themselves have no evidence panel: the way to a case is here
-                    const NEW_CASE: &str = "Starts a case with this evidence: faramir asks where to keep it and reads it. The timelines open now stay as they are, in their files.";
-                    if ghost(ui, "Add a folder…").on_hover_text(NEW_CASE).clicked() {
-                        actions.push(Action::AddFolderDialog);
-                    }
-                    if ghost(ui, "Add files…").on_hover_text(NEW_CASE).clicked() {
-                        actions.push(Action::AddFilesDialog);
-                    }
                 }
             });
         });
@@ -291,8 +283,7 @@ pub(super) fn evidence(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
             });
         });
         ui.add_space(4.0);
-        let drop_h = 108.0;
-        let list_h = (ui.available_height() - drop_h - 14.0).max(60.0);
+        let list_h = (ui.available_height() - DROP_H - 14.0).max(60.0);
         egui::ScrollArea::vertical().id_salt("evidence_list").auto_shrink([false, false]).max_height(list_h).show(ui, |ui| {
             let w = ui.available_width();
             // the pieces of the case, then what was dropped and is not read yet
@@ -388,25 +379,68 @@ pub(super) fn evidence(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                 resp.on_hover_text(tip);
             }
         });
-        // where evidence is dropped
-        ui.add_space(8.0);
-        let (zone, _) = ui.allocate_exact_size(vec2(ui.available_width(), drop_h - 8.0), Sense::hover());
-        let hovering = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
-        let p = ui.painter();
-        p.rect_filled(zone, 12, tint(theme::ACCENT, if hovering { 0.14 } else { 0.035 }));
-        fx::marching_border(p, zone.shrink(1.5), if app.effects || hovering { app.time } else { 0.0 }, tint(theme::ACCENT, if hovering { 1.0 } else { 0.45 }), 1.4);
-        label(ui, zone.center_top() + vec2(0.0, 22.0), Align2::CENTER_CENTER, "Drop evidence here", 13.5, theme::TEXT);
-        label(ui, zone.center_top() + vec2(0.0, 41.0), Align2::CENTER_CENTER, "images, triage packages, folders", 11.0, theme::DIM);
-        let buttons = Rect::from_center_size(zone.center_bottom() - vec2(0.0, 24.0), vec2(zone.width() - 24.0, 28.0));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(buttons).layout(Layout::left_to_right(Align::Center)), |ui| {
-            let half = (buttons.width() - 8.0) / 2.0;
-            if ui.add_sized([half, 26.0], egui::Button::new(RichText::new("Add files…").color(theme::SILVER)).corner_radius(8)).clicked() {
-                actions.push(Action::AddFilesDialog);
-            }
-            if ui.add_sized([half, 26.0], egui::Button::new(RichText::new("Add a folder…").color(theme::SILVER)).corner_radius(8)).clicked() {
-                actions.push(Action::AddFolderDialog);
+        drop_box(app, ui, actions, DROP_H, "images, triage packages, folders");
+    });
+}
+
+/// The height the box where evidence is dropped takes at the foot of the left panel.
+const DROP_H: f32 = 108.0;
+
+/// Where evidence is dropped: a box with a border that marches, lit while a file is held over
+/// the window, and the two buttons that ask for the same with a dialog.
+fn drop_box(app: &App, ui: &mut Ui, actions: &mut Vec<Action>, height: f32, what: &str) {
+    ui.add_space(8.0);
+    let (zone, _) = ui.allocate_exact_size(vec2(ui.available_width(), height - 8.0), Sense::hover());
+    let hovering = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
+    let p = ui.painter();
+    p.rect_filled(zone, 12, tint(theme::ACCENT, if hovering { 0.14 } else { 0.035 }));
+    fx::marching_border(p, zone.shrink(1.5), if app.effects || hovering { app.time } else { 0.0 }, tint(theme::ACCENT, if hovering { 1.0 } else { 0.45 }), 1.4);
+    label(ui, zone.center_top() + vec2(0.0, 22.0), Align2::CENTER_CENTER, "Drop evidence here", 13.5, theme::TEXT);
+    label(ui, zone.center_top() + vec2(0.0, 41.0), Align2::CENTER_CENTER, what, 11.0, theme::DIM);
+    let buttons = Rect::from_center_size(zone.center_bottom() - vec2(0.0, 24.0), vec2(zone.width() - 24.0, 28.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(buttons).layout(Layout::left_to_right(Align::Center)), |ui| {
+        let half = (buttons.width() - 8.0) / 2.0;
+        if ui.add_sized([half, 26.0], egui::Button::new(RichText::new("Add files…").color(theme::SILVER)).corner_radius(8)).clicked() {
+            actions.push(Action::AddFilesDialog);
+        }
+        if ui.add_sized([half, 26.0], egui::Button::new(RichText::new("Add a folder…").color(theme::SILVER)).corner_radius(8)).clicked() {
+            actions.push(Action::AddFolderDialog);
+        }
+    });
+}
+
+/// Timelines opened without a case: the files, each with its rows, and the box where evidence
+/// is dropped to start a case, as the panel of a case has it.
+pub(super) fn timelines(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
+    egui::Panel::left("timelines").exact_size(312.0).resizable(false).show_separator_line(false).frame(egui::Frame::new().fill(tint(theme::PANEL, 0.74)).inner_margin(egui::Margin { left: 14, right: 12, top: 14, bottom: 10 })).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("TIMELINES").font(theme::font(11.0)).color(theme::DIM));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(RichText::new("no case").font(theme::font(11.0)).color(theme::FAINT));
+            });
+        });
+        ui.add_space(4.0);
+        let list_h = (ui.available_height() - DROP_H - 14.0).max(60.0);
+        egui::ScrollArea::vertical().id_salt("timeline_list").auto_shrink([false, false]).max_height(list_h).show(ui, |ui| {
+            let w = ui.available_width();
+            for (n, path) in app.loose.iter().enumerate() {
+                let name = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| path.display().to_string());
+                let rows = app.loose_rows.get(n).copied().unwrap_or(0);
+                let (rect, resp) = ui.allocate_exact_size(vec2(w, 60.0), Sense::hover());
+                let p = ui.painter();
+                let body = rect.shrink2(vec2(0.0, 3.0));
+                p.rect_filled(body, 10, tint(if resp.hovered() { theme::CARD_HI } else { theme::CARD }, 0.92));
+                p.rect_stroke(body, 10, Stroke::new(1.0, theme::BORDER_SOFT), egui::StrokeKind::Inside);
+                p.rect_filled(Rect::from_min_max(body.left_top() + vec2(0.0, 10.0), body.left_bottom() + vec2(3.0, -10.0)), 2, theme::MOSS);
+                let path_text = path.display().to_string();
+                kind_glyph(ui, pos2(body.left() + 26.0, body.center().y), &path_text, false, tint(theme::MOSS, 0.9));
+                let text_clip = Rect::from_min_max(pos2(body.left() + 48.0, body.top()), pos2(body.right() - 10.0, body.bottom()));
+                clipped(ui, text_clip, pos2(text_clip.left(), body.top() + 17.0), Align2::LEFT_CENTER, &name, theme::font(13.0), theme::TEXT);
+                clipped(ui, text_clip, pos2(text_clip.left(), body.top() + 36.0), Align2::LEFT_CENTER, &format!("{} row(s) · marks are written to it", thousands(rows as u64)), theme::font(11.0), tint(theme::MOSS, 0.95));
+                resp.on_hover_text(path_text);
             }
         });
+        drop_box(app, ui, actions, DROP_H, "starts a case: these timelines stay as they are");
     });
 }
 

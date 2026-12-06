@@ -196,6 +196,8 @@ pub struct App {
     pub(crate) case: Option<Case>,
     /// Timelines opened without a case: what agentc00pr opens this window on.
     pub(crate) loose: Vec<PathBuf>,
+    /// How many rows each of them gave, in the same order.
+    pub(crate) loose_rows: Vec<usize>,
     /// The rows named from outside: only they are shown, until cleared.
     pub(crate) named: Vec<agent::Named>,
     /// The dialog "On to agentc00pr", when open.
@@ -289,6 +291,7 @@ impl App {
             case_path: None,
             case: None,
             loose: Vec::new(),
+            loose_rows: Vec::new(),
             named: start.events,
             agent: None,
             timeline: Timeline::default(),
@@ -513,6 +516,7 @@ impl App {
         let clock = std::time::Instant::now();
         match Timeline::load_many(&paths) {
             Ok(t) => {
+                self.loose_rows = (0..paths.len()).map(|n| t.rows.iter().filter(|r| r.file as usize == n).count()).collect();
                 self.timeline = t;
                 self.loose = paths;
             }
@@ -1268,6 +1272,8 @@ impl App {
         views::status(self, ui, &mut actions);
         if self.case_path.is_some() {
             views::evidence(self, ui, &mut actions);
+        } else if !self.loose.is_empty() {
+            views::timelines(self, ui, &mut actions);
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::TRANSPARENT).inner_margin(egui::Margin { left: 10, right: 16, top: 10, bottom: 8 })).show(ui, |ui| {
             let area = ui.max_rect();

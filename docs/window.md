@@ -1,0 +1,47 @@
+[← faramir](../README.md)
+
+# The window
+
+```bash
+faramir --ui                                   # or a double click on Windows
+faramir --ui --case acme                       # open a case
+faramir --ui --case acme -f DC01-triage.zip    # open it with one more piece of evidence waiting
+faramir --ui --case acme --ui-view explorer    # open on a view: overview, chronicle, explorer, timeline
+faramir --ui --case acme --ui-host DC01        # the explorer, on that host
+faramir --ui --case acme --ui-host DC01 --ui-technique "windows service"   # with that technique as a list
+faramir --ui --case acme --ui-tour             # the window shows itself and closes (a recording, a presentation)
+faramir --ui --ui-timeline DC01.csv --ui-timeline WEB01.csv    # timelines written before, without a case
+faramir --ui --case acme --ui-event ",,,DC01,windows:persistence:windows_service"   # only the rows named
+```
+
+Drop disk images, triage packages or folders on the window: a case is made of them, and a new one asks once how it is hunted, with every option explained (the date the investigation starts from, carving, clean hosts, alpha). Evidence dropped on an open case is added to it; only the new pieces are read.
+
+- **Overview.** What the hunt found, in figures; persistence over time, with the baseline date marked; the states as a ring; techniques and hosts; host by technique for what was flagged; the days and hours persistence is written; the scores; and the rows to read first. Every chart is a filter: click a bar, a host, a cell, or drag over a span of time.
+- **Chronicle.** The rows over time, one lane a host. What the hunt let pass is a faint band, taller where there is more of it; what it flagged is a mark of its own: point at it to read it, click it to open its row. The wheel goes closer or farther around the pointer, a drag moves along, a double click shows the whole case again; the date the case is investigated from is a line down the lanes.
+- **Explorer.** The hosts of the case as a map: each a ring of its rows by state, those with something flagged at the heart and glowing, and a thread between two hosts that have the same flagged entry. Click a host and everything that persists on it is written out, a tile a technique: its name, how many entries it has and of what state, and the entries themselves with their score and their command, every flagged one first. The techniques with something flagged come first, so the host is read at a glance, with nothing to point at. Click the name of a tile and the technique opens as a list of everything it has (score, state, date, user, command). The left and right arrows go to the next host, `Esc` closes the technique and then goes back to the map, a click on an entry opens its row. It has nothing the timeline does not have: it is the case as a picture, made to be shown.
+- **Timeline.** The rows with their state and score, a search over every column, the highest scores first if you ask, and the detail of a row: its command, where it was read from, why it was flagged. Your verdict (`suspicious`, `confirmed`, `benign`) and notes are written into the CSV and carried onto the next timeline.
+
+**What was carved has a colour of its own.** A row that came back from the raw bytes of a disk (`carved`) is written in frost, a pale blue no state of the hunt has: in the table (its state, and a line down the right edge of the row), in the tiles and the lists of the explorer (the entry, a `carved` tag, and how many each technique has), in the chronicle (a ring around its mark) and on the map, where a host with something carved wears a broken ring of it. What is not on the live system for another reason (deleted, an older copy, a log) stays violet.
+
+While a run goes on the window shows what faramir is doing: a disk being carved, block by block, with the pieces it turns up going to the hive they are put back in (a band at the bottom when the case already has rows, so they can still be read), the rows being hunted, and, as the run ends, what the hunt found. `--ui-demo carve|hunt|found` shows each with no run going on. All of it stops with the motion switch, bottom right.
+
+Keys: `Ctrl+F` searches, `1` to `4` change view, the arrows and `PgUp` / `PgDn` move through the rows, `N` goes to the next row the hunt flagged, `Esc` closes the row and then clears the filter, `F1` lists them all. A right click on a row copies its command, narrows to its host, its technique or the hour around it, and marks it.
+
+A filter can be kept as a view under a name, next to the usual questions (what the hunt flagged, significant only, no longer on the live system, what you marked), and the case has its notes. Views, notes and how the window was left live in the case file; a run leaves them, and any key it does not know, as they were.
+
+**Both ways with agentc00pr.** agentc00pr is the case workbench of the family: the same evidence through every tool, one timeline of them all. From this window, **agentc00pr** (top right; `--ui-agentc00pr` opens the window on it) takes the timeline into a case of it, a new one or one it has, and opens its window there; **in agentc00pr**, in the detail of a row and over the table for the rows shown, opens it on those rows alone, next to what the other tools say of the same host. A case of faramir remembers the case of agentc00pr it was taken to (its `agentc00pr` key), so the next row goes straight there. From agentc00pr, a right click on a row of persistence opens this window on the timelines of its case, on exactly the rows picked or with the explorer on the row's host. All of it is command lines, and can be typed:
+
+```bash
+# what the window runs to take a timeline to agentc00pr and show rows there
+agentc00pr --case D:\cases\acme --new-case acme --add acme.csv --scan
+agentc00pr --case D:\cases\acme --panel investigate --load-all --events-file rows.txt
+# what agentc00pr runs to show rows here
+faramir --ui --ui-timeline DC01.faramir.csv --ui-timeline WEB01.faramir.csv --ui-events-file rows.txt
+faramir --ui --ui-timeline DC01.faramir.csv --ui-view explorer --ui-host DC01
+```
+
+A row is named the same way in both directions, one a line of the file or one an `--ui-event` (`--event` in agentc00pr): `TIME,USER,ORIGIN,HOST,ARTIFACT,COMMAND`. An empty field is not asked about, the host is taken short or fully qualified, the command is everything after the fifth comma. The first four fields are how agentc00pr and masstin name a connection to each other; a persistence entry has no origin, and has its artifact and its command instead. `--ui-timeline` opens timelines without a case (several are read as one; a verdict or a note goes back to the file its row came from), and one that is the timeline of a case opens that case. agentc00pr is looked for where it said it is when it opened the window, then next to faramir, then on the `PATH`.
+
+The window does nothing the command line cannot: each run is `faramir --case …` in a process of its own, so evidence that exhausts the memory ends that run and not the window, and Stop ends it. The case's CSV is the same 19 columns the other tools open.
+
+It is drawn by OpenGL, and by the CPU outright in a remote desktop session, on a machine with no GPU driver, or where OpenGL cannot open a window (`--ui-renderer glow|software|wgpu|wgpu-cpu`; the bottom right of the window says which). Drawn by the CPU, what moves starts off, and the switch at the bottom right, or `--ui-motion`, turns it on; `--ui-still` stops it anywhere. A window that becomes slow to draw stops what moves by itself and says so. From source the window needs the `ui` feature: `cargo build --release --features ui`.
