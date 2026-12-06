@@ -51,9 +51,21 @@
 | | `get-network-providers` | `NetworkProvider\Order` and each provider's DLL (credential interception) | T1556.008 |
 | | `get-credential-providers` | Credential providers, filters and PLAP providers whose DLL is not a Microsoft one | T1556 |
 | | `get-terminal-server-programs` | RDP `InitialProgram`, `StartupPrograms` | T1547 |
-| | `get-cor-profiler` | `COR_PROFILER` / `CORECLR_PROFILER` in the user and machine environment | T1574.012 |
+| | `get-cor-profiler` | `COR_PROFILER` / `CORECLR_PROFILER` and `APPDOMAIN_MANAGER_ASM` / `APPDOMAIN_MANAGER_TYPE` in the user and machine environment | T1574.012, T1574.014 |
 | | `get-service-failure-command` | `FailureCommand` of every service | T1543.003 |
 | | `get-safe-boot-alternate-shell` | SafeBoot `AlternateShell` | T1547 |
+| **Compatibility and telemetry** | `get-application-shims` | Shim databases installed on the system (`AppCompatFlags\InstalledSDB`) and the programs each is applied to (`AppCompatFlags\Custom`), Wow6432Node | T1546.011 |
+| | `get-telemetry-controller` | The command each entry of `AppCompatFlags\TelemetryController` makes the Compatibility Appraiser run, as SYSTEM | T1053.005 |
+| | `get-accessibility-tools` | What each accessibility tool of the logon screen starts (`Accessibility\ATs\*\StartExe`) | T1546.008 |
+| **Logon and the system's own DLLs** | `get-winlogon-extras` | Winlogon `Taskman`, `VMApplet`, `AppSetup`, `GinaDLL`, `System`, `UIHost` in HKLM and HKCU (the stock `VMApplet` and `UIHost` filtered) | T1547.004 |
+| | `get-server-plugin-dlls` | DLLs loaded as plugins by a domain controller, a DNS server or lsass: NTDS `DirectoryServiceExtPt` and `LsaDbExtPt`, DNS `ServerLevelPluginDll`, `LsaExtensionConfig\LsaSrv\Extensions` (stock ones filtered) | T1547.008, T1574 |
+| | `get-autodial-dll` | `WinSock2\Parameters\AutodialDLL` when it is not the system's `rasadhlp.dll` | T1574 |
+| | `get-print-processors` | Print processor DLLs of every print environment, other than `winprint.dll` | T1547.012 |
+| | `get-boot-verification-program` | `BootVerificationProgram\ImagePath`, and `ServiceControlManagerExtension` when it is not the system's `scext.dll` | T1547 |
+| | `get-amsi-providers` | AMSI providers other than Windows Defender, each resolved to its DLL | T1546 |
+| | `get-dot-net-debugger` | `.NETFramework\DbgManagedDebugger`, Wow6432Node | T1546 |
+| **Office** | `get-office-test` | The DLL of `Office test\Special\Perf`, loaded by every Office program (HKCU and HKLM) | T1137.002 |
+| | `get-outlook-persistence` | Outlook home pages (`WebView\<folder>\URL`, `Today\UserDefinedUrl`) and `LoadMacroProviderOnBoot` | T1137.004, T1137 |
 | **Removed** | `get-deleted-persistence` | Keys and values recovered from freed hive cells, placed back on their path and matched against the locations above | |
 | | `get-deleted-persistence` | What the transaction logs still carry and the hive no longer has: the earlier data of a value of a persistence location, values and keys that are gone and whose cells were used again | |
 | | *(automatic on images)* | Scheduled tasks, Startup entries and Group Policy scripts deleted from an NTFS volume: read from the `$MFT` record when its content is still there, named from the slack of the folder's index, and dated from the change journal (created, deleted, renamed away); from the log of the file system (`$LogFile`) when the journal does not have them | |
@@ -75,5 +87,9 @@
 | Credentials and access | `authorized_keys`, `AuthorizedKeysCommand`, `ForceCommand`, sudoers `NOPASSWD` and `Defaults` overrides, PAM `pam_exec` backdoors, `pam_permit` placed first in a stack or with a stack-ending control (Debian's stock closers are not reported), custom module paths |
 | Kernel and libraries | `ld.so.preload`, `modules-load.d`, `modprobe.d` `install` commands, udev `RUN` actions |
 | Package manager | APT hooks |
+| `at` | Jobs in the spool of `at` (`/var/spool/at`, `/var/spool/cron/atjobs`), each with what it runs, for whom and when |
+| Boot, login and network scripts | SysV init scripts (`/etc/init.d`, `/etc/rc.d/init.d`), `update-motd.d`, NetworkManager dispatcher, ifupdown and dhclient hooks, `/etc/ssh/sshrc` and `~/.ssh/rc`, X session scripts (`Xsession.d`, `.xprofile`, `.xsession`, `.xinitrc`). A short script is quoted in its row |
+| Accounts | Accounts of `/etc/passwd` with UID 0 that are not root |
+| Linker and kernel helpers | Folders added to the dynamic linker (`ld.so.conf`, `ld.so.conf.d`) that are not the system's; `kernel.core_pattern` piped to a program, `kernel.modprobe` and `kernel.hotplug` set in a sysctl file |
 | Live state | processes running a deleted binary, execution from `/tmp` |
 | Browsers | Chromium and Firefox extensions per profile (origin, install time, risky permissions), policy force-installs |

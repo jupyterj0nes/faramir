@@ -8,6 +8,9 @@ What is known to be missing or imperfect, in the order it is likely to matter. E
 - **Registry findings read with the generic value walker put the hive's path in the finding, not the key.** Run keys and the other `string_values_of_key` techniques: `source_file` shows the hive without the `:key` part the column promises. One line in `techniques.rs` plus the test assertions that encode the current behaviour.
 - **VMware snapshot chains are skipped.** `disk-000001.vmdk` and later deltas are recognised as secondary segments and not read, so a VM with snapshots is analysed from its base disk, not its current state. Reading the chain (parent links, grain lookups falling through to the parent) is the fix.
 
+- **A damaged hive loses a technique whole.** The registry reader faramir is built on stops on a cell that is not what it says. faramir catches it, says it (`ERR_WIN_TECH_PANIC`) and goes on, but what that technique would have read from the rest of that hive is not read. Reading past the damaged cell needs a change in the reader.
+- **Not read yet.** BITS jobs (`qmgr.db`), Winsock providers, codecs (`Drivers32`), font drivers, the DLLs of performance counters, the MSDTC `oci.dll` slot, Disk Cleanup handlers; on Linux, logrotate scripts, polkit rules, dnf and yum plugins, git hooks, Python `.pth` files, the initramfs and the boot loader.
+
 ## Analysis
 
 - **Composite rules.** Rules fire one by one; two medium findings on the same row never add up to `significant`. Whether they should is an analyst decision, not taken.

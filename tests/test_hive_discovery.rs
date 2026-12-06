@@ -105,6 +105,16 @@ fn file_named_like_hive_but_not_regf_is_an_error() {
 }
 
 #[test]
+fn a_linux_file_called_like_a_hive_is_not_one() {
+    diag::clear();
+    let d = TempDir::new("disc_etc");
+    d.write("host/[root]/etc/apparmor.d/tunables/system", b"@{sys}=/sys/\n");
+    d.write("host/[root]/etc/gdm3/Init/Default", b"#!/bin/sh\nexit 0\n");
+    assert!(discover_hives(&d.path).is_empty());
+    assert!(!diag::has("ERR_WIN_HIVE_SIGNATURE"), "a Linux tree is not a broken Windows one");
+}
+
+#[test]
 fn empty_file_named_like_hive_is_ignored_quietly() {
     diag::clear();
     let d = TempDir::new("disc_empty");

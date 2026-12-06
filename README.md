@@ -9,7 +9,7 @@ Every autostart, hijack and backdoor of a Windows or Linux host, live or deleted
 <a href="https://github.com/jupyterj0nes/faramir/releases/latest"><img src="https://img.shields.io/github/v/release/jupyterj0nes/faramir?label=release" alt="Release"></a>
 <img src="https://img.shields.io/badge/Rust-stable-orange?logo=rust" alt="Rust">
 <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-blue" alt="Platform">
-<img src="https://img.shields.io/badge/tests-1276%20passing-brightgreen" alt="Tests">
+<img src="https://img.shields.io/badge/tests-1324%20passing-brightgreen" alt="Tests">
 <img src="https://img.shields.io/badge/license-AGPL--3.0-lightgrey" alt="License">
 </p>
 
@@ -22,7 +22,7 @@ Faramir is the Rust successor of [Boromir](https://github.com/Alexgpsec/Persiste
 ## From the evidence to the persistence
 
 1. **The evidence, as it comes.** A disk image (E01, raw, VMDK, VHD/VHDX, QCOW2), a triage package (KAPE, Velociraptor, Cortex XDR, CyLR, UAC), a mounted volume or a single hive. Faramir finds the volumes, takes out the registry hives and the Linux configuration it needs, and rebuilds dirty hives from their transaction logs. [Supported evidence →](docs/evidence.md)
-2. **Every place persistence hides.** 52 Windows techniques, each read from the hive it lives in, and the Linux ones: cron, systemd, shell profiles, SSH, sudoers, PAM, udev, kernel modules. WMI subscriptions are read from the repository itself. [Detected techniques →](docs/techniques.md)
+2. **Every place persistence hides.** 64 Windows techniques, each read from the hive it lives in, and the Linux ones: cron and `at`, systemd and SysV init, shell profiles, the scripts run at login and when a network comes up, SSH, sudoers, PAM, udev, kernel modules. WMI subscriptions are read from the repository itself. [Detected techniques →](docs/techniques.md)
 3. **What was deleted, too.** Keys and values recovered from freed hive cells, what a Volume Shadow Copy still has, tasks and Startup entries from the `$MFT` and the change journal, the services and tasks the event logs saw installed, and with `--carve` the hives and log chunks no file system points to any more. [How it works →](docs/how-it-works.md)
 4. **It says what to look at.** Every row gets a state: a catalogue of what known-bad persistence looks like, and a statistical test that asks how unusual the entry is among the hosts of the case. No rules to write; the only date it asks for is when the investigation starts. [Hunting →](docs/hunting.md)
 5. **A window to read the case in.** Charts, a chronicle of every host over time, a map of the hosts where each one opens into everything that persists on it, and the table. Your verdicts and notes go into the timeline, and a row opens in agentc00pr and back. [The window →](docs/window.md)

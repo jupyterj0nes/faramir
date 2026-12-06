@@ -230,6 +230,12 @@ const SYSTEM_LOCATIONS: &[(&str, TechniqueId)] = &[
     (r"Control\Terminal Server", TechniqueId::TerminalServerPrograms),
     (r"Control\Session Manager\Environment", TechniqueId::CorProfiler),
     (r"Control\SafeBoot", TechniqueId::SafeBootAlternateShell),
+    (r"Control\Print\Environments", TechniqueId::PrintProcessors),
+    (r"Control\BootVerificationProgram", TechniqueId::BootVerificationProgram),
+    (r"Control\LsaExtensionConfig", TechniqueId::ServerPluginDlls),
+    (r"Services\NTDS", TechniqueId::ServerPluginDlls),
+    (r"Services\DNS\Parameters", TechniqueId::ServerPluginDlls),
+    (r"Services\WinSock2\Parameters", TechniqueId::AutodialDll),
     (r"Services", TechniqueId::WindowsServices),
 ];
 
@@ -334,6 +340,9 @@ fn deleted_path_marker_ok(id: TechniqueId, path: &str) -> bool {
         TechniqueId::FileAssociations => any(&["\\SHELL\\OPEN\\COMMAND"]),
         TechniqueId::ShellExtensions => any(&["\\SHELLEX\\", "BROWSER HELPER OBJECTS", "SHELLEXECUTEHOOKS", "SHELLICONOVERLAYIDENTIFIERS"]),
         TechniqueId::ComTreatAs => any(&["\\TREATAS"]),
+        TechniqueId::OutlookPersistence => any(&["\\OUTLOOK\\WEBVIEW", "\\OUTLOOK\\TODAY", "\\OUTLOOK\\SECURITY"]),
+        // (the value is in the key itself; what is below it is the framework's own set-up)
+        TechniqueId::DotNetDebugger => p.trim_end_matches('\\').ends_with(".NETFRAMEWORK") || any(&["DBGMANAGEDDEBUGGER"]),
         TechniqueId::ComHijacking => any(&["SERVER32"]) || !any(&["\\TREATAS"]),
         _ => true,
     }

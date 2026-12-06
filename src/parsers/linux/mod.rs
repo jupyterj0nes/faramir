@@ -12,6 +12,7 @@ pub mod package_manager;
 pub mod autostart;
 pub mod browser;
 pub mod proc;
+pub mod extra;
 
 use crate::event::Event;
 use std::path::Path;
@@ -322,6 +323,11 @@ fn process_single_file(path: &Path, computer_name: &str, events: &mut Vec<Event>
         take(systemd::parse_systemd_generator(path, computer_name), path, events);
     }
 
+    // 1b. at jobs (their spool may lie under the one of cron)
+    else if extra::is_at_spool(&path_str) {
+        take(extra::parse_at_job(path, computer_name), path, events);
+    }
+
     // 2. Cron
     else if fname == "crontab" || path_str.contains("/cron.d/") || path_str.contains("\\cron.d\\") {
         take(cron::parse_cron_system_file(path, computer_name), path, events);
@@ -385,6 +391,18 @@ fn process_single_file(path: &Path, computer_name: &str, events: &mut Vec<Event>
     // 11. XDG Autostart
     else if fname.ends_with(".desktop") && (path_str.contains("autostart") || path_str.contains("xdg")) {
         take(autostart::parse_xdg_desktop_file(path, computer_name), path, events);
+    }
+
+    // 11a. What the second pass over the catalogue added: the scripts the system runs by
+    //      itself, accounts with UID 0, library paths of the linker, kernel helpers
+    else if let Some(kind) = extra::Script::of(&path_str) {
+        take(extra::parse_script(path, computer_name, kind), path, events);
+    } else if fname == "passwd" && path.parent().and_then(|p| p.file_name()).is_some_and(|d| d == "etc") {
+        take(extra::parse_passwd(path, computer_name), path, events);
+    } else if fname == "ld.so.conf" || ((path_str.contains("ld.so.conf.d")) && fname.ends_with(".conf")) {
+        take(extra::parse_ld_so_conf(path, computer_name), path, events);
+    } else if fname == "sysctl.conf" || (path_str.contains("sysctl.d") && fname.ends_with(".conf")) {
+        take(extra::parse_sysctl(path, computer_name), path, events);
     }
 
     // 11b. Browser extensions (Chromium profiles, Firefox, policy files). A

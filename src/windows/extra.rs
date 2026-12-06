@@ -24,7 +24,7 @@ use crate::errors::FaramirError;
 
 /// `InprocServer32` / `LocalServer32` of a CLSID, looked up in the Classes
 /// tree of the hive the finding came from.
-fn resolve_clsid(info: &HiveInfo, hive: &mut HiveFile, root: Root, clsid: &str) -> Option<String> {
+pub(super) fn resolve_clsid(info: &HiveInfo, hive: &mut HiveFile, root: Root, clsid: &str) -> Option<String> {
     let rk = root_key(info, hive).ok()?;
     let bases: &[&str] = match root {
         Root::Software => &["Classes\\CLSID", "Classes\\Wow6432Node\\CLSID"],
@@ -48,7 +48,7 @@ fn resolve_clsid(info: &HiveInfo, hive: &mut HiveFile, root: Root, clsid: &str) 
     None
 }
 
-fn with_dll(label: &str, dll: Option<String>) -> String {
+pub(super) fn with_dll(label: &str, dll: Option<String>) -> String {
     match dll {
         Some(d) => format!("{label} -> {d}"),
         None => label.to_string(),
@@ -245,7 +245,7 @@ pub fn get_terminal_server_programs(set: &mut HiveSet) -> Vec<Persistence> {
 
 // ─── 9. COR_PROFILER ────────────────────────────────────────────────────────
 
-const PROFILER_VALUES: &[&str] = &["COR_PROFILER", "COR_PROFILER_PATH", "COR_PROFILER_PATH_64", "COR_PROFILER_PATH_32", "CORECLR_PROFILER", "CORECLR_PROFILER_PATH", "CORECLR_PROFILER_PATH_64", "CORECLR_PROFILER_PATH_32"];
+const PROFILER_VALUES: &[&str] = &["APPDOMAIN_MANAGER_ASM", "APPDOMAIN_MANAGER_TYPE", "COR_PROFILER", "COR_PROFILER_PATH", "COR_PROFILER_PATH_64", "COR_PROFILER_PATH_32", "CORECLR_PROFILER", "CORECLR_PROFILER_PATH", "CORECLR_PROFILER_PATH_64", "CORECLR_PROFILER_PATH_32"];
 
 fn profiler_findings(key: &KeyNode, path: &str, access: &str, technique: &str) -> Vec<Persistence> {
     let enabled = ["COR_ENABLE_PROFILING", "CORECLR_ENABLE_PROFILING"].iter().any(|n| find_value(key, n).and_then(string_value).map(|v| v.trim() == "1").unwrap_or(false));

@@ -268,6 +268,14 @@ pub enum FaramirError {
     PamSyntax(String),
     /// Udev rule syntax error (4016)
     UdevSyntax(String),
+    /// A file in the spool of at that is not a job, or a job with no command (4023)
+    AtJobSyntax(String),
+    /// Lines of /etc/passwd that are not name:x:uid:gid:gecos:home:shell (4024)
+    PasswdSyntax(String),
+    /// Lines of ld.so.conf that name something that is not a folder (4025)
+    LdConfSyntax(String),
+    /// Lines of a sysctl file that are not key = value (4026)
+    SysctlSyntax(String),
     /// Kernel module syntax error (4017)
     KernelModuleSyntax(String),
     /// Package manager hook syntax error (4018)
@@ -470,6 +478,10 @@ impl FaramirError {
             Self::SudoersSyntax(_) => "ERR_LNX_SUDO_SYNTAX",
             Self::PamSyntax(_) => "ERR_LNX_PAM_SYNTAX",
             Self::UdevSyntax(_) => "ERR_LNX_UDEV_SYNTAX",
+            Self::AtJobSyntax(_) => "ERR_LNX_AT_SYNTAX",
+            Self::PasswdSyntax(_) => "ERR_LNX_PASSWD_SYNTAX",
+            Self::LdConfSyntax(_) => "ERR_LNX_LDCONF_SYNTAX",
+            Self::SysctlSyntax(_) => "ERR_LNX_SYSCTL_SYNTAX",
             Self::KernelModuleSyntax(_) => "ERR_LNX_MOD_SYNTAX",
             Self::PackageHookSyntax(_) => "ERR_LNX_PKG_SYNTAX",
             Self::XdgNoExec(_) => "ERR_LNX_XDG_NO_EXEC",
@@ -633,6 +645,10 @@ impl FaramirError {
             Self::SudoersSyntax(_) => 4014,
             Self::PamSyntax(_) => 4015,
             Self::UdevSyntax(_) => 4016,
+            Self::AtJobSyntax(_) => 4023,
+            Self::PasswdSyntax(_) => 4024,
+            Self::LdConfSyntax(_) => 4025,
+            Self::SysctlSyntax(_) => 4026,
             Self::KernelModuleSyntax(_) => 4017,
             Self::PackageHookSyntax(_) => 4018,
             Self::XdgNoExec(_) => 4019,
@@ -715,7 +731,11 @@ impl FaramirError {
             | Self::HuntKnownGoodRowSkipped(_)
             | Self::HuntNoReference(_)
             | Self::HuntTimestampUnparsed(_)
-            | Self::ValueEmpty(_) => Severity::Warning,
+            | Self::ValueEmpty(_)
+            | Self::AtJobSyntax(_)
+            | Self::PasswdSyntax(_)
+            | Self::LdConfSyntax(_)
+            | Self::SysctlSyntax(_) => Severity::Warning,
 
             Self::HiveCompanionSkipped(_)
             | Self::HiveDuplicateSkipped(_)
@@ -878,6 +898,10 @@ impl FaramirError {
             | Self::SudoersSyntax(s)
             | Self::PamSyntax(s)
             | Self::UdevSyntax(s)
+            | Self::AtJobSyntax(s)
+            | Self::PasswdSyntax(s)
+            | Self::LdConfSyntax(s)
+            | Self::SysctlSyntax(s)
             | Self::KernelModuleSyntax(s)
             | Self::PackageHookSyntax(s)
             | Self::XdgNoExec(s)
@@ -1037,6 +1061,10 @@ impl FaramirError {
             Self::SudoersSyntax(e()),
             Self::PamSyntax(e()),
             Self::UdevSyntax(e()),
+            Self::AtJobSyntax(e()),
+            Self::PasswdSyntax(e()),
+            Self::LdConfSyntax(e()),
+            Self::SysctlSyntax(e()),
             Self::KernelModuleSyntax(e()),
             Self::PackageHookSyntax(e()),
             Self::XdgNoExec(e()),
@@ -1199,6 +1227,10 @@ impl fmt::Display for FaramirError {
             Self::SudoersSyntax(e) => write!(f, "Sudoers syntax error: {}", e),
             Self::PamSyntax(e) => write!(f, "PAM rule syntax error: {}", e),
             Self::UdevSyntax(e) => write!(f, "Udev rule syntax error: {}", e),
+            Self::AtJobSyntax(e) => write!(f, "At job not read: {}", e),
+            Self::PasswdSyntax(e) => write!(f, "passwd syntax error: {}", e),
+            Self::LdConfSyntax(e) => write!(f, "ld.so.conf syntax error: {}", e),
+            Self::SysctlSyntax(e) => write!(f, "sysctl syntax error: {}", e),
             Self::KernelModuleSyntax(e) => write!(f, "Kernel module syntax error: {}", e),
             Self::PackageHookSyntax(e) => write!(f, "Package hook syntax error: {}", e),
             Self::XdgNoExec(p) => write!(f, "XDG .desktop missing Exec in: {}", p),

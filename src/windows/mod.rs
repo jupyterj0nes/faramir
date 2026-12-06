@@ -16,6 +16,7 @@ pub mod extra;
 pub mod hives;
 pub mod logfile;
 pub mod logged;
+pub mod more;
 pub mod techniques;
 pub mod traces;
 pub mod txlog;

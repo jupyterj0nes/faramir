@@ -426,6 +426,10 @@ fn a_deleted_key_is_placed_under_its_location() {
     assert_eq!(at(&format!(r"{RUN}\Sub"), HiveKind::Software).map(|(_, below)| below), Some(1));
     assert_eq!(at(RUN, HiveKind::Software).map(|(_, below)| below), Some(0));
     assert_eq!(at(r"Microsoft\Nothing\Here", HiveKind::Software), None);
+    // the managed debugger is a value of the key itself: what the framework keeps below it is not it
+    assert_eq!(at(r"Microsoft\.NETFramework", HiveKind::Software).map(|(id, _)| id), Some(TechniqueId::DotNetDebugger));
+    assert_eq!(at(r"Microsoft\.NETFramework\v4.0.30319", HiveKind::Software), None);
+    assert_eq!(at(r"Wow6432Node\Microsoft\.NETFramework\AssemblyFolders\x", HiveKind::Software), None);
     // the public classifier says the same technique
     assert_eq!(classify_deleted_path(r"ControlSet001\Services\Evil", HiveKind::System).map(|(id, _)| id), Some(TechniqueId::WindowsServices));
 }
@@ -481,7 +485,7 @@ fn run_all_includes_deleted_persistence() {
 
 #[test]
 fn technique_catalogue_includes_deleted_registry() {
-    assert_eq!(TechniqueId::ALL.len(), 54);
+    assert_eq!(TechniqueId::ALL.len(), 66);
     assert!(TechniqueId::DeletedRegistry.is_registry_based());
     assert!(TechniqueId::DeletedRegistry.roots().is_empty());
     assert_eq!(TechniqueId::DeletedRegistry.label(), "Deleted Registry Persistence");

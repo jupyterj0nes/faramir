@@ -220,7 +220,10 @@ pub fn discover_hives(root: &Path) -> Vec<HiveInfo> {
             continue;
         }
         if !dirtyhive::header::starts_with_regf(path) {
-            if name_kind != HiveKind::Unknown && len > 0 {
+            // (a Linux tree has files called `system` and `Default` under /etc, and no hive
+            // is kept under a folder called etc)
+            let under_etc = path.parent().is_some_and(|p| p.components().any(|c| c.as_os_str().eq_ignore_ascii_case("etc")));
+            if name_kind != HiveKind::Unknown && len > 0 && !under_etc {
                 diag::record(FaramirError::HiveSignatureInvalid(path.display().to_string()));
             }
             continue;

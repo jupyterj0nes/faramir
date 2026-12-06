@@ -65,6 +65,30 @@ enum Action {
     GetServiceFailureCommand,
     GetSafeBootAlternateShell,
     GetBrowserExtensions,
+    /// Application shim databases installed on the system (AppCompatFlags InstalledSDB) and the programs each is applied to (AppCompatFlags Custom)
+    GetApplicationShims,
+    /// Print processor DLLs of every print environment, other than winprint.dll
+    GetPrintProcessors,
+    /// The command each entry of AppCompatFlags TelemetryController makes the Compatibility Appraiser run
+    GetTelemetryController,
+    /// The Winlogon values Taskman, VMApplet, AppSetup, GinaDLL, System and UIHost, in HKLM and HKCU
+    GetWinlogonExtras,
+    /// DLLs a domain controller, a DNS server or lsass loads as plugins: NTDS DirectoryServiceExtPt and LsaDbExtPt, DNS ServerLevelPluginDll, LsaExtensionConfig Extensions
+    GetServerPluginDlls,
+    /// The Winsock autodial DLL (WinSock2 Parameters AutodialDLL) when it is not rasadhlp.dll
+    GetAutodialDll,
+    /// AMSI providers other than Windows Defender, each resolved to its DLL
+    GetAmsiProviders,
+    /// The DLL of the Office test key (Office test Special Perf), loaded by every Office program
+    GetOfficeTest,
+    /// Outlook home pages (WebView URL, Today UserDefinedUrl) and LoadMacroProviderOnBoot
+    GetOutlookPersistence,
+    /// The boot verification program and the extension of the service control manager
+    GetBootVerificationProgram,
+    /// The .NET managed debugger (DbgManagedDebugger), Wow6432Node too
+    GetDotNetDebugger,
+    /// What each accessibility tool of the logon screen starts (Accessibility ATs StartExe)
+    GetAccessibilityTools,
     GetDeletedPersistence,
     GetLinuxPersistence,
 }
@@ -125,6 +149,18 @@ impl Action {
             Action::GetServiceFailureCommand => TechniqueId::ServiceFailureCommand,
             Action::GetSafeBootAlternateShell => TechniqueId::SafeBootAlternateShell,
             Action::GetBrowserExtensions => TechniqueId::BrowserExtensions,
+            Action::GetApplicationShims => TechniqueId::ApplicationShims,
+            Action::GetPrintProcessors => TechniqueId::PrintProcessors,
+            Action::GetTelemetryController => TechniqueId::TelemetryController,
+            Action::GetWinlogonExtras => TechniqueId::WinlogonExtras,
+            Action::GetServerPluginDlls => TechniqueId::ServerPluginDlls,
+            Action::GetAutodialDll => TechniqueId::AutodialDll,
+            Action::GetAmsiProviders => TechniqueId::AmsiProviders,
+            Action::GetOfficeTest => TechniqueId::OfficeTest,
+            Action::GetOutlookPersistence => TechniqueId::OutlookPersistence,
+            Action::GetBootVerificationProgram => TechniqueId::BootVerificationProgram,
+            Action::GetDotNetDebugger => TechniqueId::DotNetDebugger,
+            Action::GetAccessibilityTools => TechniqueId::AccessibilityTools,
             Action::GetDeletedPersistence => TechniqueId::DeletedRegistry,
             Action::All | Action::GetLinuxPersistence => return None,
         })

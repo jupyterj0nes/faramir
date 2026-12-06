@@ -284,6 +284,34 @@ pub const BROWSER_EXTERNAL_ROOTS: &[KeyRoot] = &[
     kr(Root::UserProfile, r"SOFTWARE\Microsoft\Edge\Extensions", "User"),
 ];
 
+// ─── Key tables added after the second pass over ATT&CK, Autoruns and PersistenceSniper ────
+
+pub const APP_SHIM_ROOTS: &[KeyRoot] = &[
+    kr(Root::Software, r"Microsoft\Windows NT\CurrentVersion\AppCompatFlags\InstalledSDB", "System"),
+    kr(Root::Software, r"Wow6432Node\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\InstalledSDB", "System"),
+    kr(Root::Software, r"Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Custom", "System"),
+    kr(Root::Software, r"Wow6432Node\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Custom", "System"),
+];
+pub const TELEMETRY_ROOTS: &[KeyRoot] = &[
+    kr(Root::Software, r"Microsoft\Windows NT\CurrentVersion\AppCompatFlags\TelemetryController", "System"),
+];
+pub const AMSI_ROOTS: &[KeyRoot] = &[
+    kr(Root::Software, r"Microsoft\AMSI\Providers", "System"),
+    kr(Root::Software, r"Wow6432Node\Microsoft\AMSI\Providers", "System"),
+];
+pub const OFFICE_TEST_ROOTS: &[KeyRoot] = &[
+    kr(Root::UserProfile, r"SOFTWARE\Microsoft\Office test\Special\Perf", "User"),
+    kr(Root::Software, r"Microsoft\Office test\Special\Perf", "System"),
+    kr(Root::Software, r"Wow6432Node\Microsoft\Office test\Special\Perf", "System"),
+];
+pub const DOTNET_DEBUGGER_ROOTS: &[KeyRoot] = &[
+    kr(Root::Software, r"Microsoft\.NETFramework", "System"),
+    kr(Root::Software, r"Wow6432Node\Microsoft\.NETFramework", "System"),
+];
+pub const ACCESSIBILITY_ROOTS: &[KeyRoot] = &[
+    kr(Root::Software, r"Microsoft\Windows NT\CurrentVersion\Accessibility\ATs", "System"),
+];
+
 // ─── Technique catalogue ────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -343,12 +371,25 @@ pub enum TechniqueId {
     ServiceFailureCommand,
     SafeBootAlternateShell,
     BrowserExtensions,
+    // ── added after the second pass over ATT&CK, Autoruns and PersistenceSniper ──
+    ApplicationShims,
+    PrintProcessors,
+    TelemetryController,
+    WinlogonExtras,
+    ServerPluginDlls,
+    AutodialDll,
+    AmsiProviders,
+    OfficeTest,
+    OutlookPersistence,
+    BootVerificationProgram,
+    DotNetDebugger,
+    AccessibilityTools,
     /// Deleted keys/values recovered from free hive cells (see `windows::deleted`).
     DeletedRegistry,
 }
 
 impl TechniqueId {
-    pub const ALL: [TechniqueId; 54] = [
+    pub const ALL: [TechniqueId; 66] = [
         TechniqueId::Run,
         TechniqueId::RunOnce,
         TechniqueId::RunEx,
@@ -402,6 +443,18 @@ impl TechniqueId {
         TechniqueId::ServiceFailureCommand,
         TechniqueId::SafeBootAlternateShell,
         TechniqueId::BrowserExtensions,
+        TechniqueId::ApplicationShims,
+        TechniqueId::PrintProcessors,
+        TechniqueId::TelemetryController,
+        TechniqueId::WinlogonExtras,
+        TechniqueId::ServerPluginDlls,
+        TechniqueId::AutodialDll,
+        TechniqueId::AmsiProviders,
+        TechniqueId::OfficeTest,
+        TechniqueId::OutlookPersistence,
+        TechniqueId::BootVerificationProgram,
+        TechniqueId::DotNetDebugger,
+        TechniqueId::AccessibilityTools,
         TechniqueId::DeletedRegistry,
     ];
 
@@ -460,6 +513,18 @@ impl TechniqueId {
             TechniqueId::ServiceFailureCommand => "Service Failure Command",
             TechniqueId::SafeBootAlternateShell => "SafeBoot AlternateShell",
             TechniqueId::BrowserExtensions => "Browser Extension",
+            TechniqueId::ApplicationShims => "Application Shim Database",
+            TechniqueId::PrintProcessors => "Print Processor DLL",
+            TechniqueId::TelemetryController => "Telemetry Controller Command",
+            TechniqueId::WinlogonExtras => "Winlogon Helper Program",
+            TechniqueId::ServerPluginDlls => "Server Plugin DLL",
+            TechniqueId::AutodialDll => "Winsock Autodial DLL",
+            TechniqueId::AmsiProviders => "AMSI Provider",
+            TechniqueId::OfficeTest => "Office Test DLL",
+            TechniqueId::OutlookPersistence => "Outlook Home Page or Macro",
+            TechniqueId::BootVerificationProgram => "Boot Verification Program",
+            TechniqueId::DotNetDebugger => "DotNet Managed Debugger",
+            TechniqueId::AccessibilityTools => "Accessibility Tool",
             TechniqueId::DeletedRegistry => "Deleted Registry Persistence",
         }
     }
@@ -520,6 +585,18 @@ impl TechniqueId {
             TechniqueId::ServiceFailureCommand => SYSTEM_ONLY,
             TechniqueId::SafeBootAlternateShell => SYSTEM_ONLY,
             TechniqueId::BrowserExtensions => BROWSER_POLICY_ROOTS,
+            TechniqueId::ApplicationShims => APP_SHIM_ROOTS,
+            TechniqueId::PrintProcessors => SYSTEM_ONLY,
+            TechniqueId::TelemetryController => TELEMETRY_ROOTS,
+            TechniqueId::WinlogonExtras => WINLOGON_ROOTS,
+            TechniqueId::ServerPluginDlls => SYSTEM_ONLY,
+            TechniqueId::AutodialDll => SYSTEM_ONLY,
+            TechniqueId::AmsiProviders => AMSI_ROOTS,
+            TechniqueId::OfficeTest => OFFICE_TEST_ROOTS,
+            TechniqueId::OutlookPersistence => OFFICE_ROOTS,
+            TechniqueId::BootVerificationProgram => SYSTEM_ONLY,
+            TechniqueId::DotNetDebugger => DOTNET_DEBUGGER_ROOTS,
+            TechniqueId::AccessibilityTools => ACCESSIBILITY_ROOTS,
             TechniqueId::DeletedRegistry => &[],
         }
     }
@@ -1929,6 +2006,18 @@ pub fn run_technique(id: TechniqueId, set: &mut HiveSet, source: Option<&Path>) 
         TechniqueId::ServiceFailureCommand => super::extra::get_service_failure_commands(set),
         TechniqueId::SafeBootAlternateShell => super::extra::get_safeboot_alternate_shell(set),
         TechniqueId::BrowserExtensions => super::extra::get_browser_extensions(set, source),
+        TechniqueId::ApplicationShims => super::more::get_application_shims(set),
+        TechniqueId::PrintProcessors => super::more::get_print_processors(set),
+        TechniqueId::TelemetryController => super::more::get_telemetry_controller(set),
+        TechniqueId::WinlogonExtras => super::more::get_winlogon_extras(set),
+        TechniqueId::ServerPluginDlls => super::more::get_server_plugin_dlls(set),
+        TechniqueId::AutodialDll => super::more::get_autodial_dll(set),
+        TechniqueId::AmsiProviders => super::more::get_amsi_providers(set),
+        TechniqueId::OfficeTest => super::more::get_office_test(set),
+        TechniqueId::OutlookPersistence => super::more::get_outlook_persistence(set),
+        TechniqueId::BootVerificationProgram => super::more::get_boot_verification_program(set),
+        TechniqueId::DotNetDebugger => super::more::get_dotnet_debugger(set),
+        TechniqueId::AccessibilityTools => super::more::get_accessibility_tools(set),
         TechniqueId::DeletedRegistry => super::deleted::scan_set(set),
     }
 }

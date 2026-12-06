@@ -55,6 +55,21 @@ pub const LINUX_DIRS: &[&str] = &[
     "/etc/modprobe.d",
     "/etc/apt/apt.conf.d",
     "/etc/xdg/autostart",
+    // the second pass over the catalogue
+    "/var/spool/at",
+    "/var/spool/atjobs",
+    "/etc/rc.d",
+    "/etc/update-motd.d",
+    "/etc/NetworkManager/dispatcher.d",
+    "/etc/network/if-pre-up.d",
+    "/etc/network/if-up.d",
+    "/etc/network/if-down.d",
+    "/etc/network/if-post-down.d",
+    "/etc/dhcp/dhclient-enter-hooks.d",
+    "/etc/dhcp/dhclient-exit-hooks.d",
+    "/etc/ld.so.conf.d",
+    "/etc/sysctl.d",
+    "/etc/X11/Xsession.d",
 ];
 
 /// Single files copied when present.
@@ -66,6 +81,9 @@ pub const LINUX_FILES: &[&str] = &[
     "/etc/bash.bashrc",
     "/etc/environment",
     "/etc/ld.so.preload",
+    "/etc/ld.so.conf",
+    "/etc/sysctl.conf",
+    "/etc/ssh/sshrc",
     "/etc/ssh/sshd_config",
     "/etc/sudoers",
     "/etc/modules",
@@ -75,7 +93,7 @@ pub const LINUX_FILES: &[&str] = &[
 ];
 
 /// Files looked for in every home directory (and `/root`).
-pub const HOME_FILES: &[&str] = &[".bashrc", ".profile", ".bash_profile", ".bash_login", ".zshrc", ".zprofile", ".ssh/authorized_keys", ".ssh/authorized_keys2"];
+pub const HOME_FILES: &[&str] = &[".bashrc", ".profile", ".bash_profile", ".bash_login", ".zshrc", ".zprofile", ".ssh/authorized_keys", ".ssh/authorized_keys2", ".ssh/rc", ".bash_logout", ".zshenv", ".zlogin", ".xprofile", ".xsession", ".xinitrc"];
 /// Directories looked for in every home directory.
 pub const HOME_DIRS: &[&str] = &[".config/autostart", ".config/systemd/user"];
 

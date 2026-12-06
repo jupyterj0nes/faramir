@@ -811,6 +811,9 @@ pub static RULES: &[Rule] = &[
                 .contains(&r.image_name.as_str())
                 && !r.family.is_system()
                 && r.family != DirFamily::Bare
+                // (the script that starts a daemon is named after it and lives under /etc:
+                // `/etc/init.d/cron`, `/etc/network/if-up.d/sshd`)
+                && !["sysv:", "motd:", "network:", "x11:"].iter().any(|t| r.technique.starts_with(t))
         },
     },
     Rule {
@@ -1399,6 +1402,7 @@ mod tests {
         assert!(!ids("linux:cron:user_spool", "User Cron 0 3 * * *: /home/u/x.sh").contains(&"H2006"));
         assert!(ids("linux:systemd:service", "Systemd Unit: k.service (Desc: x, Exec: /tmp/kworker)").contains(&"H2007"));
         assert!(!ids("linux:systemd:service", "Systemd Unit: k.service (Desc: x, Exec: /usr/sbin/sshd)").contains(&"H2007"));
+        assert!(!ids("linux:sysv:init_script", "SysV Init Script: /etc/init.d/cron (41 lines)").contains(&"H2007"), "an init script is named after its daemon");
         assert!(ids("linux:udev:run_action", "Udev [/etc/udev/rules.d/x.rules line 1]: ACTION==\"add\", RUN+=\"/bin/sh -c '/tmp/x'\"").contains(&"H2021"));
         assert!(ids("linux:cron:system_job", "System Cron: chmod +x /opt/x && nohup /opt/x & (File: /etc/cron.d/x)").contains(&"H2008"));
     }

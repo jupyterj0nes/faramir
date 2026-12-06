@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### More places persistence hides
+
+- **Twelve Windows techniques**, after going through the catalogue again against ATT&CK, Autoruns and PersistenceSniper: application shim databases (`get-application-shims`), print processors (`get-print-processors`), the telemetry controller (`get-telemetry-controller`), the Winlogon values other than Shell and Userinit (`get-winlogon-extras`), the DLLs a domain controller, a DNS server or lsass loads as plugins (`get-server-plugin-dlls`), the Winsock autodial DLL (`get-autodial-dll`), AMSI providers (`get-amsi-providers`), the Office test key (`get-office-test`), Outlook's home pages and start-up macro (`get-outlook-persistence`), the boot verification program and the extension of the service control manager (`get-boot-verification-program`), the .NET managed debugger (`get-dot-net-debugger`) and the accessibility tools (`get-accessibility-tools`). `get-cor-profiler` also reads the application domain manager. Deleted keys of the new locations are given their technique.
+- **Linux**: jobs of `at`, SysV init scripts, `update-motd.d`, NetworkManager dispatcher, ifupdown and dhclient hooks, `sshrc` and `~/.ssh/rc`, X session scripts, accounts with UID 0 that are not root, folders added to the dynamic linker, and `kernel.core_pattern` piped to a program. A disk image gives their files too. Four codes say what could not be read: `ERR_LNX_AT_SYNTAX` (4023), `ERR_LNX_PASSWD_SYNTAX` (4024), `ERR_LNX_LDCONF_SYNTAX` (4025), `ERR_LNX_SYSCTL_SYNTAX` (4026); the rest of the file is still read.
+- The rule for a daemon's name outside the system tree (H2007) no longer fires on the script that starts the daemon (`/etc/init.d/cron`).
+- A file of a Linux tree called like a hive (`/etc/apparmor.d/tunables/system`, `/etc/gdm3/Init/Default`) is no longer said to be a hive without its signature.
+- **A bench** (`tests/test_bench.rs`): an entry of every kind planted and read by the binary, inputs that are not evidence, hives and Linux files damaged at random, and sizes far beyond a host's. It prints its figures.
+
 ### A timeline a spreadsheet does not run
 
 - **Formulas are written as text.** Most of what a timeline holds was written by whoever was on the host: a Run value, the name of a service, the command of a task. A value that starts like a formula (`=`, `+`, `-`, `@`, a tab, a carriage return) was written as it was, and Excel, LibreOffice or Google Sheets would evaluate it when the timeline was opened. It now has a `'` in front, which makes the cell text. faramir takes it off when it reads a timeline of its own (`--carry-marks`, `--known-good`, the window), so marks, clean hosts and the rows named to agentc00pr are as before; another tool reading the CSV sees the `'` on those cells. By Alejandro Gamboa (@Alexgpsec), #1.
