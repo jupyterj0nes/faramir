@@ -20,7 +20,7 @@ Every row gets a state in `hunt`: the same column, in the same place, with the s
 | 0 | like any other | habitual, baseline, a tested row no reference row is less unusual than, a rule measured common |
 | 13 | one in twenty | one reference row in twenty is at least as unusual |
 | 20 | one in a hundred | one reference row in a hundred |
-| 20 to 30 | one in a hundred to one in a thousand | the rules that fired on a few reference rows. Windows, of 2,003: `H3014` 19, `H3013` 17, `H1012` 10, `H1015` and `H3002` 6, `H1006` and `H3015` 4, `H1004` and `H3006` 2. Linux, of 761: `H3013` 4, `H2008` 3, `H2012` and `H3002` 1 |
+| 20 to 30 | one in a hundred to one in a thousand | the rules that fired on a few reference rows. Windows, of 2,003: `H3014` 19, `H3013` 17, `H1012` 10, `H1006` and `H3015` 4, `H1004` and `H3006` 2. Linux, of 761: `H3013` 4, `H2008` 3, `H2012` and `H3002` 1 |
 | 29, 33 | one in seven hundred and fifty, one in two thousand | a rule that never fired on the reference: the bound its rows give, 761 on Linux, 2,003 on Windows |
 | 30 | one in a thousand | q = 0.001 |
 | 58, 66 | | two rules that never fired, on one row |

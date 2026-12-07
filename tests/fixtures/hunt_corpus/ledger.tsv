@@ -197,8 +197,8 @@ BW017	not_evaluated
 BW018	not_evaluated	
 BW019	habitual	
 BW020	significant	H1013
-BW021	habitual	H1004 H1015 H3002
-BW022	habitual	H1015 H3002
+BW021	habitual	H1004
+BW022	habitual	
 BW023	candidate	H1015 H3002
 BW024	habitual	
 BW025	not_evaluated	
@@ -217,7 +217,7 @@ BW037	not_evaluated
 BW038	candidate	H1002
 BW039	candidate	H1002
 BW040	habitual	H3013
-BW041	candidate	H1015 H3002
+BW041	not_evaluated	
 BW042	significant	H1009 H1015 H3003
 BW043	candidate	H1015 H3002
 BW044	candidate	H1015 H3002

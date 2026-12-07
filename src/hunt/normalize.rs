@@ -536,7 +536,7 @@ pub fn normalize(index: usize, e: &Event) -> Row {
         }
         _ => {
             let name = file_name_of(&ex.image, &['\\']);
-            (ex.image.clone(), windows_family(&ex.image), name)
+            (ex.image.clone(), windows_image_family(&ex.image), name)
         }
     };
     let image_ext = ext_of(&image_name);
@@ -576,6 +576,30 @@ pub fn normalize(index: usize, e: &Event) -> Row {
         user: e.target_username.clone(),
         ts: parse_timestamp(&e.timestamp),
         canon,
+    }
+}
+
+/// The folder Windows Defender keeps its engine in:
+/// `ProgramData\Microsoft\Windows Defender\Platform\<version>`. It is under
+/// `ProgramData`, where anybody may make a folder, but this one is the
+/// system's and administrators' to write: what runs from it is not running
+/// from a folder a user can write to.
+pub fn in_defender_platform(image: &str) -> bool {
+    let p = image.to_lowercase().replace('/', "\\");
+    let Some(rest) = p.get(2..).filter(|_| p.as_bytes().get(1) == Some(&b':')) else { return false };
+    let Some(below) = rest.strip_prefix("\\programdata\\microsoft\\windows defender\\platform\\") else { return false };
+    // (a version folder and a file in it, or deeper: never a way back out)
+    let parts: Vec<&str> = below.split('\\').collect();
+    parts.len() >= 2 && parts.iter().all(|c| !c.is_empty() && *c != ".." && *c != ".")
+}
+
+/// The family of the folder a Windows image is in, as the rules read it:
+/// [`windows_family`], and Defender's own folder as an installed program's.
+pub fn windows_image_family(image: &str) -> DirFamily {
+    if in_defender_platform(image) {
+        DirFamily::ProgramFiles
+    } else {
+        windows_family(image)
     }
 }
 
@@ -619,6 +643,36 @@ mod tests {
         assert_eq!(split_artifact("linux:previous_version:sudoers:nopasswd"), (Os::Linux, State::PreviousVersion, "sudoers:nopasswd".into()));
         assert_eq!(split_artifact("windows:persistence:logged:windows_service"), (Os::Windows, State::Logged, "windows_service".into()));
         assert_eq!(split_artifact("mac:launchd").0, Os::Unknown);
+    }
+
+    #[test]
+    fn defenders_own_folder_is_not_a_users() {
+        let own = "c:\\programdata\\microsoft\\windows defender\\platform\\4.18.26100.4-0\\mpcmdrun.exe";
+        assert!(in_defender_platform(own) && in_defender_platform(&own.to_uppercase()));
+        assert!(in_defender_platform("d:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\4.18.1-0\\x86\\MpCmdRun.exe"));
+        assert_eq!(windows_image_family(own), DirFamily::ProgramFiles);
+        assert!(!windows_image_family(own).is_user_writable());
+        // what is not that folder is read as before
+        for other in [
+            "c:\\programdata\\microsoft\\windows defender\\platform\\x.exe",
+            "c:\\programdata\\microsoft\\windows defender\\x.exe",
+            "c:\\programdata\\microsoft\\windows defender\\platform\\4.18\\..\\..\\..\\..\\x.exe",
+            "c:\\programdata\\windows defender\\platform\\4.18\\x.exe",
+            "c:\\users\\bob\\programdata\\microsoft\\windows defender\\platform\\4.18\\x.exe",
+            "\\programdata\\microsoft\\windows defender\\platform\\4.18\\x.exe",
+            "c:\\programdata\\a\\b.exe",
+            "",
+        ] {
+            assert!(!in_defender_platform(other), "{other}");
+            assert_eq!(windows_image_family(other), windows_family(other), "{other}");
+        }
+        // through the rules: a task of SYSTEM from it is not one from a folder users write to
+        let row = |cmd: &str| normalize(0, &crate::event::Event { artifact: "windows:persistence:deleted:scheduled_task".into(), commandline: Some(cmd.into()), subject_username: "System".into(), target_username: "System".into(), ..Default::default() });
+        let ids = |cmd: &str| crate::hunt::rules::matching(&row(cmd)).iter().map(|r| r.id).collect::<Vec<_>>();
+        let there = ids("C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\4.18.26100.4-0\\MpCmdRun.exe");
+        assert!(!there.contains(&"H1015") && !there.contains(&"H3002"), "{there:?}");
+        let beside = ids("C:\\ProgramData\\Microsoft\\Windows Defender Updates\\MpCmdRun.exe");
+        assert!(beside.contains(&"H1015") && beside.contains(&"H3002"), "{beside:?}");
     }
 
     #[test]

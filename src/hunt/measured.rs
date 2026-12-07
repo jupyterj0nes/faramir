@@ -57,8 +57,6 @@ pub const MEASURED_WINDOWS: &[(&str, u32)] = &[
     ("H1004", 2),
     ("H1006", 4),
     ("H1012", 10),
-    ("H1015", 6),
-    ("H3002", 6),
     ("H3006", 2),
     ("H3013", 17),
     ("H3014", 19),
@@ -118,6 +116,11 @@ mod tests {
         // (the four reference rows it fired on were an address and the text of a script read as a stream: it reads neither now)
         assert_eq!(points("H1011", Os::Windows), 33);
         assert!(counts("H1011", Os::Windows));
+        // (the six reference rows they fired on were the services of Windows Defender, in a
+        // folder of ProgramData that is not a user's to write: it is not read as one now)
+        assert_eq!(points("H1015", Os::Windows), 33);
+        assert_eq!(points("H3002", Os::Windows), 33);
+        assert_eq!(points("H3002", Os::Linux), 29);
         assert_eq!(points("H1001", Os::Windows), 33);
         assert!(counts("H1001", Os::Windows));
         assert_eq!(points("H1001", Os::Linux), 29);
