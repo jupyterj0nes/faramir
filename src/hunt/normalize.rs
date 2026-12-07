@@ -536,7 +536,11 @@ pub fn normalize(index: usize, e: &Event) -> Row {
         }
         _ => {
             let name = file_name_of(&ex.image, &['\\']);
-            (ex.image.clone(), windows_image_family(&ex.image), name)
+            // (a folder given alone, with spaces and no file in it, is cut at its first
+            // space: when what is left names no file, the whole of it is asked too)
+            let whole = command_lower.trim().trim_matches('"');
+            let family = if ext_of(&name).is_empty() && in_defender_folder(whole) { DirFamily::ProgramFiles } else { windows_image_family(&ex.image) };
+            (ex.image.clone(), family, name)
         }
     };
     let image_ext = ext_of(&image_name);
@@ -579,24 +583,31 @@ pub fn normalize(index: usize, e: &Event) -> Row {
     }
 }
 
-/// The folder Windows Defender keeps its engine in:
-/// `ProgramData\Microsoft\Windows Defender\Platform\<version>`. It is under
-/// `ProgramData`, where anybody may make a folder, but this one is the
-/// system's and administrators' to write: what runs from it is not running
-/// from a folder a user can write to.
-pub fn in_defender_platform(image: &str) -> bool {
+/// The folders Windows Defender keeps its engine and its signatures in:
+/// `ProgramData\Microsoft\Windows Defender\Platform\<version>` and
+/// `...\Definition Updates\<set>`. They are under `ProgramData`, where
+/// anybody may make a folder, but these are the system's and administrators'
+/// to write: what runs from them is not running from a folder a user can
+/// write to.
+pub fn in_defender_folder(image: &str) -> bool {
     let p = image.to_lowercase().replace('/', "\\");
     let Some(rest) = p.get(2..).filter(|_| p.as_bytes().get(1) == Some(&b':')) else { return false };
-    let Some(below) = rest.strip_prefix("\\programdata\\microsoft\\windows defender\\platform\\") else { return false };
-    // (a version folder and a file in it, or deeper: never a way back out)
+    let Some(below) = rest.strip_prefix("\\programdata\\microsoft\\windows defender\\") else { return false };
+    // a version folder and a file in it, or deeper; a set of signatures or what is in it
+    let (below, least) = match (below.strip_prefix("platform\\"), below.strip_prefix("definition updates\\")) {
+        (Some(b), _) => (b, 2),
+        (_, Some(b)) => (b, 1),
+        _ => return false,
+    };
+    // (never a way back out)
     let parts: Vec<&str> = below.split('\\').collect();
-    parts.len() >= 2 && parts.iter().all(|c| !c.is_empty() && *c != ".." && *c != ".")
+    parts.len() >= least && parts.iter().all(|c| !c.is_empty() && *c != ".." && *c != ".")
 }
 
 /// The family of the folder a Windows image is in, as the rules read it:
 /// [`windows_family`], and Defender's own folder as an installed program's.
 pub fn windows_image_family(image: &str) -> DirFamily {
-    if in_defender_platform(image) {
+    if in_defender_folder(image) {
         DirFamily::ProgramFiles
     } else {
         windows_family(image)
@@ -648,14 +659,23 @@ mod tests {
     #[test]
     fn defenders_own_folder_is_not_a_users() {
         let own = "c:\\programdata\\microsoft\\windows defender\\platform\\4.18.26100.4-0\\mpcmdrun.exe";
-        assert!(in_defender_platform(own) && in_defender_platform(&own.to_uppercase()));
-        assert!(in_defender_platform("d:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\4.18.1-0\\x86\\MpCmdRun.exe"));
+        assert!(in_defender_folder(own) && in_defender_folder(&own.to_uppercase()));
+        for signatures in ["c:\\programdata\\microsoft\\windows defender\\definition updates\\{87759a9a-a38c-48e7-bc44-8ca3197ba45a}\\mpengine.dll", "C:\\ProgramData\\Microsoft\\Windows Defender\\Definition Updates\\{87759A9A-A38C-48E7-BC44-8CA3197BA45A}", "c:\\programdata\\microsoft\\windows defender\\definition updates\\default\\mpasbase.vdm"] {
+            assert!(in_defender_folder(signatures), "{signatures}");
+            assert_eq!(windows_image_family(signatures), DirFamily::ProgramFiles);
+        }
+        assert!(in_defender_folder("d:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\4.18.1-0\\x86\\MpCmdRun.exe"));
         assert_eq!(windows_image_family(own), DirFamily::ProgramFiles);
         assert!(!windows_image_family(own).is_user_writable());
         // what is not that folder is read as before
         for other in [
             "c:\\programdata\\microsoft\\windows defender\\platform\\x.exe",
             "c:\\programdata\\microsoft\\windows defender\\x.exe",
+            "c:\\programdata\\microsoft\\windows defender\\definition updates\\",
+            "c:\\programdata\\microsoft\\windows defender\\definition updates",
+            "c:\\programdata\\microsoft\\windows defender\\definition updates\\..\\..\\x.exe",
+            "c:\\programdata\\microsoft\\windows defender\\definition updates 2\\x\\y.exe",
+            "c:\\programdata\\microsoft\\windows defender\\scans\\x\\y.exe",
             "c:\\programdata\\microsoft\\windows defender\\platform\\4.18\\..\\..\\..\\..\\x.exe",
             "c:\\programdata\\windows defender\\platform\\4.18\\x.exe",
             "c:\\users\\bob\\programdata\\microsoft\\windows defender\\platform\\4.18\\x.exe",
@@ -663,7 +683,7 @@ mod tests {
             "c:\\programdata\\a\\b.exe",
             "",
         ] {
-            assert!(!in_defender_platform(other), "{other}");
+            assert!(!in_defender_folder(other), "{other}");
             assert_eq!(windows_image_family(other), windows_family(other), "{other}");
         }
         // through the rules: a task of SYSTEM from it is not one from a folder users write to
@@ -671,6 +691,12 @@ mod tests {
         let ids = |cmd: &str| crate::hunt::rules::matching(&row(cmd)).iter().map(|r| r.id).collect::<Vec<_>>();
         let there = ids("C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\4.18.26100.4-0\\MpCmdRun.exe");
         assert!(!there.contains(&"H1015") && !there.contains(&"H3002"), "{there:?}");
+        // (as a value of no key gives it: a folder, with spaces and no file)
+        let folder = ids("C:\\ProgramData\\Microsoft\\Windows Defender\\Definition Updates\\{87759A9A-A38C-48E7-BC44-8CA3197BA45A}");
+        assert!(!folder.contains(&"H3002"), "{folder:?}");
+        // a program whose name ends where the folder's first space is, is that program
+        let cut = ids("C:\\ProgramData\\Microsoft\\Windows.exe Defender\\Definition Updates\\x");
+        assert!(cut.contains(&"H3002"), "{cut:?}");
         let beside = ids("C:\\ProgramData\\Microsoft\\Windows Defender Updates\\MpCmdRun.exe");
         assert!(beside.contains(&"H1015") && beside.contains(&"H3002"), "{beside:?}");
     }
