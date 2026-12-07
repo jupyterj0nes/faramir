@@ -20,6 +20,7 @@
 | **Services & tasks** | `get-windows-services` | `ImagePath` of every service in the active ControlSet | T1543.003 |
 | | `get-service-dlls` | `ServiceDll` on the service and its `Parameters` | T1543.003 |
 | | `get-scheduled-tasks` | TaskCache registry + task XML on disk | T1053.005 |
+| | `get-bits-jobs` | The BITS queue (`qmgr.db`, or `qmgr0.dat` and `qmgr1.dat`, and the transaction logs beside them): the program a job runs when it ends, with its owner and its files; a job that only fetches, with where from and where to; jobs no longer in the queue and still in a page | T1197 |
 | | `get-wmi-subscriptions` | WMI repository (`OBJECTS.DATA`): what a `CommandLineEventConsumer` or an `ActiveScriptEventConsumer` runs and the query that starts it; consumers nothing binds; subscriptions deleted and still in an old page | T1546.003 |
 | | `get-boot-execute` | `BootExecute`, `SetupExecute` (defaults filtered) | T1542.003 |
 | **DLL hijacks** | `get-app-init-dlls` | `AppInit_DLLs` honouring `LoadAppInit_DLLs`, Wow6432Node | T1546.010 |
@@ -66,6 +67,12 @@
 | | `get-dot-net-debugger` | `.NETFramework\DbgManagedDebugger`, Wow6432Node | T1546 |
 | **Office** | `get-office-test` | The DLL of `Office test\Special\Perf`, loaded by every Office program (HKCU and HKLM) | T1137.002 |
 | | `get-outlook-persistence` | Outlook home pages (`WebView\<folder>\URL`, `Today\UserDefinedUrl`) and `LoadMacroProviderOnBoot` | T1137.004, T1137 |
+| **Libraries Windows loads for others** | `get-winsock-providers` | Winsock providers that are not Windows' own: transport providers (`Protocol_Catalog9`, the path at the start of each `PackedCatalogItem`) and namespace providers (`NameSpace_Catalog5`, `LibraryPath`), 32 and 64 bit | T1546 |
+| | `get-codec-drivers` | Codecs and media drivers of `Drivers32` a stock Windows does not have, or has in another folder; Wow6432Node | T1546 |
+| | `get-font-drivers` | `Font Drivers` other than the Adobe Type Manager driver | T1547 |
+| | `get-performance-counter-dlls` | `Services\<name>\Performance\Library` outside the Windows folder, with its `Open` function | T1546 |
+| | `get-msdtc-libraries` | The Oracle libraries MSDTC loads (`MSDTC\MTxOCI`), when a name is not the one Windows puts or a folder is given | T1574.001 |
+| | `get-disk-cleanup-handlers` | Disk Cleanup handlers (`Explorer\VolumeCaches`) whose DLL is outside the Windows folder, and their `PreCleanupString` and `CleanupString` commands; Wow6432Node | T1546 |
 | **Removed** | `get-deleted-persistence` | Keys and values recovered from freed hive cells, placed back on their path and matched against the locations above | |
 | | `get-deleted-persistence` | What the transaction logs still carry and the hive no longer has: the earlier data of a value of a persistence location, values and keys that are gone and whose cells were used again | |
 | | *(automatic on images)* | Scheduled tasks, Startup entries and Group Policy scripts deleted from an NTFS volume: read from the `$MFT` record when its content is still there, named from the slack of the folder's index, and dated from the change journal (created, deleted, renamed away); from the log of the file system (`$LogFile`) when the journal does not have them | |
@@ -91,5 +98,12 @@
 | Boot, login and network scripts | SysV init scripts (`/etc/init.d`, `/etc/rc.d/init.d`), `update-motd.d`, NetworkManager dispatcher, ifupdown and dhclient hooks, `/etc/ssh/sshrc` and `~/.ssh/rc`, X session scripts (`Xsession.d`, `.xprofile`, `.xsession`, `.xinitrc`). A short script is quoted in its row |
 | Accounts | Accounts of `/etc/passwd` with UID 0 that are not root |
 | Linker and kernel helpers | Folders added to the dynamic linker (`ld.so.conf`, `ld.so.conf.d`) that are not the system's; `kernel.core_pattern` piped to a program, `kernel.modprobe` and `kernel.hotplug` set in a sysctl file |
+| logrotate | Each script (`postrotate`, `prerotate`, `firstaction`, `lastaction`, `preremove`) of `/etc/logrotate.conf` and `/etc/logrotate.d` |
+| polkit | Rules that answer yes: a `.rules` file that returns `polkit.Result.YES`, a `.pkla` section with a `Result…=yes` |
+| Package manager plugins | The Python plugins of dnf (`dnf-plugins`) and yum (`yum-plugins`) |
+| git | Hooks of a repository that are not git's samples; the keys of `.gitconfig`, `/etc/gitconfig` and `.git/config` that make git run a program (`core.hooksPath`, `core.fsmonitor`, `core.sshCommand`, an alias that starts with `!`, filters, a credential helper that is a command) |
+| Python | The lines of a `.pth` file of `site-packages` or `dist-packages` that start with `import` (Python runs them in every interpreter); the ones setuptools and namespace packages leave are not said |
+| Boot loader | `init=` and `rdinit=` on the kernel command lines of `/etc/default/grub` and `grub.cfg`, when they name something other than the system's init |
+| initramfs | What `/boot/initrd.img-*` and `/boot/initramfs-*.img` hold, unpacked in memory (cpio, alone or packed with gzip, zstd, xz, lzma or LZ4): each script it runs on its own (the hooks of initramfs-tools and of dracut), a library its `ld.so.preload` forces into every program, and a file given more than once with different contents (an archive added at the end replaces a file without the initramfs being built again) |
 | Live state | processes running a deleted binary, execution from `/tmp` |
 | Browsers | Chromium and Firefox extensions per profile (origin, install time, risky permissions), policy force-installs |

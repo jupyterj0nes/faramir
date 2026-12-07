@@ -19,7 +19,7 @@ use std::path::Path;
 /// Largest script or table read whole; what these files are is a few kilobytes.
 const MAX_TEXT_BYTES: u64 = 4 << 20;
 /// A script of at most this many lines that do something is quoted in its row.
-const QUOTED_LINES: usize = 12;
+pub(super) const QUOTED_LINES: usize = 12;
 /// One quoted line is cut here.
 const QUOTED_CHARS: usize = 240;
 
@@ -35,7 +35,7 @@ fn modified(path: &Path) -> String {
 }
 
 /// The text of a small file, whatever its bytes. Errors: not there, empty, not text at all.
-fn read_text(path: &Path) -> Result<String, LinuxPersistenceError> {
+pub(super) fn read_text(path: &Path) -> Result<String, LinuxPersistenceError> {
     let meta = fs::metadata(path).map_err(|_| LinuxPersistenceError::FileNotFound(path.display().to_string()))?;
     if meta.len() == 0 {
         return Err(LinuxPersistenceError::EmptyFile(path.display().to_string()));
@@ -48,12 +48,12 @@ fn read_text(path: &Path) -> Result<String, LinuxPersistenceError> {
 }
 
 /// A binary dropped where a text file is expected: a NUL in its first bytes.
-fn looks_binary(text: &str) -> bool {
+pub(super) fn looks_binary(text: &str) -> bool {
     text.bytes().take(4096).any(|b| b == 0)
 }
 
 /// The user a file under a home belongs to (`/home/ana/.xprofile` is ana's), root otherwise.
-fn owner_of(cited: &str) -> String {
+pub(super) fn owner_of(cited: &str) -> String {
     let mut parts = cited.split('/').filter(|c| !c.is_empty());
     match parts.next() {
         Some("home") => parts.next().unwrap_or("unknown").to_string(),
@@ -65,7 +65,7 @@ fn base_name(command: &str) -> String {
     command.split_whitespace().next().unwrap_or("").trim_matches(|c| c == '"' || c == '\'' || c == '|').rsplit('/').next().unwrap_or("").to_string()
 }
 
-fn cut(line: &str) -> String {
+pub(super) fn cut(line: &str) -> String {
     if line.chars().count() > QUOTED_CHARS {
         format!("{}…", line.chars().take(QUOTED_CHARS).collect::<String>())
     } else {
@@ -73,7 +73,7 @@ fn cut(line: &str) -> String {
     }
 }
 
-fn row(path: &Path, computer: &str, artifact: &str, user: &str, process: String, command: String) -> Event {
+pub(super) fn row(path: &Path, computer: &str, artifact: &str, user: &str, process: String, command: String) -> Event {
     Event {
         timestamp: modified(path),
         computer: computer.to_string(),
@@ -220,7 +220,7 @@ impl Script {
 }
 
 /// The lines of a script that do something: not empty, not a comment.
-fn doing_lines(text: &str) -> Vec<String> {
+pub(super) fn doing_lines(text: &str) -> Vec<String> {
     text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from).collect()
 }
 

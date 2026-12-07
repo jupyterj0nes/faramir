@@ -291,6 +291,16 @@ fn stage_windows(fs: &dyn FileSystem, part_dir: &Path, snapshot: bool) -> usize 
         total += copy_matching(fs, "/Windows/System32/wbem/Repository", &dest, |name| name.eq_ignore_ascii_case(wmi::OBJECTS_FILE) || wmi::MAPPING_FILES.iter().any(|m| m.eq_ignore_ascii_case(name)));
     }
 
+    // the BITS queue and its logs
+    if !snapshot {
+        use crate::windows::bits;
+        let dest = bits::DOWNLOADER_DIR.iter().fold(part_dir.to_path_buf(), |p, c| p.join(c));
+        total += copy_matching(fs, &format!("/{}", bits::DOWNLOADER_DIR.join("/")), &dest, |name| {
+            let lower = name.to_lowercase();
+            bits::DATABASE_FILES.contains(&lower.as_str()) || (lower.starts_with("edb") && lower.ends_with(".log"))
+        });
+    }
+
     // the system hives and their logs (Windows\System32\config)
     let hive_or_log = |name: &str| {
         let upper = name.to_uppercase();

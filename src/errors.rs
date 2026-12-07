@@ -276,6 +276,17 @@ pub enum FaramirError {
     LdConfSyntax(String),
     /// Lines of a sysctl file that are not key = value (4026)
     SysctlSyntax(String),
+    /// A hive had cells the reader cannot read: they were left out, in memory, and the rest was read (3052)
+    HiveCellsLeftOut(String),
+    /// A script of a logrotate file that is not closed with endscript (4027)
+    LogrotateSyntax(String),
+    /// Lines of a git configuration file that are neither a section nor key = value (4028)
+    GitConfigSyntax(String),
+    /// An entry of the Winsock catalogue whose packed item has no library path (3053)
+    BitsQueueUnreadable(String),
+    BitsJobCut(String),
+    InitramfsUnreadable(String),
+    WinsockCatalogItem(String),
     /// Kernel module syntax error (4017)
     KernelModuleSyntax(String),
     /// Package manager hook syntax error (4018)
@@ -482,6 +493,13 @@ impl FaramirError {
             Self::PasswdSyntax(_) => "ERR_LNX_PASSWD_SYNTAX",
             Self::LdConfSyntax(_) => "ERR_LNX_LDCONF_SYNTAX",
             Self::SysctlSyntax(_) => "ERR_LNX_SYSCTL_SYNTAX",
+            Self::HiveCellsLeftOut(_) => "ERR_WIN_HIVE_CELLS_LEFT_OUT",
+            Self::LogrotateSyntax(_) => "ERR_LNX_LOGROTATE_SYNTAX",
+            Self::GitConfigSyntax(_) => "ERR_LNX_GITCONFIG_SYNTAX",
+            Self::BitsQueueUnreadable(_) => "ERR_WIN_BITS_QUEUE_UNREADABLE",
+            Self::BitsJobCut(_) => "ERR_WIN_BITS_JOB_CUT",
+            Self::InitramfsUnreadable(_) => "ERR_LNX_INITRAMFS_UNREADABLE",
+            Self::WinsockCatalogItem(_) => "ERR_WIN_WINSOCK_ITEM",
             Self::KernelModuleSyntax(_) => "ERR_LNX_MOD_SYNTAX",
             Self::PackageHookSyntax(_) => "ERR_LNX_PKG_SYNTAX",
             Self::XdgNoExec(_) => "ERR_LNX_XDG_NO_EXEC",
@@ -649,6 +667,13 @@ impl FaramirError {
             Self::PasswdSyntax(_) => 4024,
             Self::LdConfSyntax(_) => 4025,
             Self::SysctlSyntax(_) => 4026,
+            Self::HiveCellsLeftOut(_) => 3052,
+            Self::LogrotateSyntax(_) => 4027,
+            Self::GitConfigSyntax(_) => 4028,
+            Self::BitsQueueUnreadable(_) => 3054,
+            Self::BitsJobCut(_) => 3055,
+            Self::InitramfsUnreadable(_) => 4029,
+            Self::WinsockCatalogItem(_) => 3053,
             Self::KernelModuleSyntax(_) => 4017,
             Self::PackageHookSyntax(_) => 4018,
             Self::XdgNoExec(_) => 4019,
@@ -735,7 +760,14 @@ impl FaramirError {
             | Self::AtJobSyntax(_)
             | Self::PasswdSyntax(_)
             | Self::LdConfSyntax(_)
-            | Self::SysctlSyntax(_) => Severity::Warning,
+            | Self::SysctlSyntax(_)
+            | Self::HiveCellsLeftOut(_)
+            | Self::LogrotateSyntax(_)
+            | Self::GitConfigSyntax(_)
+            | Self::BitsQueueUnreadable(_)
+            | Self::BitsJobCut(_)
+            | Self::InitramfsUnreadable(_)
+            | Self::WinsockCatalogItem(_) => Severity::Warning,
 
             Self::HiveCompanionSkipped(_)
             | Self::HiveDuplicateSkipped(_)
@@ -902,6 +934,13 @@ impl FaramirError {
             | Self::PasswdSyntax(s)
             | Self::LdConfSyntax(s)
             | Self::SysctlSyntax(s)
+            | Self::HiveCellsLeftOut(s)
+            | Self::LogrotateSyntax(s)
+            | Self::GitConfigSyntax(s)
+            | Self::BitsQueueUnreadable(s)
+            | Self::BitsJobCut(s)
+            | Self::InitramfsUnreadable(s)
+            | Self::WinsockCatalogItem(s)
             | Self::KernelModuleSyntax(s)
             | Self::PackageHookSyntax(s)
             | Self::XdgNoExec(s)
@@ -1065,6 +1104,13 @@ impl FaramirError {
             Self::PasswdSyntax(e()),
             Self::LdConfSyntax(e()),
             Self::SysctlSyntax(e()),
+            Self::HiveCellsLeftOut(e()),
+            Self::LogrotateSyntax(e()),
+            Self::GitConfigSyntax(e()),
+            Self::BitsQueueUnreadable(e()),
+            Self::BitsJobCut(e()),
+            Self::InitramfsUnreadable(e()),
+            Self::WinsockCatalogItem(e()),
             Self::KernelModuleSyntax(e()),
             Self::PackageHookSyntax(e()),
             Self::XdgNoExec(e()),
@@ -1231,6 +1277,13 @@ impl fmt::Display for FaramirError {
             Self::PasswdSyntax(e) => write!(f, "passwd syntax error: {}", e),
             Self::LdConfSyntax(e) => write!(f, "ld.so.conf syntax error: {}", e),
             Self::SysctlSyntax(e) => write!(f, "sysctl syntax error: {}", e),
+            Self::HiveCellsLeftOut(e) => write!(f, "Damaged cells of a hive left out, the rest read: {}", e),
+            Self::LogrotateSyntax(e) => write!(f, "logrotate syntax error: {}", e),
+            Self::GitConfigSyntax(e) => write!(f, "git configuration syntax error: {}", e),
+            Self::BitsQueueUnreadable(e) => write!(f, "BITS queue not read: {}", e),
+            Self::BitsJobCut(e) => write!(f, "BITS job that could not be read whole: {}", e),
+            Self::InitramfsUnreadable(e) => write!(f, "initramfs not read in full: {}", e),
+            Self::WinsockCatalogItem(e) => write!(f, "Winsock catalogue entry without a library path: {}", e),
             Self::KernelModuleSyntax(e) => write!(f, "Kernel module syntax error: {}", e),
             Self::PackageHookSyntax(e) => write!(f, "Package hook syntax error: {}", e),
             Self::XdgNoExec(p) => write!(f, "XDG .desktop missing Exec in: {}", p),

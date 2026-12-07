@@ -43,6 +43,11 @@ roxmltree = "0.20"
 sha2 = "0.10"
 indicatif = "0.17"
 ewf = "0.4"
+# the ways an initramfs is packed (src/parsers/linux/initramfs.rs); gzip is flate2
+zstd = "0.14"
+lzma-rs = "0.3"
+lz4_flex = "0.11"
+flate2 = "1.0"
 
 [dev-dependencies]
 # the archives the tests build

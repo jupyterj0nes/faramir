@@ -70,6 +70,12 @@ pub const LINUX_DIRS: &[&str] = &[
     "/etc/ld.so.conf.d",
     "/etc/sysctl.d",
     "/etc/X11/Xsession.d",
+    "/etc/logrotate.d",
+    "/etc/polkit-1/rules.d",
+    "/etc/polkit-1/localauthority",
+    "/var/lib/polkit-1/localauthority",
+    "/usr/lib/yum-plugins",
+    "/etc/default/grub.d",
 ];
 
 /// Single files copied when present.
@@ -84,6 +90,11 @@ pub const LINUX_FILES: &[&str] = &[
     "/etc/ld.so.conf",
     "/etc/sysctl.conf",
     "/etc/ssh/sshrc",
+    "/etc/logrotate.conf",
+    "/etc/gitconfig",
+    "/etc/default/grub",
+    "/boot/grub/grub.cfg",
+    "/boot/grub2/grub.cfg",
     "/etc/ssh/sshd_config",
     "/etc/sudoers",
     "/etc/modules",
@@ -93,7 +104,7 @@ pub const LINUX_FILES: &[&str] = &[
 ];
 
 /// Files looked for in every home directory (and `/root`).
-pub const HOME_FILES: &[&str] = &[".bashrc", ".profile", ".bash_profile", ".bash_login", ".zshrc", ".zprofile", ".ssh/authorized_keys", ".ssh/authorized_keys2", ".ssh/rc", ".bash_logout", ".zshenv", ".zlogin", ".xprofile", ".xsession", ".xinitrc"];
+pub const HOME_FILES: &[&str] = &[".bashrc", ".profile", ".bash_profile", ".bash_login", ".zshrc", ".zprofile", ".ssh/authorized_keys", ".ssh/authorized_keys2", ".ssh/rc", ".bash_logout", ".zshenv", ".zlogin", ".xprofile", ".xsession", ".xinitrc", ".gitconfig", ".config/git/config"];
 /// Directories looked for in every home directory.
 pub const HOME_DIRS: &[&str] = &[".config/autostart", ".config/systemd/user"];
 
@@ -175,14 +186,18 @@ impl Copier<'_> {
 
     /// One file, at the path it is cited by (a link is copied as the file it names).
     fn copy_file(&mut self, linux_path: &str) {
+        self.copy_file_up_to(linux_path, MAX_FILE_BYTES);
+    }
+
+    fn copy_file_up_to(&mut self, linux_path: &str, max: u64) {
         if self.stats.files >= MAX_FILES || !self.seen.insert(linux_path.to_string()) {
             return;
         }
         // absent, or a dangling link: nothing to copy
         let Some(entry) = resolve(self.fs, linux_path).filter(|e| e.kind == EntryKind::File && !e.deleted) else { return };
-        if entry.size > MAX_FILE_BYTES {
+        if entry.size > max {
             self.stats.skipped_large += 1;
-            diag::record(FaramirError::LinuxExtractError(format!("{}: {linux_path} is {} bytes, above the {} MB limit", self.label, entry.size, MAX_FILE_BYTES >> 20)));
+            diag::record(FaramirError::LinuxExtractError(format!("{}: {linux_path} is {} bytes, above the {} MB limit", self.label, entry.size, max >> 20)));
             return;
         }
         let dest = self.dest(linux_path);
@@ -194,6 +209,17 @@ impl Copier<'_> {
             Err(e) => {
                 self.stats.errors += 1;
                 diag::record(FaramirError::LinuxExtractError(format!("{}: {linux_path}: {e}", self.label)));
+            }
+        }
+    }
+
+    /// The initramfs files of `/boot`: larger than anything else that is taken.
+    fn copy_initramfs(&mut self) {
+        let Some(boot) = resolve(self.fs, "/boot").filter(|e| e.kind == EntryKind::Dir) else { return };
+        for child in self.fs.read_dir(&boot.path).unwrap_or_default() {
+            let path = format!("/boot/{}", child.name);
+            if !child.deleted && crate::parsers::linux::initramfs::is_initramfs(&path) {
+                self.copy_file_up_to(&path, crate::parsers::linux::initramfs::MAX_INITRAMFS_BYTES);
             }
         }
     }
@@ -244,6 +270,7 @@ pub fn stage_linux(fs: &dyn FileSystem, out_dir: &Path, label: &str) -> Extracte
             c.copy_dir(d, 0, false);
         }
     }
+    c.copy_initramfs();
     let mut homes: Vec<String> = vec!["/root".to_string()];
     homes.extend(fs.read_dir("/home").unwrap_or_default().into_iter().filter(|e| e.kind == EntryKind::Dir && !e.deleted).map(|e| format!("/home/{}", e.name)));
     for h in homes {

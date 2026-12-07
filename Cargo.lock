@@ -1487,6 +1487,8 @@ dependencies = [
  "image",
  "indicatif",
  "libc",
+ "lz4_flex",
+ "lzma-rs",
  "memchr",
  "nt_hive2",
  "rayon",
@@ -1500,6 +1502,7 @@ dependencies = [
  "walkdir",
  "winresource",
  "zip 0.6.6",
+ "zstd 0.14.3",
 ]
 
 [[package]]
@@ -2340,6 +2343,25 @@ dependencies = [
  "serde",
  "snafu",
  "tracing",
+]
+
+[[package]]
+name = "lz4_flex"
+version = "0.11.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "373f5eceeeab7925e0c1098212f2fbc4d416adec9d35051a6ab251e824c1854a"
+dependencies = [
+ "twox-hash",
+]
+
+[[package]]
+name = "lzma-rs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "297e814c836ae64db86b36cf2a557ba54368d03f6afcd7d947c266692f71115e"
+dependencies = [
+ "byteorder",
+ "crc",
 ]
 
 [[package]]
@@ -4394,6 +4416,12 @@ dependencies = [
  "nom 8.0.0",
  "petgraph",
 ]
+
+[[package]]
+name = "twox-hash"
+version = "2.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 
 [[package]]
 name = "type-map"

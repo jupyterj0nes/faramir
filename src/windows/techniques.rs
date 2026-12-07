@@ -308,6 +308,20 @@ pub const DOTNET_DEBUGGER_ROOTS: &[KeyRoot] = &[
     kr(Root::Software, r"Microsoft\.NETFramework", "System"),
     kr(Root::Software, r"Wow6432Node\Microsoft\.NETFramework", "System"),
 ];
+pub const CODEC_ROOTS: &[KeyRoot] = &[
+    kr(Root::Software, r"Microsoft\Windows NT\CurrentVersion\Drivers32", "System"),
+    kr(Root::Software, r"Wow6432Node\Microsoft\Windows NT\CurrentVersion\Drivers32", "System"),
+];
+pub const FONT_DRIVER_ROOTS: &[KeyRoot] = &[
+    kr(Root::Software, r"Microsoft\Windows NT\CurrentVersion\Font Drivers", "System"),
+];
+pub const MSDTC_ROOTS: &[KeyRoot] = &[
+    kr(Root::Software, r"Microsoft\MSDTC\MTxOCI", "System"),
+];
+pub const DISK_CLEANUP_ROOTS: &[KeyRoot] = &[
+    kr(Root::Software, r"Microsoft\Windows\CurrentVersion\Explorer\VolumeCaches", "System"),
+    kr(Root::Software, r"Wow6432Node\Microsoft\Windows\CurrentVersion\Explorer\VolumeCaches", "System"),
+];
 pub const ACCESSIBILITY_ROOTS: &[KeyRoot] = &[
     kr(Root::Software, r"Microsoft\Windows NT\CurrentVersion\Accessibility\ATs", "System"),
 ];
@@ -384,12 +398,20 @@ pub enum TechniqueId {
     BootVerificationProgram,
     DotNetDebugger,
     AccessibilityTools,
+    WinsockProviders,
+    CodecDrivers,
+    FontDrivers,
+    PerformanceCounterDlls,
+    MsdtcLibraries,
+    DiskCleanupHandlers,
+    /// The jobs of the BITS queue, read from its files (see `windows::bits`).
+    BitsJobs,
     /// Deleted keys/values recovered from free hive cells (see `windows::deleted`).
     DeletedRegistry,
 }
 
 impl TechniqueId {
-    pub const ALL: [TechniqueId; 66] = [
+    pub const ALL: [TechniqueId; 73] = [
         TechniqueId::Run,
         TechniqueId::RunOnce,
         TechniqueId::RunEx,
@@ -455,6 +477,13 @@ impl TechniqueId {
         TechniqueId::BootVerificationProgram,
         TechniqueId::DotNetDebugger,
         TechniqueId::AccessibilityTools,
+        TechniqueId::WinsockProviders,
+        TechniqueId::CodecDrivers,
+        TechniqueId::FontDrivers,
+        TechniqueId::PerformanceCounterDlls,
+        TechniqueId::MsdtcLibraries,
+        TechniqueId::DiskCleanupHandlers,
+        TechniqueId::BitsJobs,
         TechniqueId::DeletedRegistry,
     ];
 
@@ -525,6 +554,13 @@ impl TechniqueId {
             TechniqueId::BootVerificationProgram => "Boot Verification Program",
             TechniqueId::DotNetDebugger => "DotNet Managed Debugger",
             TechniqueId::AccessibilityTools => "Accessibility Tool",
+            TechniqueId::WinsockProviders => "Winsock Provider DLL",
+            TechniqueId::CodecDrivers => "Codec or Media Driver",
+            TechniqueId::FontDrivers => "Font Driver",
+            TechniqueId::PerformanceCounterDlls => "Performance Counter DLL",
+            TechniqueId::MsdtcLibraries => "MSDTC Oracle Library",
+            TechniqueId::DiskCleanupHandlers => "Disk Cleanup Handler",
+            TechniqueId::BitsJobs => "BITS Job",
             TechniqueId::DeletedRegistry => "Deleted Registry Persistence",
         }
     }
@@ -597,6 +633,13 @@ impl TechniqueId {
             TechniqueId::BootVerificationProgram => SYSTEM_ONLY,
             TechniqueId::DotNetDebugger => DOTNET_DEBUGGER_ROOTS,
             TechniqueId::AccessibilityTools => ACCESSIBILITY_ROOTS,
+            TechniqueId::WinsockProviders => SYSTEM_ONLY,
+            TechniqueId::CodecDrivers => CODEC_ROOTS,
+            TechniqueId::FontDrivers => FONT_DRIVER_ROOTS,
+            TechniqueId::PerformanceCounterDlls => SYSTEM_ONLY,
+            TechniqueId::MsdtcLibraries => MSDTC_ROOTS,
+            TechniqueId::DiskCleanupHandlers => DISK_CLEANUP_ROOTS,
+            TechniqueId::BitsJobs => &[],
             TechniqueId::DeletedRegistry => &[],
         }
     }
@@ -630,6 +673,8 @@ enum HiveState {
 struct HiveEntry {
     info: HiveInfo,
     state: HiveState,
+    /// The damaged cells of this hive were already looked for.
+    repair_tried: bool,
 }
 
 /// The hives of one evidence target. Hives are opened (and their logs
@@ -646,6 +691,7 @@ impl HiveSet {
                 .map(|info| HiveEntry {
                     info,
                     state: HiveState::Unopened,
+                    repair_tried: false,
                 })
                 .collect(),
         }
@@ -709,6 +755,37 @@ impl HiveSet {
             HiveState::Open(o) => Some((&entry.info, &mut o.hive)),
             _ => None,
         }
+    }
+
+    /// A technique stopped on the hive at `idx`: what the reader cannot read is
+    /// taken out of a copy of the hive held in memory (see [`super::repair`]),
+    /// and the hive is read from that copy from here on. Done once for a hive.
+    /// `true` when something was taken out, and the technique is worth running again.
+    pub fn repair(&mut self, idx: usize) -> bool {
+        let Some(entry) = self.entries.get_mut(idx) else { return false };
+        if std::mem::replace(&mut entry.repair_tried, true) {
+            return false;
+        }
+        let HiveState::Open(o) = &mut entry.state else { return false };
+        let Some((bytes, done)) = super::repair::repair(o.bytes.as_ref().to_vec()) else {
+            // not even the root reads: said once, and the hive is not opened again
+            diag::record(FaramirError::HiveRootKeyFailed(format!("{}: the root key cannot be read", entry.info.path.display())));
+            entry.state = HiveState::Failed;
+            return true;
+        };
+        if !done.anything() {
+            return false;
+        }
+        let opts = dirtyhive::OpenOptions::new().recover_deleted(false);
+        let opened = dirtyhive::Hive::from_bytes(bytes, &entry.info.file_name(), &opts);
+        // (what there is to say of this hive was said when it was first opened)
+        let _ = dirtyhive::diag::drain();
+        let Ok(hive) = opened else { return false };
+        let (parsed, bytes, _) = hive.into_parts();
+        o.hive = parsed;
+        o.bytes = bytes;
+        diag::record(FaramirError::HiveCellsLeftOut(format!("{}: {done}", entry.info.path.display())));
+        true
     }
 
     pub fn recovery(&self, idx: usize) -> Option<&RecoveryReport> {
@@ -844,7 +921,8 @@ where
     for root in roots {
         for idx in set.indices_for(root.root) {
             any_hive = true;
-            let Some((info, hive)) = set.open(idx) else { continue };
+            let mut again = true;
+            while let Some((info, hive)) = set.open(idx) {
             let label = info.path.display().to_string();
             let result = catch_unwind(AssertUnwindSafe(|| -> Result<Vec<Persistence>, FaramirError> {
                 let rk = root_key(info, hive)?;
@@ -865,12 +943,17 @@ where
                 Ok(Err(e)) => {
                     diag::record(e);
                 }
+                // (the reader stopped on a cell: once for a hive, what it cannot
+                // read is left out and the technique is run again)
+                Err(_) if std::mem::take(&mut again) && set.repair(idx) => continue,
                 Err(p) => {
                     diag::record(FaramirError::TechniquePanicked(format!(
                         "{technique} on {label}: {}",
                         diag::panic_message(&*p)
                     )));
                 }
+            }
+            break;
             }
         }
     }
@@ -927,7 +1010,8 @@ where
     let mut any_hive = false;
     for idx in set.indices_for(Root::System) {
         any_hive = true;
-        let Some((info, hive)) = set.open(idx) else { continue };
+        let mut again = true;
+        while let Some((info, hive)) = set.open(idx) {
         let label = info.path.display().to_string();
         let result = catch_unwind(AssertUnwindSafe(|| -> Result<Vec<Persistence>, FaramirError> {
             let rk = root_key(info, hive)?;
@@ -959,12 +1043,15 @@ where
             Ok(Err(e)) => {
                 diag::record(e);
             }
+            Err(_) if std::mem::take(&mut again) && set.repair(idx) => continue,
             Err(p) => {
                 diag::record(FaramirError::TechniquePanicked(format!(
                     "{technique} on {label}: {}",
                     diag::panic_message(&*p)
                 )));
             }
+        }
+        break;
         }
     }
     if !any_hive {
@@ -2018,6 +2105,13 @@ pub fn run_technique(id: TechniqueId, set: &mut HiveSet, source: Option<&Path>) 
         TechniqueId::BootVerificationProgram => super::more::get_boot_verification_program(set),
         TechniqueId::DotNetDebugger => super::more::get_dotnet_debugger(set),
         TechniqueId::AccessibilityTools => super::more::get_accessibility_tools(set),
+        TechniqueId::WinsockProviders => super::rest::get_winsock_providers(set),
+        TechniqueId::CodecDrivers => super::rest::get_codec_drivers(set),
+        TechniqueId::FontDrivers => super::rest::get_font_drivers(set),
+        TechniqueId::PerformanceCounterDlls => super::rest::get_performance_counter_dlls(set),
+        TechniqueId::MsdtcLibraries => super::rest::get_msdtc_libraries(set),
+        TechniqueId::DiskCleanupHandlers => super::rest::get_disk_cleanup_handlers(set),
+        TechniqueId::BitsJobs => super::bits::get_bits_jobs(source),
         TechniqueId::DeletedRegistry => super::deleted::scan_set(set),
     }
 }

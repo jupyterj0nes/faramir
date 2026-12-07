@@ -89,6 +89,20 @@ enum Action {
     GetDotNetDebugger,
     /// What each accessibility tool of the logon screen starts (Accessibility ATs StartExe)
     GetAccessibilityTools,
+    /// Winsock providers that are not Windows' own: transport providers (Protocol_Catalog9) and namespace providers (NameSpace_Catalog5)
+    GetWinsockProviders,
+    /// Codecs and media drivers of Drivers32 that a stock Windows does not have, Wow6432Node too
+    GetCodecDrivers,
+    /// Font drivers other than the Adobe Type Manager driver
+    GetFontDrivers,
+    /// Performance counter DLLs (Services Performance Library) outside the Windows folder
+    GetPerformanceCounterDlls,
+    /// The Oracle libraries MSDTC loads (MTxOCI), when their names or folders are not the ones Windows puts
+    GetMsdtcLibraries,
+    /// Disk Cleanup handlers (VolumeCaches) whose DLL is outside the Windows folder, and the commands they run
+    GetDiskCleanupHandlers,
+    /// BITS jobs, read from the files of the queue (qmgr.db, or qmgr0.dat and qmgr1.dat) and the logs beside them: the program a job runs when it ends, or what it fetches and where to; also the jobs that are no longer in the queue and are still in a page
+    GetBitsJobs,
     GetDeletedPersistence,
     GetLinuxPersistence,
 }
@@ -161,6 +175,13 @@ impl Action {
             Action::GetBootVerificationProgram => TechniqueId::BootVerificationProgram,
             Action::GetDotNetDebugger => TechniqueId::DotNetDebugger,
             Action::GetAccessibilityTools => TechniqueId::AccessibilityTools,
+            Action::GetWinsockProviders => TechniqueId::WinsockProviders,
+            Action::GetCodecDrivers => TechniqueId::CodecDrivers,
+            Action::GetFontDrivers => TechniqueId::FontDrivers,
+            Action::GetPerformanceCounterDlls => TechniqueId::PerformanceCounterDlls,
+            Action::GetMsdtcLibraries => TechniqueId::MsdtcLibraries,
+            Action::GetDiskCleanupHandlers => TechniqueId::DiskCleanupHandlers,
+            Action::GetBitsJobs => TechniqueId::BitsJobs,
             Action::GetDeletedPersistence => TechniqueId::DeletedRegistry,
             Action::All | Action::GetLinuxPersistence => return None,
         })
@@ -436,7 +457,8 @@ fn windows_findings(set: &mut HiveSet, action: &Action, path: &Path) -> Vec<wind
 /// what a volume says of persistence files that are gone: the files of the
 /// Tasks and Startup folders are read with no registry.
 fn windows_without_hives(path: &Path) -> bool {
-    let has_windows = |dir: &Path| dir.join("Windows").exists() || dir.join("windows").exists();
+    // (or the folder of the BITS queue, which is not under `Windows`)
+    let has_windows = |dir: &Path| dir.join("Windows").exists() || dir.join("windows").exists() || windows::bits::DOWNLOADER_DIR.iter().fold(dir.to_path_buf(), |p, c| p.join(c)).is_dir();
     if has_windows(path) || windows::traces::any(path) {
         return true;
     }
@@ -1210,6 +1232,11 @@ fn own_console() -> bool {
 
 fn install_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
+        // (one for each cell of a damaged hive the reader is asked about: said
+        // once, with their count, by ERR_WIN_HIVE_CELLS_LEFT_OUT)
+        if faramir::windows::repair::probing() {
+            return;
+        }
         let msg = info
             .payload()
             .downcast_ref::<&str>()

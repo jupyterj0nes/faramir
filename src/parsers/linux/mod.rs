@@ -13,6 +13,8 @@ pub mod autostart;
 pub mod browser;
 pub mod proc;
 pub mod extra;
+pub mod initramfs;
+pub mod rest;
 
 use crate::event::Event;
 use std::path::Path;
@@ -326,6 +328,15 @@ fn process_single_file(path: &Path, computer_name: &str, events: &mut Vec<Event>
     // 1b. at jobs (their spool may lie under the one of cron)
     else if extra::is_at_spool(&path_str) {
         take(extra::parse_at_job(path, computer_name), path, events);
+    }
+    // 1b'. What the kernel unpacks and runs before the system is there
+    else if initramfs::is_initramfs(&path_str) {
+        take(initramfs::parse(path, computer_name), path, events);
+    }
+    // 1c. What was left of the catalogue, told by where the file is: logrotate, polkit,
+    //     dnf and yum plugins, git hooks and configuration, Python .pth, the boot loader
+    else if let Some(kind) = rest::Kind::of(&path_str) {
+        take(rest::parse(path, computer_name, kind), path, events);
     }
 
     // 2. Cron

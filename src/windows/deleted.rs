@@ -236,6 +236,8 @@ const SYSTEM_LOCATIONS: &[(&str, TechniqueId)] = &[
     (r"Services\NTDS", TechniqueId::ServerPluginDlls),
     (r"Services\DNS\Parameters", TechniqueId::ServerPluginDlls),
     (r"Services\WinSock2\Parameters", TechniqueId::AutodialDll),
+    (r"Services\WinSock2\Parameters\Protocol_Catalog9", TechniqueId::WinsockProviders),
+    (r"Services\WinSock2\Parameters\NameSpace_Catalog5", TechniqueId::WinsockProviders),
     (r"Services", TechniqueId::WindowsServices),
 ];
 
