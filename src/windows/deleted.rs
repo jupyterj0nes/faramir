@@ -527,6 +527,67 @@ pub fn past_findings(info: &HiveInfo, history: &blockcarve::hive_history::Histor
     out
 }
 
+/// The values in use of a hive whose name (in lower case) is one of `names`,
+/// as name and text: read from the cells, with no key walked. A value whose
+/// data is not text, or is in more than one cell, is not among them.
+pub fn values_in_use(bytes: &[u8], names: &std::collections::HashSet<String>) -> std::collections::HashSet<(String, String)> {
+    let mut out = std::collections::HashSet::new();
+    if bytes.len() < BASE_BLOCK_SIZE + HBIN_HEADER || names.is_empty() {
+        return out;
+    }
+    let r = &bytes[BASE_BLOCK_SIZE..];
+    let u16_at = |b: &[u8], o: usize| u16::from_le_bytes([b[o], b[o + 1]]) as usize;
+    let u32_at = |b: &[u8], o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+    let mut pos = 0usize;
+    while pos + HBIN_HEADER <= r.len() {
+        let size = if &r[pos..pos + 4] == b"hbin" { u32_at(r, pos + 8) as usize } else { 0 };
+        if size == 0 || !size.is_multiple_of(4096) || pos + size > r.len() {
+            pos += 4096;
+            continue;
+        }
+        let end = pos + size;
+        let mut c = pos + HBIN_HEADER;
+        while c + 8 <= end {
+            let raw = i32::from_le_bytes([r[c], r[c + 1], r[c + 2], r[c + 3]]);
+            let csize = raw.unsigned_abs() as usize;
+            if csize < 8 || !csize.is_multiple_of(8) || c + csize > end {
+                break;
+            }
+            let p = &r[c + 4..c + csize];
+            if raw < 0 && p.len() >= 20 && &p[..2] == b"vk" {
+                let name_len = u16_at(p, 2);
+                let name = if name_len == 0 {
+                    Some("(Default)".to_string())
+                } else if 20 + name_len > p.len() {
+                    None
+                } else if u16_at(p, 16) & 1 != 0 {
+                    Some(p[20..20 + name_len].iter().map(|b| *b as char).collect())
+                } else {
+                    Some(String::from_utf16_lossy(&p[20..20 + name_len].chunks_exact(2).map(|u| u16::from_le_bytes([u[0], u[1]])).collect::<Vec<_>>()))
+                };
+                if let Some(name) = name.filter(|n| names.contains(&n.to_lowercase())) {
+                    let dsize = u32_at(p, 4);
+                    let len = (dsize & 0x7fff_ffff) as usize;
+                    let data = if dsize & 0x8000_0000 != 0 {
+                        p.get(8..8 + len.min(4)).map(|d| d.to_vec())
+                    } else {
+                        let at = u32_at(p, 8) as usize;
+                        r.get(at..at + 4).map(|s| i32::from_le_bytes([s[0], s[1], s[2], s[3]]).unsigned_abs() as usize).filter(|cell| len + 4 <= *cell).and_then(|_| r.get(at + 4..at + 4 + len)).map(|d| d.to_vec())
+                    };
+                    let value = blockcarve::hive_cells::RawValue { offset: c as u32, allocated: true, name, data_type: u32_at(p, 12), data };
+                    let read = value_from(value, false);
+                    if let Some(text) = read.data.filter(|_| !read.from_binary) {
+                        out.insert((read.name.to_lowercase(), text));
+                    }
+                }
+            }
+            c += csize;
+        }
+        pos = end;
+    }
+    out
+}
+
 /// Takes out of what the logs carry what the hive still has. The logs say
 /// what a cell held: when Windows writes a key again somewhere else (it does
 /// so with whole hives, to make them smaller), the cell holds something else
@@ -534,11 +595,19 @@ pub fn past_findings(info: &HiveInfo, history: &blockcarve::hive_history::Histor
 /// persistence location is looked for in the hive of today by its key and its
 /// name: with the same data it is not a thing of the past; with other data it
 /// is an earlier value, and not a deleted one. A key that is there today is
-/// not a deleted key. Returns how many were taken out.
+/// not a deleted key. A value the logs tie to no key cannot be looked for
+/// that way: it is taken out when a value in use anywhere in the hive has its
+/// name and its data, since one that moved is far more likely than one that
+/// was deleted and has a twin (which is the one case this loses). Returns how
+/// many were taken out.
 pub fn drop_what_the_hive_still_has(set: &mut HiveSet, idx: usize, history: &mut blockcarve::hive_history::History) -> usize {
     use blockcarve::hive_history::Fate;
     use nt_hive2::SubPath;
     use std::collections::HashMap;
+    // the values tied to no key that would be rows: is each in use somewhere today?
+    let loose = |v: &blockcarve::hive_history::PastValue| v.fate == Fate::Gone && v.key_path.as_deref().is_none_or(|k| k.starts_with("?\\"));
+    let names: std::collections::HashSet<String> = history.values.iter().filter(|v| loose(v)).map(|v| if v.value.name.is_empty() { "(default)".to_string() } else { v.value.name.to_lowercase() }).collect();
+    let in_use = if names.is_empty() { Default::default() } else { set.hive_bytes(idx).map(|b| values_in_use(&b, &names)).unwrap_or_default() };
     let Some((info, hive)) = set.open(idx) else { return 0 };
     let kind = info.kind;
     // the values of a key of today, by name in lower case (`None`: no such key)
@@ -560,6 +629,10 @@ pub fn drop_what_the_hive_still_has(set: &mut HiveSet, idx: usize, history: &mut
     };
     let before = history.values.len() + history.keys.len();
     history.values.retain_mut(|v| {
+        if loose(v) {
+            let then = value_from(v.value.clone(), false);
+            return !then.data.is_some_and(|d| !then.from_binary && in_use.contains(&(then.name.to_lowercase(), d)));
+        }
         let Some(key) = v.key_path.as_deref().filter(|k| !k.starts_with("?\\")) else { return true };
         if locate_deleted_path(key, kind).is_none() {
             return true;

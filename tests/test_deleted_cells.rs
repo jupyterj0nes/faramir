@@ -455,6 +455,55 @@ fn what_only_moved_to_another_cell_is_not_deleted() {
     assert!(all.iter().any(|p| p.value == r"C:\Users\Public\cc\bad.exe" && p.source == SOURCE_PREVIOUS), "{all:?}");
 }
 
+/// A value the logs tie to no key is looked for in the whole hive by its
+/// name and its data: in use somewhere today, it moved; nowhere, it is gone.
+#[test]
+fn a_value_of_no_known_key_that_is_in_use_today_is_not_deleted() {
+    use blockcarve::hive_cells::RawValue;
+    use blockcarve::hive_history::{Fate, History, PastValue};
+    let d = TempDir::new("del_loose");
+    let mut sw = HiveBuilder::software();
+    sw.sz(r"Microsoft\Somewhere\Deep", "DllPath", r"C:\Windows\System32\moved.dll")
+        .sz(r"Microsoft\Somewhere\Deep", "", r"C:\Windows\System32\unnamed.exe")
+        .sz(r"Microsoft\Somewhere\Else", "Xy", "ab");
+    let bytes = sw.build();
+    let path = d.write("SOFTWARE", &bytes);
+    let info = classify_hive(&path, &d.path).unwrap();
+    let utf16 = |s: &str| s.encode_utf16().chain([0]).flat_map(|u| u.to_le_bytes()).collect::<Vec<u8>>();
+    let past = |name: &str, data: &str, key: Option<&str>, at: u32| PastValue {
+        sequence: 9,
+        fate: Fate::Gone,
+        value: RawValue { offset: at, allocated: true, name: name.into(), data_type: 1, data: Some(utf16(data)) },
+        key_path: key.map(String::from),
+        key_timestamp: None,
+        now: None,
+    };
+    let mut h = History {
+        values: vec![
+            past("DllPath", r"C:\Windows\System32\moved.dll", None, 0x100),
+            past("(Default)", r"C:\Windows\System32\unnamed.exe", None, 0x120),
+            past("DllPath", r"C:\Windows\System32\gone.dll", None, 0x140),
+            past("Other", r"C:\Windows\System32\moved.dll", None, 0x160),
+            past("DLLPATH", r"C:\Windows\System32\moved.dll", Some(r"?\Lost\Key"), 0x180),
+        ],
+        ..Default::default()
+    };
+    // the names asked for, and only those, are read from the cells
+    let names = ["dllpath", "(default)", "xy"].iter().map(|s| s.to_string()).collect();
+    let live = values_in_use(&bytes, &names);
+    assert!(live.contains(&("dllpath".to_string(), r"C:\Windows\System32\moved.dll".to_string())), "{live:?}");
+    assert!(live.contains(&("(default)".to_string(), r"C:\Windows\System32\unnamed.exe".to_string())), "{live:?}");
+    assert!(live.contains(&("xy".to_string(), "ab".to_string())), "data kept in the value cell itself: {live:?}");
+    assert!(values_in_use(&bytes[..100], &names).is_empty() && values_in_use(&bytes, &Default::default()).is_empty());
+    let mut set = HiveSet::from_paths(&[path], &d.path);
+    assert_eq!(drop_what_the_hive_still_has(&mut set, 0, &mut h), 3);
+    let f = past_findings(&info, &h);
+    let said: Vec<(&str, &str)> = f.iter().map(|p| (p.path.as_str(), p.value.as_str())).collect();
+    assert_eq!(f.len(), 2, "{said:?}");
+    assert!(f.iter().any(|p| p.value.ends_with("gone.dll") && p.path.starts_with("deleted value DllPath (key unknown)")), "{said:?}");
+    assert!(f.iter().any(|p| p.path.starts_with("deleted value Other (key unknown)")), "another name is another value: {said:?}");
+}
+
 /// A finding of a log that the live system or a free cell already gives is not said twice.
 #[test]
 fn a_log_finding_already_known_is_folded() {

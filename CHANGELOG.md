@@ -10,7 +10,7 @@
 
 ### Fixed
 
-- **A value that only moved is not a deleted one.** What the transaction logs carry was compared with the hive cell by cell, so a key or a value Windows had written again in another cell (it does that with a whole hive, to make it smaller) read as deleted, or as the earlier data of the value that took its cell. It is now looked for in the hive by its key and its name before anything is said. On a server whose `SOFTWARE` had been written again that took out the stock values of `MSDTC\MTxOCI`, of `Image File Execution Options` and of Group Policy that were being given as deleted.
+- **A value that only moved is not a deleted one.** What the transaction logs carry was compared with the hive cell by cell, so a key or a value Windows had written again in another cell (it does that with a whole hive, to make it smaller) read as deleted, or as the earlier data of the value that took its cell. It is now looked for in the hive by its key and its name before anything is said, and a value the logs tie to no key by its name and its data among every value in use. On a server whose `SOFTWARE` had been written again that took out the stock values of `MSDTC\MTxOCI`, of `Image File Execution Options` and of Group Policy that were being given as deleted, and all but three of the 141 values of no known key.
 
 ### A damaged hive is read around its damage
 
