@@ -527,6 +527,64 @@ pub fn past_findings(info: &HiveInfo, history: &blockcarve::hive_history::Histor
     out
 }
 
+/// Takes out of what the logs carry what the hive still has. The logs say
+/// what a cell held: when Windows writes a key again somewhere else (it does
+/// so with whole hives, to make them smaller), the cell holds something else
+/// and the key and its values are where they were moved to. So each value of a
+/// persistence location is looked for in the hive of today by its key and its
+/// name: with the same data it is not a thing of the past; with other data it
+/// is an earlier value, and not a deleted one. A key that is there today is
+/// not a deleted key. Returns how many were taken out.
+pub fn drop_what_the_hive_still_has(set: &mut HiveSet, idx: usize, history: &mut blockcarve::hive_history::History) -> usize {
+    use blockcarve::hive_history::Fate;
+    use nt_hive2::SubPath;
+    use std::collections::HashMap;
+    let Some((info, hive)) = set.open(idx) else { return 0 };
+    let kind = info.kind;
+    // the values of a key of today, by name in lower case (`None`: no such key)
+    type Values = Option<HashMap<String, Option<String>>>;
+    let mut cache: HashMap<String, Values> = HashMap::new();
+    let mut live = |path: &str| -> Values {
+        if let Some(v) = cache.get(path) {
+            return v.clone();
+        }
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Values {
+            let root = hive.root_key_node().ok()?;
+            let key = root.subpath(path, hive).ok()??;
+            let key = key.borrow();
+            Some(key.values().iter().map(|v| (v.name().to_lowercase(), super::techniques::string_value(v))).collect())
+        }))
+        .unwrap_or(None);
+        cache.insert(path.to_string(), read.clone());
+        read
+    };
+    let before = history.values.len() + history.keys.len();
+    history.values.retain_mut(|v| {
+        let Some(key) = v.key_path.as_deref().filter(|k| !k.starts_with("?\\")) else { return true };
+        if locate_deleted_path(key, kind).is_none() {
+            return true;
+        }
+        let Some(values) = live(key) else { return true };
+        let then = value_from(v.value.clone(), false);
+        match values.get(&then.name.to_lowercase()) {
+            None => true,
+            Some(now) => {
+                let same = match (&then.data, now) {
+                    (Some(a), Some(b)) => a.trim_end_matches('\0') == b.as_str(),
+                    // (what it held then is not in the logs, or it is not text: nothing to tell apart)
+                    _ => v.fate == Fate::Gone,
+                };
+                if !same {
+                    v.fate = Fate::Changed;
+                }
+                !same
+            }
+        }
+    });
+    history.keys.retain(|k| k.path.starts_with("?\\") || locate_deleted_path(&k.path, kind).is_none() || live(&k.path).is_none());
+    before - (history.values.len() + history.keys.len())
+}
+
 /// The transaction logs of a hive: the ones its opening found, else the ones
 /// beside it. Read whole, each up to [`MAX_LOG_BYTES`].
 fn logs_of(info: &HiveInfo, recovery: Option<&super::hives::RecoveryReport>) -> Vec<Vec<u8>> {
@@ -564,7 +622,11 @@ pub fn scan_set(set: &mut HiveSet) -> Vec<Persistence> {
         let logs = logs_of(&info, set.recovery(idx));
         if !logs.is_empty() {
             let slices: Vec<&[u8]> = logs.iter().map(|l| l.as_slice()).collect();
-            if let Some(history) = blockcarve::hive_history::history(&bytes, &slices) {
+            if let Some(mut history) = blockcarve::hive_history::history(&bytes, &slices) {
+                let moved = drop_what_the_hive_still_has(set, idx, &mut history);
+                if moved > 0 {
+                    out!("\t{}: {moved} key(s) and value(s) of the logs are in the hive today, in another cell", info.path.display());
+                }
                 if !history.values.is_empty() || !history.keys.is_empty() {
                     out!(
                         "\t{}: {} log entr(ies) (sequences {} to {}), {} earlier or deleted value(s), {} deleted key(s)",

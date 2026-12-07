@@ -9,7 +9,7 @@ Every autostart, hijack and backdoor of a Windows or Linux host, live or deleted
 <a href="https://github.com/jupyterj0nes/faramir/releases/latest"><img src="https://img.shields.io/github/v/release/jupyterj0nes/faramir?label=release" alt="Release"></a>
 <img src="https://img.shields.io/badge/Rust-stable-orange?logo=rust" alt="Rust">
 <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-blue" alt="Platform">
-<img src="https://img.shields.io/badge/tests-1402%20passing-brightgreen" alt="Tests">
+<img src="https://img.shields.io/badge/tests-1403%20passing-brightgreen" alt="Tests">
 <img src="https://img.shields.io/badge/license-AGPL--3.0-lightgrey" alt="License">
 </p>
 

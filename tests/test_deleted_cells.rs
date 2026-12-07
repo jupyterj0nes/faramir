@@ -399,6 +399,62 @@ fn what_the_transaction_logs_carry_becomes_findings() {
     assert!(all.iter().any(|p| p.value == r"C:\Windows\Temp\evil.exe" && p.recovered_from == "txlog:41"), "{all:?}");
 }
 
+/// A hive written again somewhere else (Windows does it to make a hive
+/// smaller) leaves in the logs every key and value in the cell it had: they
+/// are not deleted, they moved. What is in the hive today under the same key
+/// and name is not said; with other data it is an earlier value.
+#[test]
+fn what_only_moved_to_another_cell_is_not_deleted() {
+    use blockcarve::hive_history::{history, Fate};
+    use blockcarve::hive_logs::synthetic_log;
+    let d = TempDir::new("del_moved");
+    // the same three services, written in another order: every cell is another one
+    let services = [("Aaaaaa", r"C:\Program Files\aa\one.exe"), ("Bbbbbb", r"C:\Program Files\bb\two.exe"), ("Cccccc", r"C:\Program Files\cc\six.exe")];
+    let build = |order: [usize; 3], third: &str| {
+        let mut sw = HiveBuilder::system();
+        sw.dword("Select", "Current", 1);
+        for i in order {
+            let (name, image) = services[i];
+            sw.sz(&format!(r"ControlSet001\Services\{name}"), "ImagePath", if i == 2 { third } else { image });
+        }
+        sw.build()
+    };
+    let then = build([0, 1, 2], r"C:\Users\Public\cc\bad.exe");
+    let now = build([2, 1, 0], services[2].1);
+    assert_eq!(then.len(), now.len());
+    let pages: Vec<(usize, Vec<u8>)> = then[4096..].chunks(4096).enumerate().map(|(i, c)| (i * 4096, c.to_vec())).collect();
+    let log = synthetic_log(&[(77, pages)]);
+    let path = d.write("SYSTEM", &now);
+    d.write("SYSTEM.LOG1", &log);
+    let info = classify_hive(&path, &d.path).unwrap();
+    // read by cells alone, the logs say the services are gone
+    let h = history(&now, &[&log]).unwrap();
+    let before = past_findings(&info, &h);
+    // (as gone, or as the earlier data of the value that is in that cell today)
+    assert!(h.values.iter().any(|v| matches!(v.fate, Fate::Gone | Fate::Changed) && v.value.name == "ImagePath"), "{:?}", h.values);
+    assert!(before.iter().any(|p| p.value == services[0].1 && p.recovered_from == "txlog:77"), "the case is the one meant: {before:?}");
+    // looked for in the hive of today, they are there
+    let mut set = HiveSet::from_paths(&[path], &d.path);
+    let mut h2 = h.clone();
+    let idx = (0..set.len()).find(|i| set.info(*i).is_some()).unwrap();
+    let out = drop_what_the_hive_still_has(&mut set, idx, &mut h2);
+    assert!(out >= 1, "{out}");
+    let after = past_findings(&info, &h2);
+    for (_, image) in services {
+        assert!(!after.iter().any(|p| p.value == image), "{image} is in the hive today: {after:?}");
+    }
+    assert!(!after.iter().any(|p| p.path.starts_with("deleted key")), "{after:?}");
+    // the one that held something else is an earlier value, not a deleted one
+    let bad = after.iter().find(|p| p.value == r"C:\Users\Public\cc\bad.exe").unwrap_or_else(|| panic!("{after:?}"));
+    assert_eq!(bad.source, SOURCE_PREVIOUS);
+    assert!(bad.path.starts_with(r"earlier value of ControlSet001\Services\Cccccc\ImagePath"), "{}", bad.path);
+    // and through the technique
+    diag::clear();
+    let all = run_technique(TechniqueId::DeletedRegistry, &mut set, None);
+    assert!(!all.iter().any(|p| p.value == services[0].1 || p.value == services[1].1), "{all:?}");
+    assert!(all.iter().any(|p| p.value == r"C:\Users\Public\cc\bad.exe" && p.source == SOURCE_PREVIOUS), "{all:?}");
+}
+
 /// A finding of a log that the live system or a free cell already gives is not said twice.
 #[test]
 fn a_log_finding_already_known_is_folded() {
