@@ -117,7 +117,17 @@ fn value_from(v: blockcarve::hive_cells::RawValue, interior: bool) -> RawValue {
 pub fn binary_paths(data: &[u8]) -> Option<String> {
     let mut found: Vec<String> = Vec::new();
     let mut run: Vec<u16> = Vec::new();
-    let flush = |run: &mut Vec<u16>, found: &mut Vec<String>| {
+    // `at`: where the run began. The texts of a task's actions are counted and
+    // not ended (four bytes of length, then the text), so the length of the
+    // next one reads as one more letter (`x.exeD`): a run that has its length
+    // before it is cut to that length.
+    let flush = |run: &mut Vec<u16>, found: &mut Vec<String>, at: usize| {
+        if at >= 4 {
+            let said = u32::from_le_bytes([data[at - 4], data[at - 3], data[at - 2], data[at - 1]]) as usize;
+            if said.is_multiple_of(2) && (6..run.len()).contains(&(said / 2)) {
+                run.truncate(said / 2);
+            }
+        }
         if run.len() >= 6 {
             let text = String::from_utf16_lossy(run);
             if looks_executable(&text) && !found.contains(&text) && found.len() < 8 {
@@ -128,18 +138,22 @@ pub fn binary_paths(data: &[u8]) -> Option<String> {
     };
     // both alignments: the text of a blob starts where its header ends
     for start in 0..2usize.min(data.len()) {
-        for c in data[start..].chunks_exact(2) {
+        let mut at = start;
+        for (i, c) in data[start..].chunks_exact(2).enumerate() {
             let u = u16::from_le_bytes([c[0], c[1]]);
             if (0x20..0x7f).contains(&u) || (0xa0..0xd800).contains(&u) {
+                if run.is_empty() {
+                    at = start + i * 2;
+                }
                 run.push(u);
                 if run.len() > 1024 {
-                    flush(&mut run, &mut found);
+                    flush(&mut run, &mut found, at);
                 }
             } else {
-                flush(&mut run, &mut found);
+                flush(&mut run, &mut found, at);
             }
         }
-        flush(&mut run, &mut found);
+        flush(&mut run, &mut found, at);
     }
     (!found.is_empty()).then(|| found.join(" ; "))
 }

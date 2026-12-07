@@ -238,7 +238,7 @@ fn deleted_multi_string_and_binary_values_give_their_text() {
     let d = TempDir::new("del_binary");
     let mut actions = vec![3u8, 0, 0x0c, 0, 0, 0];
     actions.extend("Author".encode_utf16().flat_map(|u| u.to_le_bytes()));
-    actions.extend([0x66u8, 0x66, 0, 0, 0, 0, 0x2a, 0, 0, 0]);
+    actions.extend([0x66u8, 0x66, 0, 0, 0, 0, 0x2e, 0, 0, 0]);
     actions.extend(r"C:\Users\Public\run.exe".encode_utf16().flat_map(|u| u.to_le_bytes()));
     actions.extend([0u8, 0, 4, 0, 0, 0]);
     actions.extend("-q".encode_utf16().flat_map(|u| u.to_le_bytes()));
@@ -502,6 +502,35 @@ fn a_value_of_no_known_key_that_is_in_use_today_is_not_deleted() {
     assert_eq!(f.len(), 2, "{said:?}");
     assert!(f.iter().any(|p| p.value.ends_with("gone.dll") && p.path.starts_with("deleted value DllPath (key unknown)")), "{said:?}");
     assert!(f.iter().any(|p| p.path.starts_with("deleted value Other (key unknown)")), "another name is another value: {said:?}");
+}
+
+/// The texts of a task's actions are counted, not ended: the length of the
+/// arguments is not one more letter of the program.
+#[test]
+fn a_counted_text_of_binary_data_stops_at_its_length() {
+    let counted = |s: &str| {
+        let b: Vec<u8> = s.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+        [(b.len() as u32).to_le_bytes().to_vec(), b].concat()
+    };
+    // (the layout of `Actions`: a version, a context, then for each action a
+    // kind, an id, the program, the arguments and the folder, each counted)
+    let mut actions = vec![3u8, 0];
+    actions.extend(counted("LocalSystem"));
+    actions.extend([0x66, 0x66, 0, 0, 0, 0]);
+    actions.extend(counted(r"C:\ProgramData\Vendor\Platform\tool.exe"));
+    // 0x44 bytes of arguments: `D` and a NUL, read as text
+    let arguments = "Scan -ScheduleJob -RestrictPrivil.";
+    assert_eq!(arguments.len() * 2, 0x44);
+    actions.extend(counted(arguments));
+    actions.extend(counted(""));
+    assert_eq!(binary_paths(&actions).as_deref(), Some(r"C:\ProgramData\Vendor\Platform\tool.exe"));
+    // a text with no length before it is taken whole, as before
+    let bare: Vec<u8> = r"C:\Temp\loose.exe".encode_utf16().chain([0]).flat_map(|u| u.to_le_bytes()).collect();
+    assert_eq!(binary_paths(&[vec![9u8, 0, 0, 0, 9, 0], bare.clone()].concat()).as_deref(), Some(r"C:\Temp\loose.exe"));
+    assert_eq!(binary_paths(&bare).as_deref(), Some(r"C:\Temp\loose.exe"));
+    // a length that is not the text's own (longer than it, or odd) cuts nothing
+    let long = [100u32.to_le_bytes().to_vec(), bare.clone()].concat();
+    assert_eq!(binary_paths(&long).as_deref(), Some(r"C:\Temp\loose.exe"));
 }
 
 /// A finding of a log that the live system or a free cell already gives is not said twice.
