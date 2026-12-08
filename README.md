@@ -9,7 +9,7 @@ Every autostart, hijack and backdoor of a Windows or Linux host, live or deleted
 <a href="https://github.com/jupyterj0nes/faramir/releases/latest"><img src="https://img.shields.io/github/v/release/jupyterj0nes/faramir?label=release" alt="Release"></a>
 <img src="https://img.shields.io/badge/Rust-stable-orange?logo=rust" alt="Rust">
 <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-blue" alt="Platform">
-<img src="https://img.shields.io/badge/tests-1406%20passing-brightgreen" alt="Tests">
+<img src="https://img.shields.io/badge/tests-1417%20passing-brightgreen" alt="Tests">
 <img src="https://img.shields.io/badge/license-AGPL--3.0-lightgrey" alt="License">
 </p>
 
@@ -67,6 +67,21 @@ From source, on stable Rust: `cargo build --release` (the command line), `cargo 
 | **Raw bytes** (`--carve`) | Registry hives, hive bins, `$MFT` records and event log chunks in an image, a pagefile or a memory dump; the text of Linux units, crontabs and SSH keys in the free space. |
 
 Everything lands in one CSV of 19 columns, the same verticals as [masstin](https://github.com/jupyterj0nes/masstin)'s timeline, so a persistence timeline and a lateral-movement one line up column by column. [The columns →](docs/output.md)
+
+## Does it find it?
+
+Run with nothing but the evidence on public images of compromised machines, whose answers are published:
+
+| Public evidence | Rows | Flagged | Of the intrusion |
+|---|---|---|---|
+| [The Stolen Szechuan Sauce](https://dfirmadness.com/the-stolen-szechuan-sauce/), domain controller (Server 2012 R2) | 797 | 6 | 5: the Run value with the PowerShell payload, three getsystem services, the attacker's service in `System32` |
+| The same case, the desktop (Windows 10) | 1,506 | 7 | 3 |
+| [KAPE triage of a host with WannaCry](https://github.com/cado-security/kape-wannacry) | 1,182 | 6 | 1: the Run value of `tasksche.exe`, first by score |
+| [Compromised HDFS cluster](https://github.com/ashemery/LinuxForensics), the master (Ubuntu 16.04) | 1,346 | 10 | 2: the unit that runs the web shell, and the editor's deleted swap file of it |
+| [Compromised web server](https://github.com/ashemery/LinuxForensics) (Ubuntu 14.04) | 340 | 14 | 0: the intruder persisted with accounts, which faramir does not list |
+| [SysInternals case](https://archive.org/details/sysinternals-case) (Ali Hadi) (Windows 10) | 1,434 | 21 | 1: the service the fake tool installs in `C:\Windows`; the rest is what removing a product left behind |
+
+On the two clean Windows hosts the rules were measured on, the same build flags one row. What each run found, what it missed and what it changed in the rules: [Hunting →](docs/hunting.md#measured-on-public-evidence)
 
 ## How the hunt decides
 

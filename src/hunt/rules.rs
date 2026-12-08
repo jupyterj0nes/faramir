@@ -262,6 +262,24 @@ const RARE_SLOTS: &[&str] = &[
 
 /// The medium rules that read what a command line does, not where its image
 /// is: they speak for an entry that is stock only by its folder.
+/// The rules that say one thing in several ways: the folder of what runs is
+/// not one a program is installed in. A script there (`H1009`), a task of
+/// SYSTEM there (`H1015`), a signed binary given a file there (`H1020`) and the
+/// folder itself (`H3001`, `H3002`, `H3003`) read the same fact of the row, so
+/// on one row they are one piece of evidence and not several: the points of a
+/// row take the heaviest of them, where rules that read different facts add.
+/// (Summing is what independent evidence does in log space; these are not
+/// independent, each of them is true because the folder is what it is.)
+pub const READS_THE_FOLDER: &[&str] = &["H1008", "H1009", "H1013", "H1015", "H1020", "H2013", "H2020", "H2023", "H3001", "H3002", "H3003", "H3015"];
+
+/// What the rules that fired on a row add to its score: every rule its own
+/// points, and the rules of [`READS_THE_FOLDER`] the heaviest of theirs once.
+pub fn points_of(fired: &[&'static Rule], points: impl Fn(&str) -> u32) -> u32 {
+    let other: u32 = fired.iter().filter(|r| !READS_THE_FOLDER.contains(&r.id)).map(|r| points(r.id)).sum();
+    let folder = fired.iter().filter(|r| READS_THE_FOLDER.contains(&r.id)).map(|r| points(r.id)).max().unwrap_or(0);
+    other + folder
+}
+
 pub const READS_THE_COMMAND: &[&str] = &["H1002", "H1012", "H1016", "H1022", "H1024", "H3008", "H3009", "H3011", "H3016", "H3017"];
 
 /// Folders anybody can write to and nothing is installed in.
@@ -304,7 +322,7 @@ fn names_a_scratch_file(r: &Row) -> bool {
 const NETSH_HELPERS: &[&str] = &[
     "authfwcfg.dll", "dhcpcmonitor.dll", "dot3cfg.dll", "fwcfg.dll", "hnetmon.dll", "ifmon.dll", "netiohlp.dll", "nettrace.dll", "nshhttp.dll",
     "nshipsec.dll", "nshwfp.dll", "peerdistsh.dll", "rasmontr.dll", "rpcnsh.dll", "whhelper.dll", "wshelper.dll", "netkvmco.dll", "wcnnetsh.dll",
-    "wlancfg.dll", "wwancfg.dll", "p2pnetsh.dll", "napmontr.dll", "nshdnsclient.dll", "dhcpcmonitor.dll",
+    "wlancfg.dll", "wwancfg.dll", "p2pnetsh.dll", "napmontr.dll", "nshdnsclient.dll", "dhcpcmonitor.dll", "netprofm.dll",
 ];
 
 /// Drivers known for being brought along to be abused: signed, and with a hole
@@ -428,7 +446,7 @@ const REVERSE_SHELL: &[&str] = &[
 const OBFUSCATION: &[&str] = &[
     "base64 -d", "base64 --decode", "base64 -di", "| base64", "|base64", "xxd -r", "xxd -p -r", "openssl enc -d", "openssl base64 -d",
     "eval \"$(", "eval $(", "eval `", "eval(", "| sh -", "printf '\\x", "$'\\x", "frombase64string", "-encodedcommand", "-enc ",
-    "-ec ", "-e aaa", "-e jab", "-e sqb", "-e iab", "-e caa", "-e dqb", "-enco", "::decompress", "gzipstream", "deflatestream", "[char]",
+    "-e aaa", "-e jab", "-e sqb", "-e iab", "-e caa", "-e dqb", "-enco", "::decompress", "gzipstream", "deflatestream", "[char]",
     "-join", "replace('", "-replace", "iex(", "invoke-expression", "[scriptblock]::create", "^p^o^w^e", "p^o^w", "c^m^d", "\"^\"", "\\x3", "chr(", "strreverse",
     "unescape(", "string.fromcharcode", "rot13", "tr 'a-za-z' 'n-za-mn-za-m'", "rev |", "| rev", "python -c \"exec(", "python3 -c \"exec(",
     "python -c 'exec(", "python3 -c 'exec(", "exec(base64", "exec(__import__('base64')", "exec(__import__(\"base64\")", "perl -e 'use mime::base64", "perl -mmime::base64",
@@ -573,6 +591,8 @@ pub static RULES: &[Rule] = &[
             is_windows(r)
                 && SYSTEM_BINARY_NAMES.contains(&r.image_name.as_str())
                 && !matches!(r.family, DirFamily::System32 | DirFamily::SysWow64 | DirFamily::WindowsDir | DirFamily::Bare)
+                // (the engine of Windows Defender is in Defender's own folder, in ProgramData or in Program Files)
+                && !(r.family == DirFamily::ProgramFiles && r.image.to_lowercase().contains("\\windows defender\\"))
         },
     },
     Rule {
@@ -680,7 +700,8 @@ pub static RULES: &[Rule] = &[
         attack: "T1021.002",
         level: Level::High,
         title: "Image on a network share",
-        check: |r| is_windows(r) && r.family == DirFamily::Unc,
+        // (`\\.\pipe\x` and `\\?\C:\x` are this machine, not another's share)
+        check: |r| is_windows(r) && r.family == DirFamily::Unc && !r.image.starts_with("\\\\.\\") && !r.image.starts_with("\\\\?\\"),
     },
     Rule {
         id: "H1014",
@@ -989,6 +1010,8 @@ pub static RULES: &[Rule] = &[
         check: |r| {
             !is_browser_technique(r)
                 && (any(&r.command_lower, OBFUSCATION)
+                    // (`-ec` is PowerShell's encoded command; of `sh -ec` it is "stop at the first error")
+                    || (r.os != Os::Linux && r.command_lower.contains("-ec "))
                     || tokens(&r.command_lower).any(|t| t == "iex")
                     || (r.os == Os::Windows && (caret_in_a_word(&r.command_lower) || powershell(&r.command_lower).is_some_and(|ps| ps.encoded)))
                     || any(&r.command_lower, &["printf '\\1", "printf \"\\1", "$'\\1"]))
@@ -1046,7 +1069,8 @@ pub static RULES: &[Rule] = &[
         attack: "T1036",
         level: Level::Low,
         title: "Random-looking or tiny file name",
-        check: |r| runs_code(r) && matches!(r.name_class, NameClass::HexLike | NameClass::DigitHeavy | NameClass::Tiny) && r.family != DirFamily::Bare,
+        // (the tools of a Linux system have names of two letters, `sh`, `ip`, `rc`: in its own folders a tiny name says nothing)
+        check: |r| runs_code(r) && matches!(r.name_class, NameClass::HexLike | NameClass::DigitHeavy | NameClass::Tiny) && r.family != DirFamily::Bare && !(is_linux(r) && r.name_class == NameClass::Tiny && (r.family.is_system() || r.family == DirFamily::Etc)),
     },
     Rule {
         id: "H3014",
@@ -1150,6 +1174,60 @@ static LATER: &[Rule] = &[
         check: |r| is_windows(r) && r.technique == "netsh_helper_dll" && !r.image_name.is_empty() && !NETSH_HELPERS.contains(&r.image_name.as_str()),
     },
     Rule {
+        id: "H2031",
+        attack: "T1543.002",
+        level: Level::Medium,
+        title: "Service unit made on the machine that runs a script",
+        // A unit in `/etc/systemd/system` is nobody's package: the administrator
+        // wrote it, or whoever was the administrator that day. One that gives a
+        // script to an interpreter (`/usr/bin/env php /usr/local/x/cluster.php`)
+        // runs what no package ships either.
+        check: |r| {
+            // (a link in `multi-user.target.wants` is how a unit is enabled, its own or a package's: not a unit)
+            is_linux(r) && r.technique == "systemd:service" && r.location.strip_prefix("/etc/systemd/system/").is_some_and(|unit| !unit.contains('/')) && {
+                let mut words = r.command_lower.split_whitespace().map(|w| w.trim_matches(['-', '@', '+', '!', ':', '"', '\'']));
+                let first = words.next().unwrap_or("");
+                let name = |w: &str| w.rsplit('/').next().unwrap_or("").to_string();
+                let program = if name(first) == "env" { words.find(|w| !w.contains('=') && !w.starts_with('-')).map(name).unwrap_or_default() } else { name(first) };
+                let stem = program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+                ["php", "python", "perl", "ruby", "node", "nodejs", "lua", "sh", "bash", "dash", "zsh", "ksh"].contains(&stem)
+            }
+        },
+    },
+    Rule {
+        id: "H1026",
+        attack: "T1036.005",
+        level: Level::Medium,
+        title: "In a system folder under a name Windows does not ship",
+        // Whoever is an administrator can write to System32, and what is put there
+        // looks like the system's by its folder alone. The drivers of a machine's
+        // hardware are there by the dozen under their makers' names: not those.
+        check: |r| {
+            is_windows(r)
+                && runs_code(r)
+                && matches!(r.family, DirFamily::System32 | DirFamily::SysWow64 | DirFamily::WindowsDir)
+                && r.image_ext != ".sys"
+                && !r.image.to_lowercase().contains("\\drivers\\")
+                && !r.image.to_lowercase().contains("\\driverstore\\")
+                && super::known_good::name_windows_does_not_ship(r)
+        },
+    },
+    Rule {
+        id: "H1025",
+        attack: "T1134.001",
+        level: Level::High,
+        title: "Service that writes its name to a named pipe (getsystem)",
+        // What Meterpreter and Cobalt Strike install to become SYSTEM: a service whose
+        // command is `cmd /c echo <x> > \\.\pipe\<x>`, or a library started with
+        // `rundll32 <dll>,a /p:<x>`; the service is deleted as soon as it has run.
+        check: |r| {
+            is_windows(r) && {
+                let cmd = plain(&r.command_lower);
+                (cmd.contains("\\\\.\\pipe\\") && cmd.contains("echo ") && cmd.contains('>')) || (cmd.contains("rundll32") && cmd.contains(",a /p:"))
+            }
+        },
+    },
+    Rule {
         id: "H2030",
         attack: "T1546.004",
         level: Level::Medium,
@@ -1192,7 +1270,16 @@ static LATER: &[Rule] = &[
         title: "Hidden file or folder in the path of what runs",
         // (a hidden folder outside the system tree is already the family `Hidden`:
         // this is the hidden name itself, and the hidden folder under /usr or /lib)
-        check: |r| is_linux(r) && runs_code(r) && r.family != DirFamily::Hidden && r.image.starts_with('/') && r.image_name != ".placeholder" && r.image.split('/').any(|part| part.len() > 1 && part.starts_with('.') && part != ".."),
+        // (insserv keeps the order of the init scripts in `/etc/init.d/.depend.*` and `.legacy-bootordering`)
+        check: |r| {
+            is_linux(r)
+                && runs_code(r)
+                && r.family != DirFamily::Hidden
+                && r.image.starts_with('/')
+                && r.image_name != ".placeholder"
+                && !(r.image.starts_with("/etc/init.d/.depend.") || r.image == "/etc/init.d/.legacy-bootordering")
+                && r.image.split('/').any(|part| part.len() > 1 && part.starts_with('.') && part != "..")
+        },
     },
     Rule {
         id: "H3016",
@@ -1481,5 +1568,115 @@ mod tests {
         assert!(ids("windows:persistence:registry_run_key", "C:\\ProgramData\\deadbeef01.exe").contains(&"H3013"));
         assert!(ids("windows:persistence:deleted:registry_run_key", "C:\\Windows\\system32\\x.exe").contains(&"H3014"));
         assert!(!ids("windows:persistence:browser_extension", "chrome abc [store]").contains(&"H3002"));
+    }
+    fn row_at(artifact: &str, cmd: &str, location: &str) -> Row {
+        let e = Event { computer: "H".into(), artifact: artifact.into(), subject_username: "root".into(), target_username: "root".into(), commandline: Some(cmd.into()), source_file: location.into(), ..Default::default() };
+        normalize(0, &e)
+    }
+
+    /// What Meterpreter and Cobalt Strike install to become SYSTEM, as the public
+    /// case "The Stolen Szechuan Sauce" has it in a deleted key of its SYSTEM hive.
+    #[test]
+    fn getsystem_service() {
+        let pipe = ids("windows:persistence:deleted:windows_service", r"cmd.exe /c echo pmhrio > \\.\pipe\pmhrio");
+        assert!(pipe.contains(&"H1025"), "{pipe:?}");
+        // a pipe of this machine is not the share of another
+        assert!(!pipe.contains(&"H1013"), "{pipe:?}");
+        assert!(ids("windows:persistence:windows_service", r"%COMSPEC% /c echo 559891bb017 > \\.\pipe\5e120a").contains(&"H1025"));
+        assert!(ids("windows:persistence:windows_service", r"rundll32.exe C:\Users\test\AppData\Local\Temp\tmexsn.dll,a /p:tmexsn").contains(&"H1025"));
+        assert_eq!(by_id("H1025").unwrap().level, Level::High);
+        // a share is still a share, and what only names a pipe or only echoes is neither
+        assert!(ids("windows:persistence:windows_service", r"\\srv\share\x.exe").contains(&"H1013"));
+        for other in [r"cmd.exe /c echo done > C:\Windows\Temp\x.log", r"C:\Program Files\Vendor\agent.exe --pipe \\.\pipe\agent", r"rundll32.exe shell32.dll,Control_RunDLL"] {
+            assert!(!ids("windows:persistence:windows_service", other).contains(&"H1025"), "{other}");
+        }
+    }
+
+    /// The folder of the system is not the system: `coreupdater.exe` in System32
+    /// is the service of the attacker of the same public case.
+    #[test]
+    fn a_name_windows_does_not_ship_in_a_system_folder() {
+        for evil in [r"C:\Windows\System32\coreupdater.exe", r"C:\Windows\vmtoolsIO.exe -install", r"%SystemRoot%\SysWOW64\upd4te.dll"] {
+            let i = ids("windows:persistence:windows_service", evil);
+            assert!(i.contains(&"H1026"), "{evil}: {i:?}");
+        }
+        assert_eq!(by_id("H1026").unwrap().level, Level::Medium);
+        for fine in [
+            r"C:\Windows\System32\svchost.exe -k netsvcs",
+            r"C:\Windows\System32\spoolsv.exe",
+            r"%SystemRoot%\system32\failover.exe",
+            // the drivers of a machine's hardware, under their makers' names
+            r"\SystemRoot\System32\drivers\vxn68x64.sys",
+            r"C:\Windows\System32\DriverStore\FileRepository\x.inf_amd64_1\vendorsvc.exe",
+            // outside the folders of the system it is another rule's to say
+            r"C:\Program Files\Vendor\coreupdater.exe",
+            // not a program, a library or a driver
+            r"C:\Windows\System32\notes.txt",
+        ] {
+            assert!(!ids("windows:persistence:windows_service", fine).contains(&"H1026"), "{fine}");
+        }
+    }
+
+    /// The unit of the public case "Compromised HDFS Cluster": a PHP script kept
+    /// running by systemd.
+    #[test]
+    fn a_unit_made_on_the_machine_that_runs_a_script() {
+        let unit = |cmd: &str, at: &str| matching(&row_at("linux:systemd:service", &format!("Systemd Unit: x.service (Desc: d, Exec: {cmd})"), at)).iter().map(|r| r.id).collect::<Vec<_>>();
+        let own = "/etc/systemd/system/cluster.service";
+        for cmd in ["/usr/bin/env php /usr/local/hadoop/bin/cluster.php", "/usr/bin/python3 /opt/x/agent.py", "/bin/bash /root/start.sh", "-/usr/bin/perl /srv/x.pl", "/usr/bin/env FOO=1 python3.8 /x.py"] {
+            assert!(unit(cmd, own).contains(&"H2031"), "{cmd}: {:?}", unit(cmd, own));
+        }
+        // a program is not a script
+        assert!(!unit("/usr/sbin/sshd -D", own).contains(&"H2031"));
+        assert!(!unit("/usr/local/bin/envoy --config /etc/envoy.yaml", own).contains(&"H2031"));
+        // a package's unit, and the link that enables a unit, are not units made here
+        assert!(!unit("/bin/sh -e /lib/x.sh", "/lib/systemd/system/x.service").contains(&"H2031"));
+        assert!(!unit("/bin/sh -e /lib/x.sh", "/etc/systemd/system/sysinit.target.wants/friendly-recovery.service").contains(&"H2031"));
+    }
+
+    /// What two public Linux images (Ubuntu 14.04 and 16.04) fired on that was
+    /// theirs from the day they were installed.
+    #[test]
+    fn what_an_old_ubuntu_ships_fires_nothing() {
+        // `sh -ec` stops at the first error; PowerShell's `-ec` is an encoded command
+        let ifup = matching(&row_at("linux:systemd:service", "Systemd Unit: ifup@.service (Desc: ifup for %I, Exec: /bin/sh -ec 'ifup --allow=hotplug %I; ifup --allow=auto %I; \\)", "/lib/systemd/system/ifup@.service")).iter().map(|r| r.id).collect::<Vec<_>>();
+        assert!(!ifup.contains(&"H3006") && !ifup.contains(&"H3013"), "{ifup:?}");
+        assert!(ids("windows:persistence:registry_run_key", "powershell -nop -ec SQBFAFgA").contains(&"H3006"));
+        // a name of two letters in a folder of the system
+        assert!(!ids("linux:sysv:init_script", "SysV Init Script: /sbin/ip (3 lines)").contains(&"H3013"));
+        assert!(ids("linux:cron:system_job", "System Cron: /tmp/ab").contains(&"H3013"));
+        assert!(!ids("linux:sysv:init_script", "SysV Init Script: /etc/init.d/rc (163 lines)").contains(&"H3013"));
+        // Defender's engine in Defender's folder is where it belongs; under its name anywhere else it is not
+        assert!(!ids("windows:persistence:windows_service", r#""C:\ProgramData\Microsoft\Windows Defender\Platform\4.18.26100.4-0\MsMpEng.exe""#).contains(&"H1004"));
+        assert!(ids("windows:persistence:windows_service", r"C:\ProgramData\Updates\MsMpEng.exe").contains(&"H1004"));
+        // `//bin/x` is `/bin/x`
+        let dbus = row_at("linux:systemd:service", "Systemd Unit: dbus.service (Desc: D-Bus, Exec: //bin/dbus-daemon --system)", "/lib/systemd/system/dbus.service");
+        assert_eq!(dbus.image, "/bin/dbus-daemon");
+        assert!(!matching(&dbus).iter().any(|r| r.id == "H2007"));
+        // the files insserv keeps beside the init scripts
+        for stock in ["/etc/init.d/.depend.boot", "/etc/init.d/.legacy-bootordering"] {
+            assert!(!ids("linux:sysv:init_script", &format!("SysV Init Script: {stock} (22 lines)")).contains(&"H2023"), "{stock}");
+        }
+        assert!(ids("linux:sysv:init_script", "SysV Init Script: /etc/init.d/.x (22 lines)").contains(&"H2023"));
+        // what the journal says of a file that is gone names a file and runs nothing
+        let gone = matching(&row_at("linux:previous_version:file", "/home/hadoop/.bashrc (4218 bytes) [previous version written 2017-11-08 18:13:30.000, journal seq 30943 (replaced by rename)]", "ext4 journal")).iter().map(|r| r.id).collect::<Vec<_>>();
+        assert_eq!(gone, vec!["H3014"]);
+    }
+
+    /// Rules that read the folder are one piece of evidence on a row.
+    #[test]
+    fn the_folder_is_counted_once() {
+        let fired = |ids: &[&str]| ids.iter().map(|id| by_id(id).unwrap()).collect::<Vec<_>>();
+        let ten = |_: &str| 10;
+        assert_eq!(points_of(&fired(&["H3002"]), ten), 10);
+        assert_eq!(points_of(&fired(&["H1009", "H1015", "H3002"]), ten), 10, "a script of SYSTEM in AppData is in AppData once");
+        assert_eq!(points_of(&fired(&["H3006", "H1002"]), ten), 20, "what the command does is not where it is");
+        assert_eq!(points_of(&fired(&["H3006", "H3002", "H1015"]), ten), 20);
+        // the heaviest of those that read the folder
+        assert_eq!(points_of(&fired(&["H3001", "H3002", "H3013"]), |id| if id == "H3001" { 33 } else { 20 }), 53);
+        assert_eq!(points_of(&[], ten), 0);
+        for id in READS_THE_FOLDER {
+            assert!(by_id(id).is_some(), "{id}");
+        }
     }
 }

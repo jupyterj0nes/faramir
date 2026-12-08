@@ -14,7 +14,7 @@ nt_hive2 = "4"
 # clean hives memory-mapped.
 # Evidence read in place: disk images and their formats, partitions, file systems,
 # archives and triage packages.
-evidencefs = "0.2.2"
+evidencefs = "0.2.3"
 # The scale the hunts of the tools share: tail probabilities and their correction,
 # hunt_score, the words of the hunt column, families of folders and shapes of names.
 huntscale = "0.1.0"

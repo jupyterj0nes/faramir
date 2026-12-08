@@ -8,7 +8,7 @@ AW007	significant	H1002 H1009 H1016 H3001 H3013
 AW008	significant	H3006
 AW009	significant	H1003
 AW010	candidate	H3002
-AW011	not_evaluated	
+AW011	candidate	H1026
 AW012	significant	H3001 H3013
 AW013	candidate	H3017
 AW014	significant	H1009 H3002
@@ -34,12 +34,12 @@ AW033	significant	H3007
 AW034	significant	H1015 H3001
 AW035	candidate	H1015 H3002 H3008
 AW036	significant	H1008 H3002
-AW037	habitual	
-AW038	significant	H1013
+AW037	candidate	H1026
+AW038	significant	H1025
 AW039	significant	H1013
 AW040	candidate	H1022
 AW041	candidate	H1012 H3011
-AW042	significant	H1021
+AW042	significant	H1021 H1026
 AW043	significant	H3010
 AW044	significant	H1002 H1009 H1015 H3001
 AW045	candidate	H1015 H3002
@@ -62,12 +62,12 @@ AW061	candidate	H3011
 AW062	candidate	H3011
 AW063	candidate	H3013
 AW064	significant	H1002 H1012 H3006
-AW065	candidate	H1012
+AW065	candidate	H1012 H1026
 AW066	candidate	H1012 H1016
 AW067	significant	H1006
 AW068	significant	H1006 H1012 H3001 H3013
 AW069	significant	H1008 H1012 H3002
-AW070	candidate	H1012
+AW070	candidate	H1012 H1026
 AW071	significant	H1005 H3017
 AW072	significant	H1005 H3002
 AW073	significant	H1012 H3007
@@ -122,10 +122,10 @@ AL011	significant	H3003 H3007
 AL012	not_evaluated	
 AL013	significant	H2024
 AL014	significant	H2024
-AL015	significant	H3005
+AL015	significant	H2031 H3005
 AL016	candidate	H2023
 AL017	significant	H2023 H3001
-AL018	candidate	H3003
+AL018	candidate	H2031 H3003
 AL019	candidate	H2026
 AL020	significant	H3005 H3007
 AL021	candidate	H3003
@@ -145,7 +145,7 @@ AL034	candidate	H2009
 AL035	significant	H2010
 AL036	candidate	H2009
 AL037	candidate	H2021 H3003
-AL038	candidate	H2021 H3013
+AL038	candidate	H2021
 AL039	candidate	H2021
 AL040	significant	H2024
 AL041	significant	H2011 H3004
@@ -170,20 +170,25 @@ AL059	significant	H2026 H3012
 AL060	significant	H2023 H3001
 AL061	significant	H2023 H3001
 AL062	significant	H3004 H3005
-AL063	candidate	H2023
+AL063	candidate	H2023 H2031
 AL064	significant	H3004
 AL065	candidate	H2029
 AL066	candidate	H2004
 AL067	candidate	H2030
 AL068	significant	H3004
 AL069	significant	H2023 H3001 H3013
+AW111	candidate	H1026
+AW112	significant	H1025 H3014
+AW113	candidate	H1026
+AW114	candidate	H3003
+AL070	candidate	H2031
 BW001	habitual	H3002
 BW002	habitual	H3002
 BW003	candidate	H3002
 BW004	habitual	H3002
 BW005	candidate	H3002
 BW006	habitual	
-BW007	not_evaluated	
+BW007	habitual	H1026
 BW008	candidate	H3002
 BW009	candidate	H3008
 BW010	candidate	H3002
@@ -197,7 +202,7 @@ BW017	not_evaluated
 BW018	not_evaluated	
 BW019	habitual	
 BW020	significant	H1013
-BW021	habitual	H1004
+BW021	habitual	
 BW022	habitual	
 BW023	not_evaluated	
 BW024	habitual	
@@ -207,11 +212,11 @@ BW027	candidate	H3008
 BW028	not_evaluated	
 BW029	not_evaluated	
 BW030	not_evaluated	
-BW031	habitual	
-BW032	habitual	
+BW031	habitual	H1026
+BW032	habitual	H1026
 BW033	candidate	H3008
 BW034	candidate	H1015 H3002
-BW035	candidate	H1015 H3002
+BW035	habitual	H1015 H3002
 BW036	not_evaluated	
 BW037	not_evaluated	
 BW038	candidate	H1002
@@ -227,19 +232,19 @@ BW047	not_evaluated
 BW048	habitual	
 BW049	habitual	
 BW050	significant	H1013
-BW051	candidate	H3002
+BW051	habitual	H3002
 BW052	candidate	H3002
 BW053	significant	H1006
-BW054	habitual	
+BW054	habitual	H1026
 BW055	candidate	H1012
 BW056	not_evaluated	
 BW057	habitual	H3002
-BW058	candidate	H3002
+BW058	habitual	H3002
 BW059	not_evaluated	
 BW060	significant	H1009 H3003
 BW061	candidate	H1019
 BW062	habitual	H1012
-BW063	significant	H1004
+BW063	not_evaluated	
 BL001	habitual	
 BL002	habitual	
 BL003	habitual	
@@ -266,12 +271,12 @@ BL023	habitual
 BL024	habitual	
 BL025	habitual	
 BL026	not_evaluated	
-BL027	not_evaluated	
+BL027	candidate	H2031
 BL028	candidate	H3002
 BL029	habitual	
 BL030	not_evaluated	
 BL031	not_evaluated	
-BL032	not_evaluated	
+BL032	candidate	H2031
 BL033	not_evaluated	
 BL034	not_evaluated	
 BL035	habitual	
@@ -301,3 +306,9 @@ BL058	not_evaluated
 BL059	habitual	
 BL060	not_evaluated	
 BL061	significant	H2001
+BW064	habitual	
+BW065	habitual	H3002
+BW066	habitual	H1012
+BW067	habitual	H3014
+BL062	habitual	
+BL063	habitual	H3014

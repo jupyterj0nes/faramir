@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### The hunt, measured on public evidence
+
+The criteria of the hunt were read again against what is published on grading persistence (Sigma's levels and its rules for services, tasks and Run keys, Autoruns, stacking, risk-based alerting, the 2026 systematization of Windows persistence) and run over six public images and triages of compromised machines. `docs/hunting.md` has the sources, the table and the limits; this is what changed.
+
+- **The folder of the system is not the system.** A service in `System32` was `habitual` for its folder alone, and the service of the attacker of The Stolen Szechuan Sauce (`C:\Windows\System32\coreupdater.exe`) was. The folder vouches now only for a file Windows ships under that name: 12,115 names from the listings of clean installs of Windows 8 to 11 and Server 2012 R2 to 2025 (VanillaWindowsReference, MIT). Under another name the entry is a `candidate`: `H1026`, "In a system folder under a name Windows does not ship".
+- **`H1025`, the service of getsystem** (high, T1134.001): `cmd /c echo x > \\.\pipe\x` and `rundll32 x.dll,a /p:x`, what Meterpreter and Cobalt Strike install to become SYSTEM and delete at once. Found in the hive, in a deleted key and in the event log. A named pipe is no longer read as a network share (`H1013`).
+- **`H2031`, a service unit made on the machine that runs a script** (medium, T1543.002): a unit in `/etc/systemd/system` that gives a script to an interpreter, as the web shell of the HDFS case was kept running.
+- **One fact counts once.** The rules that read the folder of what runs (`H1009`, `H1015`, `H1020`, `H3001`, `H3002`, `H3003` and five more) added their points on one row; they are one piece of evidence, and a row takes the heaviest of them. A score made of the folder alone goes from 66 to 33.
+- **The points were measured again** on the clean references with today's catalogue: 2,148 Windows rows and 781 Linux rows. `H1004`, `H1006` and `H3006` fire on none of them now and weigh what a rule that never fired weighs; `H3014` is 18 points (32 rows), `H3013` 20.
+- **Less that is not persistence.** A deleted value that only names a file (a firewall rule, a text taken from a library, the way to uninstall a product, a sentence, a folder) is not a row, and neither is a record Windows Installer keeps of a file of a product (45 of them were rows on an image where a product had been removed, five `significant`); `PendingFileRenameOperations` and the settings of a Terminal Server cluster are not read as what the system runs. The copies of per-user services (`CDPUserSvc_8620f6`), a program of Windows in its own folder that is gone, the files `dpkg` and `rpm` leave while they work and OneDrive's entries in every profile are said and not flagged. On the hives of the desktop of the Szechuan case the candidates went from 63 to 1.
+- **Linux**: `sh -ec` is not PowerShell's encoded command (`H3006`); a name of two letters in a folder of the system says nothing (`H3013`); `//bin/x` is `/bin/x`; the files of `insserv` are not hidden files (`H2023`); what the journal says of a file that is gone names a file and runs nothing.
+- The clean reference has 15 more entries, those the two reference hosts carry that an earlier fix had changed the text of.
+- The corpus of the tests has the entries of these cases: 184 attacks (183 flagged) and 130 ordinary entries.
+
 ### BITS jobs, the initramfs, and what a damaged hive took with it
 
 - **BITS jobs** (`get-bits-jobs`, T1197): the program a job runs when it ends, and what a job fetches and where to, read from `qmgr.db` (or `qmgr0.dat` and `qmgr1.dat`) and the transaction logs beside it. The database is not opened: the jobs are found in its bytes, so one that was not closed is read too, and so is a job no longer in the queue and still in a page. A disk image has the queue copied out. `ERR_WIN_BITS_QUEUE_UNREADABLE` (3054) and `ERR_WIN_BITS_JOB_CUT` (3055) say what could not be read.

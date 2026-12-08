@@ -1,4 +1,7 @@
 event_type,detail
+windows:persistence:accessibility_tool,%SystemRoot%\System32\Magnify.exe
+windows:persistence:accessibility_tool,%SystemRoot%\System32\Narrator.exe
+windows:persistence:accessibility_tool,%SystemRoot%\System32\osk.exe
 windows:persistence:active_setup_stubpath,"""%ProgramFiles%\Windows Mail\WinMail.exe"" OCInstallUserConfigOE"
 windows:persistence:active_setup_stubpath,"""C:\Windows\System32\rundll32.exe"" ""C:\Windows\System32\iesetup.dll"",IEHardenAdmin"
 windows:persistence:active_setup_stubpath,"""C:\Windows\System32\rundll32.exe"" ""C:\Windows\System32\iesetup.dll"",IEHardenUser"
@@ -34,13 +37,18 @@ windows:persistence:credential_provider,{48B4E58D-2791-456C-9091-D524C6C706F2} S
 windows:persistence:credential_provider,{60b78e88-ead8-445c-9cfd-0b87f74ea6cd} PasswordProvider -> %SystemRoot%\system32\credprovs.dll
 windows:persistence:credential_provider,{DDC0EED2-ADBE-40b6-A217-EDE16A79A0DE} GenericFilter -> %SystemRoot%\system32\credprovs.dll
 windows:persistence:credential_provider,{cb82ea12-9f71-446d-89e1-8d0924e1256e} PINLogonProvider -> %SystemRoot%\system32\credprovslegacy.dll
+windows:persistence:deleted:amsi_provider,{2781761E-28E0-4109-99FE-B9D127C57AFE}
+windows:persistence:deleted:deleted_registry_persistence,C:\ProgramData\Microsoft\Windows Defender\Platform\4.18.26100.4-0\MPUXAGENT.DLL
+windows:persistence:deleted:deleted_registry_persistence,C:\Windows\System32\poqexec.exe /skip_critical_poq /display_progress \SystemRoot\WinSxS\pending.xml
 windows:persistence:deleted:group_policy_script,Shutdown
+windows:persistence:deleted:scheduled_task,C:\ProgramData\Microsoft\Windows Defender\Platform\4.18.26100.4-0\MpCmdRun.exe
 windows:persistence:deleted:scheduled_task,Periodic cleanup task.
 windows:persistence:deleted:scheduled_task,Periodic maintenance task.
 windows:persistence:deleted:scheduled_task,Periodic verification task.
 windows:persistence:deleted:scheduled_task,\Microsoft\Windows\Windows Defender\Windows Defender Cache Maintenance
 windows:persistence:deleted:scheduled_task,\Microsoft\Windows\Windows Defender\Windows Defender Cleanup
 windows:persistence:deleted:scheduled_task,\Microsoft\Windows\Windows Defender\Windows Defender Verification
+windows:persistence:deleted:scheduled_task,{A32D8FCA-5BD9-47ED-B550-29CE62128D01}
 windows:persistence:file_association_hijack,%SystemRoot%\Explorer.exe
 windows:persistence:group_policy_extension_dll,%SystemRoot%\System32\TsUsbRedirectionGroupPolicyExtension.dll
 windows:persistence:group_policy_extension_dll,%SystemRoot%\System32\cscobj.dll
@@ -67,6 +75,7 @@ windows:persistence:group_policy_script,C:\Program Files\Google\Compute Engine\m
 windows:persistence:hijacking_of_hhctrl_ocx,C:\Windows\SysWOW64\hhctrl.ocx
 windows:persistence:hijacking_of_hhctrl_ocx,C:\Windows\System32\hhctrl.ocx
 windows:persistence:lsa_security_packages,""""""
+windows:persistence:msdtc_oracle_library,%systemroot%\system32
 windows:persistence:netsh_helper_dll,C:\Windows\system32\netkvmco.dll
 windows:persistence:netsh_helper_dll,authfwcfg.dll
 windows:persistence:netsh_helper_dll,dhcpcmonitor.dll
@@ -262,6 +271,8 @@ windows:persistence:scheduled_task__xml_,%windir%\system32\wermgr.exe -upload
 windows:persistence:scheduled_task__xml_,BthUdTask.exe $(Arg0)
 windows:persistence:scheduled_task__xml_,C:\Windows\system32\sc.exe start wuauserv
 windows:persistence:scheduled_task__xml_,sc.exe config upnphost start= auto
+windows:persistence:server_plugin_dll,%systemroot%\system32\lsadb.dll
+windows:persistence:server_plugin_dll,%systemroot%\system32\ntdsa.dll
 windows:persistence:service_failure_command,customScript.cmd
 windows:persistence:service_failure_command,not used
 windows:persistence:servicedll_hijacking,%SystemRoot%\System32\AJRouter.dll
@@ -458,6 +469,10 @@ windows:persistence:shell_extension___bho,{D6791A63-E7E2-4fee-BF52-5DED8E86E9B8}
 windows:persistence:shell_extension___bho,{a2a9545d-a0c2-42b4-9708-a0b2badd77c8} -> %SystemRoot%\system32\shell32.dll
 windows:persistence:shell_extension___bho,{fbeb8a05-beee-4442-804e-409d6c4515e9} -> %SystemRoot%\system32\shell32.dll
 windows:persistence:shellserviceobjectdelayload,{E6FB5E20-DE35-11CF-9C87-00AA005127ED}
+windows:persistence:telemetry_controller_command,%windir%\system32\CompatTelRunner.exe -m:appraiser.dll -f:DoScheduledTelemetryRun
+windows:persistence:telemetry_controller_command,%windir%\system32\CompatTelRunner.exe -m:appraiser.dll -f:UpdateAvStatus
+windows:persistence:telemetry_controller_command,%windir%\system32\CompatTelRunner.exe -m:devinv.dll -f:CreateDeviceInventory
+windows:persistence:telemetry_controller_command,%windir%\system32\CompatTelRunner.exe -m:invagent.dll -f:RunUpdate
 windows:persistence:windows_service,"""%ProgramData%\Microsoft\Windows Defender\Platform\4.18.26100.4-0\NisSrv.exe"""
 windows:persistence:windows_service,"""C:\Program Files (x86)\Microsoft SQL Server\90\Shared\sqlbrowser.exe"""
 windows:persistence:windows_service,"""C:\Program Files\Google\Compute Engine\agent\GCEWindowsAgent.exe"""

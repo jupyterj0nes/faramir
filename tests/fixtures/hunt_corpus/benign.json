@@ -1238,5 +1238,65 @@
   "path": "/etc/ld.so.preload",
   "user": "root",
   "source": "stock Raspberry Pi OS ld.so.preload"
+ },
+ {
+  "id": "BW064",
+  "os": "windows",
+  "technique": "Windows Service",
+  "artifact": "windows:persistence:windows_service",
+  "value": "C:\\Windows\\System32\\spoolsv.exe",
+  "path": "SYSTEM:Services\\Spooler",
+  "user": "System",
+  "source": "a service of Windows, in System32 under a name Windows ships"
+ },
+ {
+  "id": "BW065",
+  "os": "windows",
+  "technique": "COM Object Hijacking",
+  "artifact": "windows:persistence:com_object_hijacking",
+  "value": "C:\\Users\\alice\\AppData\\Local\\Microsoft\\OneDrive\\20.143.0716.0003\\amd64\\FileSyncShell64.dll",
+  "path": "UsrClass.dat:CLSID\\{BBACC218-34EA-4666-9D7A-C78F2274A524}\\InprocServer32",
+  "user": "User",
+  "source": "OneDrive's shell extension, in the profile of every user of Windows 10"
+ },
+ {
+  "id": "BW066",
+  "os": "windows",
+  "technique": "Service Failure Command",
+  "artifact": "windows:persistence:service_failure_command",
+  "value": "\"C:\\Windows\\System32\\Spectrum.exe\" -safemode",
+  "path": "SYSTEM:ControlSet001\\Services\\spectrum\\FailureCommand",
+  "user": "System",
+  "source": "stock Windows 10: what the Windows Perception Service runs when it fails"
+ },
+ {
+  "id": "BW067",
+  "os": "windows",
+  "technique": "Windows Service",
+  "artifact": "windows:persistence:deleted:windows_service",
+  "value": "CDPUserSvc_8620f6",
+  "path": "SYSTEM:deleted key ControlSet001\\Services\\CDPUserSvc_8620f6",
+  "user": "System",
+  "source": "the copy of a per-user service, deleted when its user logged off"
+ },
+ {
+  "id": "BL062",
+  "os": "linux",
+  "technique": "systemd:service",
+  "artifact": "linux:systemd:service",
+  "value": "Systemd Unit: ifup@.service (Desc: ifup for %I, Exec: /bin/sh -ec 'ifup --allow=hotplug %I; ifup --allow=auto %I; \\)",
+  "path": "/lib/systemd/system/ifup@.service",
+  "user": "root",
+  "source": "stock Ubuntu 16.04 unit: sh -ec is not an encoded command"
+ },
+ {
+  "id": "BL063",
+  "os": "linux",
+  "technique": "file",
+  "artifact": "linux:deleted:file",
+  "value": "/etc/cron.daily/mdadm.dpkg-new (0 bytes, content not recovered) [deleted, directory slack]",
+  "path": "ext4 journal",
+  "user": "unknown",
+  "source": "what dpkg writes beside a file it installs and deletes when it is done"
  }
 ]

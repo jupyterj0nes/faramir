@@ -195,13 +195,13 @@ fn the_attacks_are_flagged_and_the_ordinary_is_not_said_to_be_significant() {
     let (attacks, benign) = (rows.iter().filter(|r| r.0.starts_with('A')).count(), rows.iter().filter(|r| r.0.starts_with('B')).count());
     let (caught, loud) = (count(rows, 'A', &flagged), count(rows, 'B', &[Hunt::Significant]));
     println!("attacks: {caught} of {attacks} flagged ({} significant) · ordinary: {loud} of {benign} significant, {} flagged", count(rows, 'A', &[Hunt::Significant]), count(rows, 'B', &flagged));
-    assert!((attacks, benign) == (179, 124), "the corpus changed: {attacks} attacks, {benign} ordinary");
+    assert!((attacks, benign) == (184, 130), "the corpus changed: {attacks} attacks, {benign} ordinary");
     assert!(caught >= MIN_ATTACKS_FLAGGED, "{caught} of {attacks} attack rows flagged, {MIN_ATTACKS_FLAGGED} before");
     assert!(loud <= MAX_ORDINARY_SIGNIFICANT, "{loud} of {benign} ordinary rows significant, {MAX_ORDINARY_SIGNIFICANT} before");
 }
 
 /// Before the review of December 2026: 121 and 26.
-const MIN_ATTACKS_FLAGGED: usize = 176;
+const MIN_ATTACKS_FLAGGED: usize = 181;
 const MAX_ORDINARY_SIGNIFICANT: usize = 13;
 
 #[test]
@@ -313,14 +313,18 @@ fn a_stock_folder_still_vouches_for_what_was_written_after_the_baseline() {
         ..Default::default()
     };
     let events = [
+        row("WS01", "C:\\Windows\\System32\\spoolsv.exe", "2026-11-02 03:00:00.000"),
+        row("WS01", "C:\\Windows\\System32\\msdtc.exe", "2025-01-02 03:00:00.000"),
         row("WS01", "C:\\Windows\\System32\\hlpsvc.exe", "2026-11-02 03:00:00.000"),
-        row("WS01", "C:\\Windows\\System32\\oldsvc.exe", "2025-01-02 03:00:00.000"),
     ];
     let settings = HuntSettings { baseline: Some(faramir::hunt::parse_baseline("2026-10-20").unwrap()), ..Default::default() };
     let (v, _) = evaluate(&events, &settings);
     // (a system writes to its own services at every update: on the lab hosts
     // the other answer made 268 stock rows candidates)
     assert_eq!((v[0].hunt, v[1].hunt), (Hunt::Habitual, Hunt::Habitual), "{:?}", v);
+    // (the folder vouches for a name Windows ships: under another name it is a candidate)
+    assert_eq!(v[2].hunt, Hunt::Candidate, "{:?}", v[2]);
+    assert!(v[2].hunt_why().contains("H1026") && v[2].hunt_why().contains("written after the baseline"), "{:?}", v[2]);
 }
 
 #[test]

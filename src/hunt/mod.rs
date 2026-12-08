@@ -284,9 +284,7 @@ pub fn evaluate(events: &[Event], settings: &HuntSettings) -> (Vec<Verdict>, Hun
         // rules keep their clause and add nothing
         let clean = in_kg[i].is_some();
         if !clean {
-            for rule in &counting {
-                points += measured::points(rule.id, row.os);
-            }
+            points = rules::points_of(&counting, |id| measured::points(id, row.os));
         }
         for rule in &fired {
             reasons.push(format!("rule {} ({}): {} [{}]", rule.id, rule.level.label(), rule.title, rule.attack));
@@ -300,7 +298,12 @@ pub fn evaluate(events: &[Event], settings: &HuntSettings) -> (Vec<Verdict>, Hun
         // it was written: a system writes to its own services and tasks at every
         // update, and on the lab hosts that floor alone made 268 stock rows
         // candidates.)
-        let review_floor = (after_baseline && !vouched) || (row.state != State::Live && !clean);
+        // What is no longer there is worth a look whatever it is, but for what the
+        // system itself makes and deletes all day and nothing else speaks of: the
+        // copy of a per-user service, a program of Windows in its own folder.
+        let system_folder = matches!(row.family, huntscale::paths::DirFamily::System32 | huntscale::paths::DirFamily::SysWow64 | huntscale::paths::DirFamily::WindowsDir);
+        let gone_and_stock = row.state != State::Live && (stock[i] == Some(known_good::PER_USER_SERVICE) || stock[i] == Some(known_good::PACKAGE_LEFTOVER) || (stock[i].is_some() && system_folder)) && counting.iter().all(|r| r.id == "H3014");
+        let review_floor = (after_baseline && !vouched) || (row.state != State::Live && !clean && !gone_and_stock);
         let command_speaks = by_folder[i] && counting.iter().any(|r| r.level == Level::Medium && rules::READS_THE_COMMAND.contains(&r.id));
 
         // what the statistics (and the row's state) say
@@ -362,6 +365,9 @@ pub fn evaluate(events: &[Event], settings: &HuntSettings) -> (Vec<Verdict>, Hun
                     reasons.push(format!("{}: {}", c.name, c.detail));
                 }
             }
+        }
+        if gone_and_stock {
+            reasons.push(row.state.label().to_string());
         }
         if review_floor {
             if row.state != State::Live {
@@ -572,7 +578,7 @@ mod tests {
             ev("H", "windows:persistence:registry_run_key", "C:\\Windows\\system32\\SecurityHealthSystray.exe", "2026-10-28 12:00:00.000"),
             ev("H", "windows:persistence:registry_run_key", "\"C:\\Program Files\\Vendor\\tool.exe\" /tray", "2026-10-28 12:00:00.000"),
             ev("H", "windows:persistence:registry_run_key", "\"C:\\Program Files\\Vendor\\old.exe\" /tray", "2026-01-28 12:00:00.000"),
-            ev("H", "windows:persistence:deleted:registry_run_key", "C:\\Windows\\system32\\gone.exe", ""),
+            ev("H", "windows:persistence:deleted:registry_run_key", "\"C:\\Program Files\\Vendor\\gone.exe\"", ""),
         ];
         let (v, r) = evaluate(&events, &HuntSettings { baseline: Some(b), ..Default::default() });
         assert_eq!(v[0].hunt, Hunt::Significant, "a high rule writes significant");
@@ -617,7 +623,10 @@ mod tests {
         assert!(v[0].reasons[1].starts_with("rule H") && v[0].reasons[1].contains(" (medium): "), "{:?}", v[0].reasons);
         let ids: Vec<String> = v[0].reasons.iter().filter_map(|r| r.strip_prefix("rule ")).map(|r| r.split(' ').next().unwrap().to_string()).collect();
         assert!(ids.len() >= 3, "{ids:?}");
-        let expected: u32 = ids.iter().map(|id| measured::points(id, Os::Windows)).sum();
+        // (each rule its measured points, and the three that read the folder the heaviest of theirs once)
+        let fired: Vec<&'static Rule> = ids.iter().map(|id| rules::by_id(id).unwrap()).collect();
+        let expected = rules::points_of(&fired, |id| measured::points(id, Os::Windows));
+        assert!(expected < ids.iter().map(|id| measured::points(id, Os::Windows)).sum::<u32>(), "{ids:?}");
         assert_eq!(v[0].score as u32, expected.min(100), "{ids:?}");
         assert_eq!(r.rule_high, 1);
         // a medium rule alone: candidate, its measured points
@@ -701,5 +710,42 @@ mod tests {
         assert_eq!(v[0].hunt, Hunt::Habitual, "{:?}", v[0]);
         assert_eq!(r.known_good, 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// The persistence of the public case "The Stolen Szechuan Sauce", as its
+    /// hives give it: every row of the attacker is flagged, and what Windows
+    /// deletes by itself all day is not.
+    #[test]
+    fn the_stolen_szechuan_sauce() {
+        let mut gone = ev("DC01", "windows:persistence:deleted:windows_service", r"cmd.exe /c echo pmhrio > \\.\pipe\pmhrio", "");
+        gone.source_file = r"system:deleted key ControlSet001\Services\pmhrio\ImagePath".into();
+        let mut per_user = ev("DC01", "windows:persistence:deleted:windows_service", "CDPUserSvc_8620f6", "");
+        per_user.source_file = r"system:deleted key ControlSet001\Services\CDPUserSvc_8620f6".into();
+        let events = vec![
+            ev("DC01", "windows:persistence:windows_service", r"C:\Windows\System32\coreupdater.exe", ""),
+            ev("DC01", "windows:persistence:registry_run_key", r#"%COMSPEC% /b /c start /b /min powershell -nop -w hidden -c "sleep 0; iex([System.Text.Encoding]::Unicode.GetString([System.Convert]::FromBase64String((Get-Item 'HKLM:Software\9sEoCawv').GetValue('45SVAG2o'))))""#, ""),
+            gone,
+            per_user,
+            ev("DC01", "windows:persistence:deleted:deleted_registry_persistence", r"C:\Windows\system32\svchost.exe -k DevicesFlow", ""),
+            ev("DC01", "windows:persistence:windows_service", r"C:\Windows\System32\spoolsv.exe", ""),
+            ev("DC01", "windows:persistence:deleted:deleted_registry_persistence", r"C:\Windows\system32\coreupdater.exe", ""),
+        ];
+        let (v, _) = evaluate(&events, &HuntSettings::default());
+        assert_eq!(v[0].hunt, Hunt::Candidate, "{:?}", v[0]);
+        assert!(v[0].hunt_why().contains("H1026") && !v[0].hunt_why().contains("stock"), "{:?}", v[0]);
+        assert_eq!(v[1].hunt, Hunt::Significant, "{:?}", v[1]);
+        assert_eq!(v[2].hunt, Hunt::Significant, "{:?}", v[2]);
+        assert!(v[2].hunt_why().contains("H1025") && v[2].hunt_why().contains("deleted"), "{:?}", v[2]);
+        assert!(v[1].score > v[2].score && v[2].score > v[0].score, "{} {} {}", v[1].score, v[2].score, v[0].score);
+        // gone, and the system's own: said, and not a candidate
+        for i in [3, 4] {
+            assert_eq!(v[i].hunt, Hunt::Habitual, "{:?}", v[i]);
+            assert_eq!(v[i].score, 0);
+            assert!(v[i].hunt_why().contains("deleted"), "{:?}", v[i]);
+        }
+        assert!(v[3].hunt_why().contains(known_good::PER_USER_SERVICE));
+        assert_eq!(v[5].hunt, Hunt::Habitual, "{:?}", v[5]);
+        // gone, in the folder of the system, under a name that is not the system's
+        assert_eq!(v[6].hunt, Hunt::Candidate, "{:?}", v[6]);
+        assert!(v[6].score as u32 >= measured::points("H1026", normalize::Os::Windows), "{:?}", v[6]);
     }
 }

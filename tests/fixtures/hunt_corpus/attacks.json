@@ -1788,5 +1788,55 @@
   "path": "/etc/cron.d/py",
   "user": "root",
   "source": "interpreter running a script from /dev/shm"
+ },
+ {
+  "id": "AW111",
+  "os": "windows",
+  "technique": "Windows Service",
+  "artifact": "windows:persistence:windows_service",
+  "value": "C:\\Windows\\System32\\coreupdater.exe",
+  "path": "SYSTEM:Services\\coreupdater",
+  "user": "System",
+  "source": "The Stolen Szechuan Sauce (DFIR Madness, case 001): the attacker's service, in System32 under a name Windows does not ship"
+ },
+ {
+  "id": "AW112",
+  "os": "windows",
+  "technique": "Windows Service",
+  "artifact": "windows:persistence:deleted:windows_service",
+  "value": "cmd.exe /c echo pmhrio > \\\\.\\pipe\\pmhrio",
+  "path": "SYSTEM:deleted key ControlSet001\\Services\\pmhrio\\ImagePath",
+  "user": "System",
+  "source": "The Stolen Szechuan Sauce: Meterpreter getsystem, the service it installs and deletes (T1134.001)"
+ },
+ {
+  "id": "AW113",
+  "os": "windows",
+  "technique": "Windows Service",
+  "artifact": "windows:persistence:windows_service",
+  "value": "c:\\Windows\\vmtoolsIO.exe",
+  "path": "SYSTEM:Services\\VMwareIOHelperService",
+  "user": "System",
+  "source": "a service that takes the name of a virtualisation tool, its program in the Windows folder under a name Windows does not ship"
+ },
+ {
+  "id": "AW114",
+  "os": "windows",
+  "technique": "Registry Run Key",
+  "artifact": "windows:persistence:registry_run_key",
+  "value": "\"C:\\Users\\Administrator\\Desktop\\OpenMeTotallyLegit\\tasksche.exe\"",
+  "path": "SOFTWARE:Microsoft\\Windows\\CurrentVersion\\Run",
+  "user": "System",
+  "source": "KAPE triage of a host with WannaCry (Cado Security, kape-wannacry): the Run value of tasksche.exe"
+ },
+ {
+  "id": "AL070",
+  "os": "linux",
+  "technique": "systemd:service",
+  "artifact": "linux:systemd:service",
+  "value": "Systemd Unit: cluster.service (Desc: Daemon Cluster Service, Exec: /usr/bin/env php /usr/local/hadoop/bin/cluster.php)",
+  "path": "/etc/systemd/system/cluster.service",
+  "user": "root",
+  "source": "Compromised HDFS Cluster (Ali Hadi, Linux forensics case 2): a PHP web shell kept running by a unit made on the machine"
  }
 ]

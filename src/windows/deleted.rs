@@ -373,6 +373,60 @@ pub(crate) fn looks_executable(data: &str) -> bool {
     ext.iter().any(|e| d.contains(e)) || (d.contains(":\\") && d.len() > 4)
 }
 
+/// Whether a value that no key says what it is reads as something that runs:
+/// it names a program, a library or a script, and is none of the things a hive
+/// is full of that only name one. A firewall rule (`v2.31|Action=Allow|...|App=x.exe|`),
+/// a text taken from a library (`@%SystemRoot%\system32\x.dll,-101`) and the
+/// way to uninstall a product name a file and start nothing; a folder names none.
+///
+/// It has to read as a command too, and not as a sentence that speaks of one
+/// (`Adds, modifies, and removes applications provided as a Windows Installer
+/// (*.msi, *.msp) package`, `To finish configuring this server using Windows
+/// PowerShell, see http://...`): it starts with a path, a variable, or a
+/// program, and the extension is where a name ends (`go.microsoft.com/fwlink`
+/// and `%usb\vid_0409.compositedevice.devicedesc%` have none).
+pub(crate) fn loose_value_runs(data: &str) -> bool {
+    let d = data.trim().to_lowercase();
+    let ext = [".exe", ".dll", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".scr", ".com", ".msi", ".hta", ".lnk"];
+    let ends_a_name = |e: &str| d.match_indices(e).any(|(i, _)| d[i + e.len()..].chars().next().is_none_or(|c| matches!(c, ' ' | '"' | '\'' | ',' | ';' | '|' | ')')));
+    let at = d.trim_start_matches(['\'', '"']);
+    let first = at.split_whitespace().next().unwrap_or("");
+    let stem = first.trim_end_matches(".exe");
+    let starts_as_a_command = (first.len() > 2 && first.as_bytes()[0].is_ascii_alphabetic() && first[1..].starts_with(":\\"))
+        || first.starts_with('%')
+        || first.starts_with('\\')
+        || ext.iter().any(|e| first.trim_end_matches(['"', '\'', ',']).ends_with(e))
+        || ["rundll32", "regsvr32", "cmd", "powershell", "pwsh", "mshta", "wscript", "cscript", "msiexec", "schtasks", "sc", "net", "reg", "wmic", "certutil", "bitsadmin"].contains(&stem);
+    ext.iter().any(|e| ends_a_name(e)) && starts_as_a_command && !at.starts_with('@') && !d.contains("|action=") && !d.contains("\\currentversion\\uninstall")
+}
+
+/// Whether the name of a value of no known key says it is a record of an
+/// installed product, which names a file and starts nothing by itself. Windows
+/// Installer keeps one value per product and component, named with the
+/// product's code as 32 hex digits and holding the path of a file of it
+/// (`Installer\UserData\<sid>\Components\<component>`); removing a product
+/// deletes them by the hundred. The way to uninstall, repair or hide a product
+/// is run when the user asks for it.
+pub(crate) fn loose_name_is_a_product_record(name: &str) -> bool {
+    (name.len() == 32 && name.bytes().all(|b| b.is_ascii_hexdigit()))
+        || ["LocalPackage", "UninstallString", "QuietUninstallString", "ModifyPath", "ReinstallCommand", "HideIconsCommand", "ShowIconsCommand", "DisplayIcon", "InstallSource", "InstallLocation"]
+            .iter()
+            .any(|n| n.eq_ignore_ascii_case(name))
+}
+
+/// The values the system reads of a persistence location that has others
+/// beside them: of `Session Manager`, what it runs at boot and not, say, the
+/// files it is to rename (`PendingFileRenameOperations`). `below` is how many
+/// keys under the location the value's key is.
+pub(crate) fn value_is_read(id: TechniqueId, below: usize, name: &str) -> bool {
+    match id {
+        TechniqueId::BootExecute if below == 0 => ["BootExecute", "SetupExecute", "BootExecuteNoPnpSync"].iter().any(|n| n.eq_ignore_ascii_case(name)),
+        // (of `Terminal Server`, the program a session starts with, not the settings of the cluster)
+        TechniqueId::TerminalServerPrograms => ["InitialProgram", "StartupPrograms"].iter().any(|n| n.eq_ignore_ascii_case(name)),
+        _ => true,
+    }
+}
+
 /// Where a recovered cell was: a free cell of its own, or the inside of one.
 fn cell_place(offset: u32, interior: bool) -> String {
     format!("{}:{offset:#x}", if interior { "hive_free_space" } else { "hive_cell" })
@@ -423,6 +477,9 @@ pub fn findings_for_hive(info: &HiveInfo, scan: &DeletedScan) -> Vec<Persistence
             continue;
         }
         for v in strings {
+            if !value_is_read(id, below, &v.name) {
+                continue;
+            }
             let data = v.data.clone().unwrap_or_default();
             out!("\t[deleted key] {} \\ {} = {}", dk.path, v.name, data);
             out.push(Persistence {
@@ -441,7 +498,7 @@ pub fn findings_for_hive(info: &HiveInfo, scan: &DeletedScan) -> Vec<Persistence
     for v in &scan.orphan_values {
         let Some(data) = &v.data else { continue };
         // (text read out of binary data is taken only where a key says what it is)
-        if v.from_binary || !looks_executable(data) {
+        if v.from_binary || !loose_value_runs(data) || loose_name_is_a_product_record(&v.name) {
             continue;
         }
         out!("\t[deleted value] {} = {}", v.name, data);
@@ -479,7 +536,10 @@ pub fn past_findings(info: &HiveInfo, history: &blockcarve::hive_history::Histor
             Some(key) => {
                 // a value of the location, of an entry of it or of the key under an entry
                 // (`Services\X\Parameters`): what is deeper is the inside of an entry
-                let Some((id, access, 0..=2)) = locate_deleted_path(key, info.kind) else { continue };
+                let Some((id, access, below @ 0..=2)) = locate_deleted_path(key, info.kind) else { continue };
+                if !value_is_read(id, below, &read.name) {
+                    continue;
+                }
                 let (what, source) = match v.fate {
                     Fate::Changed => ("earlier value of", SOURCE_PREVIOUS),
                     Fate::Gone => ("deleted value", SOURCE_DELETED),
@@ -505,7 +565,7 @@ pub fn past_findings(info: &HiveInfo, history: &blockcarve::hive_history::Histor
                 });
             }
             // a value of no known key: as with free cells, only what looks like a command
-            None if v.fate == Fate::Gone && !read.from_binary && looks_executable(&data) => {
+            None if v.fate == Fate::Gone && !read.from_binary && loose_value_runs(&data) && !loose_name_is_a_product_record(&read.name) => {
                 out!("\t[deleted value] {} = {data}", read.name);
                 out.push(Persistence {
                     timestamp: String::new(),
@@ -778,5 +838,59 @@ mod location_tests {
         assert_eq!(of(r"ControlSet001\Control\Session Manager"), Some(TechniqueId::BootExecute));
         assert_eq!(of(r"ControlSet002\Services\W32Time\TimeProviders\x"), Some(TechniqueId::TimeProviders));
         assert_eq!(of(r"ControlSet002\Services\Evil"), Some(TechniqueId::WindowsServices));
+    }
+    /// What three public evidences gave as deleted persistence and was none.
+    #[test]
+    fn a_loose_value_that_only_names_a_file_runs_nothing() {
+        for runs in [r"C:\Users\Public\x.exe -k", r"rundll32 C:\ProgramData\a.dll,Start", r#""C:\Tools\up.bat""#, r"C:\Windows\System32\svchost.exe -k DevicesFlow"] {
+            assert!(loose_value_runs(runs), "{runs}");
+        }
+        for names in [
+            r"v2.31|Action=Allow|Active=TRUE|Dir=In|Protocol=6|App=%SystemRoot%\system32\mdeserver.exe|Name=@FirewallAPI.dll,-36008|",
+            r"V2.0|Action=Block|Dir=out|App=%SystemRoot%\System32\omadmclient.exe|Name=Block outbound traffic from omadmclient.exe|",
+            r"@%SystemRoot%\system32\cbdhsvc.dll,-101",
+            r"'@%SystemRoot%\system32\APHostRes.dll,-10001",
+            r#"Software\Wow6432Node\Microsoft\Windows\CurrentVersion\Uninstall | {2c673fb6} | "C:\ProgramData\Package Cache\{2c673fb6}\VC_redist.x64.exe"  /uninstall"#,
+            r"C:\Windows\system32",
+            // sentences that speak of a program, and names with a dot in them
+            "Adds, modifies, and removes applications provided as a Windows Installer (*.msi, *.msp) package. If this service is disabled, nothing installs.",
+            "To finish configuring this server for the Web Application Proxy role service using Windows PowerShell, see http://go.microsoft.com/fwlink/?LinkId=294322.",
+            r#"<a href="http://go.microsoft.com/fwlink/?LinkId=244672">BranchCache</a> installs the services required"#,
+            r"%usb\vid_0409.compositedevice.devicedesc%",
+            "DNS Server Tools includes the DNS Manager snap-in, dnscmd.exe command-line tool and Windows PowerShell module for DNS Server.",
+            r"C:\Program Files\WindowsApps\Microsoft.XboxApp_48.49.31001.0_x64__8wekyb3d8bbwe",
+            r"C:\Program Files\WindowsApps\Microsoft.NET.Native.Runtime.2.2_2.2.28604.0_x64__8wekyb3d8bbwe\AppxManifest.xml",
+            "",
+        ] {
+            assert!(!loose_value_runs(names), "{names}");
+        }
+    }
+
+    /// What removing a product leaves in a hive: records of its files, not
+    /// things that ran (a public image gave 45 of them after an uninstall).
+    #[test]
+    fn a_record_of_an_installed_product_is_not_persistence() {
+        for name in ["A1119D3420AE2864FBC3FECD6BA2980B", "a1119d3420ae2864fbc3fecd6ba2980b", "LocalPackage", "UninstallString", "modifypath", "ReinstallCommand", "HideIconsCommand"] {
+            assert!(loose_name_is_a_product_record(name), "{name}");
+        }
+        // a name an attacker gives a Run value, the default value, and hex that is not a product code
+        for name in ["Updater", "(Default)", "", "WindowsDefender", "A1119D3420AE2864", "ZZ119D3420AE2864FBC3FECD6BA2980B"] {
+            assert!(!loose_name_is_a_product_record(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn session_manager_is_read_for_what_it_runs_at_boot() {
+        for name in ["BootExecute", "bootexecute", "SetupExecute", "BootExecuteNoPnpSync"] {
+            assert!(value_is_read(TechniqueId::BootExecute, 0, name), "{name}");
+        }
+        // the files it is to rename at the next boot are not programs it runs
+        assert!(!value_is_read(TechniqueId::BootExecute, 0, "PendingFileRenameOperations"));
+        assert!(!value_is_read(TechniqueId::BootExecute, 0, "ObjectDirectories"));
+        // other locations are read whole, and so is what is under this one
+        assert!(value_is_read(TechniqueId::WindowsServices, 1, "ImagePath"));
+        assert!(value_is_read(TechniqueId::BootExecute, 1, "Anything"));
+        assert!(value_is_read(TechniqueId::TerminalServerPrograms, 2, "InitialProgram") && value_is_read(TechniqueId::TerminalServerPrograms, 2, "startupprograms"));
+        assert!(!value_is_read(TechniqueId::TerminalServerPrograms, 1, "LastLSMInstanceID"));
     }
 }

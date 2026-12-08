@@ -57,6 +57,27 @@ const WINDOWS_STOCK: &[Stock] = &[
     // services and drivers from the system folders
     Stock { technique: "windows_service", image: "svchost.exe", families: SYS },
     Stock { technique: "windows_service", image: "", families: SYS },
+    // programs that are not Windows' and are installed in its folder on machines by the thousand
+    Stock { technique: "windows_service", image: "sysmon64.exe", families: &[DirFamily::WindowsDir] },
+    Stock { technique: "windows_service", image: "sysmon.exe", families: &[DirFamily::WindowsDir] },
+    Stock { technique: "windows_service", image: "ccmexec.exe", families: &[DirFamily::WindowsDir] },
+    Stock { technique: "registry_run_key", image: "logilda.dll", families: &[DirFamily::System32] },
+    // (a value the hive lost and no key names: stock by its folder and its name, as a service is)
+    Stock { technique: "deleted_registry_persistence", image: "", families: SYS },
+    // what Windows 10 and 11 leave for a service to run when it fails, and for the next logon after OneDrive updates itself
+    Stock { technique: "service_failure_command", image: "spectrum.exe", families: SYS },
+    Stock { technique: "registry_runonce_key", image: "onedrivesetup.exe", families: &[DirFamily::UserLocalAppData] },
+    // OneDrive installs itself in the profile of every user of Windows 10 and 11: its
+    // shell extensions and COM servers in each `UsrClass.dat`, and the task that updates it
+    Stock { technique: "com_object_hijacking", image: "filesyncshell64.dll", families: &[DirFamily::UserLocalAppData] },
+    Stock { technique: "com_object_hijacking", image: "filesyncshell.dll", families: &[DirFamily::UserLocalAppData] },
+    Stock { technique: "com_object_hijacking", image: "filecoauth.exe", families: &[DirFamily::UserLocalAppData] },
+    Stock { technique: "com_object_hijacking", image: "filecoauthlib64.dll", families: &[DirFamily::UserLocalAppData] },
+    Stock { technique: "com_object_hijacking", image: "filecoauthlib.dll", families: &[DirFamily::UserLocalAppData] },
+    Stock { technique: "shell_extension___bho", image: "filesyncshell64.dll", families: &[DirFamily::UserLocalAppData] },
+    Stock { technique: "shell_extension___bho", image: "filesyncshell.dll", families: &[DirFamily::UserLocalAppData] },
+    Stock { technique: "scheduled_task", image: "onedrivestandaloneupdater.exe", families: &[DirFamily::UserLocalAppData] },
+    Stock { technique: "scheduled_task__xml_", image: "onedrivestandaloneupdater.exe", families: &[DirFamily::UserLocalAppData] },
     Stock { technique: "servicedll_hijacking", image: "", families: SYS },
     Stock { technique: "scheduled_task", image: "", families: SYS },
     Stock { technique: "scheduled_task__xml_", image: "", families: SYS },
@@ -262,6 +283,7 @@ const LINUX_STOCK_IMAGES: &[(&str, &str)] = &[
     ("apt:", "pop-upgrade"),
     // udev helpers
     ("udev:", "systemd-run"),
+    ("udev:", "watershed"),
     ("udev:", "udevadm"),
     ("udev:", "modprobe"),
     ("udev:", "kmod"),
@@ -996,10 +1018,91 @@ const LINUX_STOCK_CANON_SUBSTRINGS: &[&str] = &[
 ];
 
 /// What [`stock_reason`] says of a row that is stock only by where it is: its
-/// technique and its folder (a service in System32), with no name that says
-/// which one. Whoever can write there can put anything there, so this vouches
-/// for the place and not for what the entry runs.
+/// technique and its folder (a service in System32), with no name in the stock
+/// list that says which one. Whoever can write there can put anything there,
+/// so the folder vouches only for a file Windows ships under that name
+/// ([`windows_ships`]): `coreupdater.exe` in System32 is in the folder of the
+/// system and is not the system's.
 pub const STOCK_FOLDER: &str = "stock Windows folder";
+
+/// The names of the programs, libraries and drivers a clean Windows has on its
+/// disk: 12,115 names, lower case, from the file listings of clean installs of
+/// Windows 8 to 11 and Windows Server 2012 R2 to 2025 that Andrew Rathbun
+/// publishes as VanillaWindowsReference (MIT licence,
+/// <https://github.com/AndrewRathbun/VanillaWindowsReference>): its
+/// `UniqueNames` set of September 2024 and the listings of Windows 11 24H2,
+/// Server 2012 R2 and Server 2025. A name, not a file: it says that Windows
+/// has a file called so, and nothing of the file an entry points at.
+static WINDOWS_NAMES: std::sync::LazyLock<std::collections::HashSet<&'static str>> = std::sync::LazyLock::new(|| include_str!("clean/windows_names.txt").lines().map(str::trim).filter(|l| !l.is_empty()).collect());
+
+/// The kinds of file the list has names of.
+pub const SHIPPED_KINDS: &[&str] = &[".exe", ".dll", ".sys", ".cpl", ".ocx", ".scr", ".drv", ".ax", ".com", ".tsp", ".acm", ".efi"];
+
+/// Names of Windows that are in no listing of a clean install, because an
+/// update brings them later: `failover.exe` is the program of the task
+/// `\Microsoft\Windows\UpdateOrchestrator\UUS Failover Task`.
+const WINDOWS_NAMES_ALSO: &[&str] = &["failover.exe"];
+
+/// Whether a clean Windows has a file of this name (given with its extension,
+/// in any case).
+pub fn windows_ships(name: &str) -> bool {
+    let name = name.to_lowercase();
+    WINDOWS_NAMES.contains(name.as_str()) || WINDOWS_NAMES_ALSO.contains(&name.as_str())
+}
+
+/// What [`stock_reason`] says of what a package manager leaves while it works.
+pub const PACKAGE_LEFTOVER: &str = "temporary file of the package manager";
+
+/// Whether a row is the trace of a file a package manager writes beside the
+/// one it installs and deletes when it is done: `cron.daily/mdadm.dpkg-new`,
+/// `x.dpkg-tmp`, `x.ucftmp`, `x.rpmnew`, the `sedXXXXXX` of a script that
+/// edits a file in place. A deleted file of a persistence location is worth a
+/// look; these are deleted by the hundred at every installation.
+pub fn package_leftover(row: &Row) -> bool {
+    if row.os != Os::Linux || row.technique != "file" {
+        return false;
+    }
+    let path = row.raw_lower.split(" (").next().unwrap_or("").trim();
+    let name = path.rsplit('/').next().unwrap_or("");
+    const ENDS: &[&str] = &[".dpkg-new", ".dpkg-tmp", ".dpkg-old", ".dpkg-dist", ".dpkg-bak", ".dpkg-remove", ".dpkg-backup", ".ucftmp", ".ucf-new", ".ucf-old", ".ucf-dist", ".pam-new", ".pam-old", ".rpmnew", ".rpmsave", ".rpmorig"];
+    // (and a file of the tree the packages own that was replaced by another, as an
+    // upgrade does it, or of which only the name is left)
+    let package_tree = ["/lib/", "/usr/lib/", "/usr/share/"].iter().any(|t| path.starts_with(t));
+    let replaced = row.raw_lower.contains("replaced by rename") || row.raw_lower.contains("content not recovered") || row.raw_lower.contains("content blocks reused");
+    ENDS.iter().any(|e| name.ends_with(e)) || (name.len() == 9 && name.starts_with("sed") && name[3..].bytes().all(|b| b.is_ascii_alphanumeric())) || (package_tree && replaced)
+}
+
+/// What [`stock_reason`] says of an instance of a per-user service.
+pub const PER_USER_SERVICE: &str = "per-user service of Windows";
+
+/// The services Windows 10 and 11 make a copy of for every user that logs on,
+/// named after the template and the logon (`CDPUserSvc_8620f6`), and delete
+/// when the user logs off (Microsoft, "Per-user services in Windows").
+const PER_USER_SERVICES: &[&str] = &[
+    "aarsvc", "bcastdvruserservice", "bluetoothuserservice", "captureservice", "cbdhsvc", "cdpusersvc", "cloudbackuprestoresvc", "consentuxusersvc", "credentialenrollmentmanagerusersvc",
+    "deviceassociationbrokersvc", "devicepickerusersvc", "devicesflowusersvc", "messagingservice", "npsmsvc", "onesyncsvc", "p9rdrservice", "penservice", "pimindexmaintenancesvc",
+    "printworkflowusersvc", "udkusersvc", "unistoresvc", "userdatasvc", "webthreatdefusersvc", "wpnuserservice",
+];
+
+/// Whether a name is an instance of a per-user service: one of the templates,
+/// `_`, and four to eight hexadecimal digits.
+pub fn per_user_service_name(name: &str) -> bool {
+    let name = name.to_lowercase();
+    name.rsplit_once('_').is_some_and(|(base, id)| PER_USER_SERVICES.contains(&base) && (4..=8).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Whether a row is the key of an instance of a per-user service: a service
+/// whose key, in where the row was read from, has such a name.
+pub fn per_user_service_instance(row: &Row) -> bool {
+    row.technique == "windows_service" && row.location.split("\\services\\").nth(1).is_some_and(|rest| per_user_service_name(rest.split(['\\', ',', ' ']).next().unwrap_or("")))
+}
+
+/// Whether a row's image is a program, library or driver under a name no clean
+/// Windows has. A name of another kind (a script, a document), or none, is
+/// neither shipped nor not.
+pub fn name_windows_does_not_ship(row: &Row) -> bool {
+    SHIPPED_KINDS.contains(&row.image_ext.as_str()) && !windows_ships(&row.image_name)
+}
 
 /// The lines of a shell profile the parser brings because of what they do
 /// (history turned off, a tool shadowed, a library preloaded): their first
@@ -1022,6 +1125,9 @@ pub fn stock_reason(row: &Row) -> Option<&'static str> {
         Os::Windows => {
             // the LSA rows carry one technique per value; the stock list names them as one
             let technique = if row.technique.starts_with("lsa_") && row.technique.ends_with(['s', '_']) && row.technique.contains("_packages") { "lsa_packages" } else { row.technique.as_str() };
+            if per_user_service_instance(row) {
+                return Some(PER_USER_SERVICE);
+            }
             let mut by_folder = false;
             for s in WINDOWS_STOCK {
                 if !s.technique.is_empty() && s.technique != technique {
@@ -1042,11 +1148,16 @@ pub fn stock_reason(row: &Row) -> Option<&'static str> {
                 if !s.image.is_empty() {
                     return Some("stock Windows entry");
                 }
-                by_folder = true;
+                // the folder vouches for a name the system has, not for any name in it
+                // (in its own folders, or with no folder at all: what is installed in Program Files has its maker's names)
+                by_folder |= !(SYS_BARE.contains(&row.family) && name_windows_does_not_ship(row));
             }
             by_folder.then_some(STOCK_FOLDER)
         }
         Os::Linux => {
+            if package_leftover(row) {
+                return Some(PACKAGE_LEFTOVER);
+            }
             let canon_cmd = row.canon.split_once('|').map(|x| x.1).unwrap_or("");
             // A stock line is found as a line starts, not inside a longer word:
             // `sysadmin ALL=(ALL) NOPASSWD:ALL` is not `admin ALL=(ALL) NOPASSWD:ALL`.
@@ -1308,5 +1419,56 @@ mod tests {
         assert!(kg2.is_empty());
         assert!(errs2.iter().any(|e| e.error_number() == 7003));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn the_folder_vouches_for_a_name_windows_ships() {
+        assert!(windows_ships("svchost.exe") && windows_ships("SvcHost.EXE") && windows_ships("netprofm.dll") && windows_ships("failover.exe"));
+        assert!(!windows_ships("coreupdater.exe") && !windows_ships("vmtoolsio.exe") && !windows_ships("tasksche.exe") && !windows_ships(""));
+        // (the list is the listings' names and nothing else)
+        let names = include_str!("clean/windows_names.txt");
+        assert!(names.lines().count() > 12_000);
+        assert!(names.lines().all(|l| l == l.trim() && l == l.to_lowercase() && SHIPPED_KINDS.iter().any(|k| l.ends_with(k))));
+        assert!(names.lines().zip(names.lines().skip(1)).all(|(a, b)| a < b), "sorted, none twice");
+        let service = |cmd: &str| stock_reason(&row("windows:persistence:windows_service", cmd, ""));
+        assert_eq!(service(r"C:\Windows\System32\spoolsv.exe"), Some(STOCK_FOLDER));
+        assert_eq!(service(r"C:\Windows\System32\coreupdater.exe"), None, "the service of the attacker of The Stolen Szechuan Sauce");
+        assert_eq!(service(r"C:\Windows\vmtoolsIO.exe"), None);
+        assert_eq!(stock_reason(&row("windows:persistence:netsh_helper_dll", "evil.dll", "")), None);
+        assert!(stock_reason(&row("windows:persistence:netsh_helper_dll", "netprofm.dll", "")).is_some());
+        assert!(stock_reason(&row("windows:persistence:service_failure_command", r#""C:\Windows\System32\Spectrum.exe" -safemode"#, "")).is_some());
+    }
+
+    #[test]
+    fn per_user_services_and_package_leftovers() {
+        for name in ["CDPUserSvc_8620f6", "PimIndexMaintenanceSvc_3f2a1", "cbdhsvc_12ab"] {
+            assert!(per_user_service_name(name), "{name}");
+        }
+        for name in ["CDPUserSvc", "CDPUserSvc_", "CDPUserSvc_zzzz", "EvilSvc_8620f6", "CDPUserSvc_8620f6_x", "cbdhsvc_123456789"] {
+            assert!(!per_user_service_name(name), "{name}");
+        }
+        let key = |name: &str| row("windows:persistence:deleted:windows_service", name, &format!(r"system:deleted key ControlSet001\Services\{name}"));
+        assert_eq!(stock_reason(&key("WpnUserService_8620f6")), Some(PER_USER_SERVICE));
+        assert_ne!(stock_reason(&key("pmhrio")), Some(PER_USER_SERVICE));
+        let file = |text: &str| row("linux:deleted:file", text, "ext4 journal");
+        for left in [
+            "/etc/cron.daily/mdadm.dpkg-new (0 bytes, content not recovered) [deleted, directory slack]",
+            "/etc/init.d/urandom.dpkg-tmp (10 bytes) [deleted, journal seq 3]",
+            "/etc/apt/apt.conf.d/50unattended-upgrades.ucftmp (0 bytes, content not recovered) [deleted, directory slack]",
+            "/etc/apt/apt.conf.d/sedEyNCLi (0 bytes, content not recovered) [deleted, directory slack]",
+            "/etc/pam.d/common-session.pam-new (1470 bytes, content blocks reused) [deleted, journal seq 36260]",
+            "/lib/systemd/system/reboot.service (1068 bytes, content blocks reused) [previous version written 2016-03-29 17:32:18.000, journal seq 32087 (replaced by rename)]",
+            "/lib/systemd/system/default.target (0 bytes, content not recovered) [previous version written 1970-01-01 00:00:00.000, directory slack]",
+            "/lib/systemd/system/org.freedesktop.locale1.busname (2361856 bytes, content blocks reused) [deleted, journal seq 32087]",
+        ] {
+            assert_eq!(stock_reason(&file(left)), Some(PACKAGE_LEFTOVER), "{left}");
+        }
+        for kept in [
+            "/etc/systemd/system/.cluster.service.swp (12288 bytes) [deleted 2019-10-06 22:28:35.000, journal seq 31765]",
+            "/etc/passwd (1421 bytes) [previous version written 2019-10-05 11:06:38.000, journal seq 36137 (replaced by rename)]",
+            "/etc/cron.d/sedative (10 bytes) [deleted, journal seq 3]",
+            "/lib/systemd/system/evil.service (300 bytes) [deleted 2019-10-06 22:28:35.000, journal seq 31765]",
+        ] {
+            assert_ne!(stock_reason(&file(kept)), Some(PACKAGE_LEFTOVER), "{kept}");
+        }
     }
 }

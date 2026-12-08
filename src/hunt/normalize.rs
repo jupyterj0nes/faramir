@@ -531,8 +531,14 @@ pub fn normalize(index: usize, e: &Event) -> Row {
     };
     let (image, family, image_name) = match os {
         Os::Linux => {
-            let name = file_name_of(&ex.image, &['/']);
-            (ex.image.clone(), linux_family(&ex.image), name)
+            // (`//bin/dbus-daemon`, as a unit of Ubuntu 14.04 has it, is `/bin/dbus-daemon`)
+            let mut image = ex.image.clone();
+            while image.contains("//") {
+                image = image.replace("//", "/");
+            }
+            let name = file_name_of(&image, &['/']);
+            let family = linux_family(&image);
+            (image, family, name)
         }
         _ => {
             let name = file_name_of(&ex.image, &['\\']);
@@ -555,7 +561,9 @@ pub fn normalize(index: usize, e: &Event) -> Row {
     // carries the path of that file, a task or a Startup entry: what it ran is
     // not known, and the folder it was in is where such files are, not where a
     // program was run from.
-    let file_trace = e.source_file.contains(crate::windows::traces::TRACES_FILE) || e.source_file.ends_with(crate::carve::mft::NAME_ONLY_NOTE);
+    // (so is what the journal of an ext4 volume says of a file of a persistence
+    // location that was deleted or written over: a path, a size and a time)
+    let file_trace = e.source_file.contains(crate::windows::traces::TRACES_FILE) || e.source_file.ends_with(crate::carve::mft::NAME_ONLY_NOTE) || (os == Os::Linux && technique == "file");
     let (command, command_lower, image, image_name, image_ext, family, name_class) = if bare_task || file_trace {
         (String::new(), String::new(), String::new(), String::new(), String::new(), DirFamily::Bare, classify_name(""))
     } else {
