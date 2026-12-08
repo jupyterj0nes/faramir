@@ -2119,11 +2119,12 @@ pub fn run_technique(id: TechniqueId, set: &mut HiveSet, source: Option<&Path>) 
 /// Run every technique against the set and the evidence directory.
 pub fn run_all(set: &mut HiveSet, source: &Path) -> Vec<Persistence> {
     let mut all = Vec::new();
-    for id in TechniqueId::ALL {
-        if id.is_registry_based() && set.is_empty() {
-            continue;
-        }
-        all.extend(run_technique(id, set, Some(source)));
+    let to_read: Vec<TechniqueId> = TechniqueId::ALL.into_iter().filter(|id| !(id.is_registry_based() && set.is_empty())).collect();
+    for (i, id) in to_read.iter().enumerate() {
+        let found = run_technique(*id, set, Some(source));
+        // (said as each ends: it is what a window shows of a run that takes long)
+        crate::progress::technique("windows", &super::technique_slug(id.label()), found.len(), i + 1, to_read.len());
+        all.extend(found);
     }
     all
 }

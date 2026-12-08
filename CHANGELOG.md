@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### A run says what it is doing while it reads
+
+Between the start and the end of a piece of evidence a run said nothing, and reading is what takes longest: the window showed a ring turning.
+
+- **`--progress-json` says the reading.** Two new lines between `target_start` and `target_done`, each naming its `evidence`. `step`: what is being done, with a `phase` (`opening`, `image`, `volume`, `shadow_copy`, `gone_files`, `linux_volume`, `journal`, `unpacking`, `host`, `linux`, `deleted_registry`, `past`, `event_logs`), a `detail` in words, and `n` of `of` where the number is known (the volumes and shadow copies of an image, the hives searched for deleted keys). `technique`: a technique has been read, named as the `artifact` column names it, with the `rows` it gave and `done` of `of`; `pass` is `carved` for hives carved out of raw bytes. On Windows the 73 techniques are read one by one and each is said as it ends; on Linux the files are read in one walk, and the techniques that gave rows are said when it ends. A run with no `--progress-json` says none of it and pays nothing for it.
+- **The window draws it.** While evidence is read: the techniques as tiles that light up as each is read, with its rows, and the one being read now marked; a bar of the techniques read (before any, of the volumes and shadow copies copied out), and a light going along it when the run has said no total, never a percentage made up; the rows so far, the time taken, and the last things the run said with the time of each. Under a case that already has rows it is a band at the bottom. `--ui-demo read` shows it with no run going on.
+- Tests: the lines a run says and their order (`the_reading_of_a_piece_is_said_step_by_step`), what says them (`progress`), and what the window makes of them (`ui::reading`).
+
 ## 0.6.2 (2026-12-08)
 
 ### The hunt, measured on public evidence

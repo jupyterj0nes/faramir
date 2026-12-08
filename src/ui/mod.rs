@@ -10,6 +10,7 @@ pub mod data;
 pub mod explorer;
 pub mod fx;
 pub mod logo;
+pub mod reading;
 pub mod rites;
 pub mod runner;
 pub mod theme;
@@ -227,6 +228,8 @@ pub struct App {
     pub(crate) live: HashMap<String, Live>,
     pub(crate) run_said: Vec<String>,
     pub(crate) run_phase: String,
+    /// What the run going on has said of the reading of each piece: its steps, its techniques.
+    pub(crate) reading: reading::Reading,
     /// The run is held back by the machine (no room, no memory): why.
     pub(crate) run_waiting: Option<String>,
     /// The frames lately, to notice a window that has become slow to draw.
@@ -322,6 +325,7 @@ impl App {
             run_said: Vec::new(),
             run_phase: String::new(),
             run_waiting: None,
+            reading: Default::default(),
             slow_since: None,
             last_frame: None,
             calmed: false,
@@ -765,6 +769,7 @@ impl App {
         args.append(&mut extra);
         self.live.clear();
         self.run_said.clear();
+        self.reading = Default::default();
         self.run_phase = "starting".into();
         let ctx = ctx.clone();
         match runner::Run::start(&case, &args, move || ctx.request_repaint()) {
@@ -786,6 +791,7 @@ impl App {
                 }
                 runner::Msg::Ended(code) => ended = Some(code),
                 runner::Msg::Event(v) => {
+                    self.reading.apply(&v, self.time);
                     let s = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
                     let n = |k: &str| v.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
                     match s("event").as_str() {
@@ -857,6 +863,7 @@ impl App {
             }
             let seconds = self.run.as_ref().map(|r| r.started.elapsed().as_secs_f64()).unwrap_or(0.0);
             self.run = None;
+            self.reading = Default::default();
             self.run_phase.clear();
             let path = self.case_path.clone();
             if let Some(p) = path.filter(|p| p.is_file()) {

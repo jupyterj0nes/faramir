@@ -115,16 +115,20 @@ fn relative_to(path: &str, root: Option<&Path>) -> String {
     }
 }
 
+/// The name a technique has in the `artifact` column of the timeline:
+/// `Registry Run Key` is `registry_run_key`, `Shell Extension / BHO` is
+/// `shell_extension___bho`.
+pub fn technique_slug(label: &str) -> String {
+    label.to_lowercase().replace([' ', '(', ')', '/', '.'], "_")
+}
+
 /// Convert a persistence finding into the timeline event, with the file in
 /// `source_file` relative to `root` (the evidence directory or the folder an
 /// image was extracted to), so the column reads the same on every machine.
 pub fn persistence_to_event_in(p: &Persistence, computer_name: &str, root: Option<&Path>) -> Event {
     let processname = process_name_of(&p.value);
 
-    let clean_tech = p
-        .technique
-        .to_lowercase()
-        .replace([' ', '(', ')', '/', '.'], "_");
+    let clean_tech = technique_slug(&p.technique);
     let artifact = if p.source.starts_with(crate::carve::SOURCE_CARVED_DELETED) {
         format!("windows:persistence:carved:deleted:{}", clean_tech)
     } else if p.source.starts_with(crate::carve::SOURCE_CARVED) {

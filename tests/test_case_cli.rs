@@ -32,8 +32,61 @@ fn rows(csv: &Path) -> Vec<Vec<String>> {
     r.records().map(|x| x.unwrap().iter().map(|f| f.to_string()).collect()).collect()
 }
 
-fn events(out: &str) -> Vec<serde_json::Value> {
+/// Everything a run said, line by line.
+fn said(out: &str) -> Vec<serde_json::Value> {
     out.lines().map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("not JSON ({e}): {l}"))).collect()
+}
+
+/// What a run said of itself as a whole: without what the reading of each piece says (`step`, `technique`).
+fn events(out: &str) -> Vec<serde_json::Value> {
+    said(out).into_iter().filter(|e| e["event"] != "step" && e["event"] != "technique").collect()
+}
+
+#[test]
+fn the_reading_of_a_piece_is_said_step_by_step() {
+    let d = TempDir::new("case_steps");
+    let a = host(&d, "WS01", r"C:\Users\Public\a.exe");
+    let case = s(&d.join("lab.faramir"));
+    let (code, out, _) = run(&["--case", &case, "-d", &s(&a), "--progress-json"]);
+    assert_eq!(code, 0, "{out}");
+    let all = said(&out);
+    let at = |name: &str| all.iter().position(|e| e["event"] == name).unwrap_or_else(|| panic!("no {name}: {out}"));
+    let last = |name: &str| all.iter().rposition(|e| e["event"] == name).unwrap();
+    // between the start and the end of the piece, and of that piece
+    assert!(at("target_start") < at("step") && last("step") < at("target_done"), "{out}");
+    assert!(at("target_start") < at("technique") && last("technique") < at("target_done"), "{out}");
+    let reading: Vec<&serde_json::Value> = all.iter().filter(|e| e["event"] == "step" || e["event"] == "technique").collect();
+    assert!(reading.iter().all(|e| e["evidence"].as_str().is_some_and(|p| p.ends_with("WS01"))), "{out}");
+    // the host found, with its hives
+    let host_step = all.iter().find(|e| e["phase"] == "host").unwrap_or_else(|| panic!("no host step: {out}"));
+    assert!(host_step["detail"].as_str().unwrap().contains("WS01") && host_step["detail"].as_str().unwrap().contains("1 hive"), "{host_step}");
+    // the hive searched for what was deleted, one of one
+    let hive = all.iter().find(|e| e["phase"] == "deleted_registry").unwrap_or_else(|| panic!("no hive step: {out}"));
+    assert_eq!((hive["n"].as_u64(), hive["of"].as_u64()), (Some(1), Some(1)), "{hive}");
+    assert!(hive["detail"].as_str().unwrap().starts_with("SOFTWARE ("), "{hive}");
+    // every technique of the catalogue, one by one, counted
+    let techniques: Vec<&serde_json::Value> = all.iter().filter(|e| e["event"] == "technique").collect();
+    let of = techniques[0]["of"].as_u64().unwrap();
+    assert_eq!(techniques.len() as u64, of, "{out}");
+    assert!(of > 60, "{of}");
+    for (i, t) in techniques.iter().enumerate() {
+        assert_eq!((t["done"].as_u64(), t["of"].as_u64(), t["os"].as_str()), (Some(i as u64 + 1), Some(of), Some("windows")), "{t}");
+        assert!(t.get("pass").is_none(), "{t}");
+    }
+    // the rows they say are the rows the timeline has
+    let said_rows: u64 = techniques.iter().map(|t| t["rows"].as_u64().unwrap()).sum();
+    assert_eq!(said_rows, 2, "{out}");
+    let run_key = techniques.iter().find(|t| t["technique"] == "registry_run_key").unwrap_or_else(|| panic!("no run key: {out}"));
+    assert_eq!(run_key["rows"].as_u64(), Some(2), "named as the artifact column names it");
+    // the phases are the ones the help names
+    for e in all.iter().filter(|e| e["event"] == "step") {
+        assert!(["opening", "image", "volume", "shadow_copy", "gone_files", "linux_volume", "journal", "unpacking", "host", "linux", "deleted_registry", "past", "event_logs"].contains(&e["phase"].as_str().unwrap()), "{e}");
+        assert!(!e["detail"].as_str().unwrap().is_empty());
+    }
+    // a run with no --progress-json says none of it
+    let (code, out, _) = run(&["--case", &s(&d.join("quiet.faramir")), "-d", &s(&a)]);
+    assert_eq!(code, 0);
+    assert!(!out.contains(r#""event""#), "{out}");
 }
 
 #[test]

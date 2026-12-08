@@ -312,7 +312,7 @@ struct Args {
     #[arg(long = "hunt", conflicts_with = "no_hunt", help_heading = "Cases")]
     hunt: bool,
 
-    /// With --case: print what the run is doing as one JSON object per line on standard output (`start`, `target_start`, `target_done`, `evidence_done`, `hunting`, `hunt`, `written`, `end`; `carve` and `carve_done` around the carving of an image or a file; `waiting` when the run is held back for room or memory), and nothing else. It is what the window (--ui) reads; a script can read it too
+    /// With --case: print what the run is doing as one JSON object per line on standard output (`start`, `target_start`, `target_done`, `evidence_done`, `hunting`, `hunt`, `written`, `end`; `carve` and `carve_done` around the carving of an image or a file; `waiting` when the run is held back for room or memory), and nothing else. Between the `target_start` and the `target_done` of a piece, its reading is said too: `step` for what is being done (`phase` is one of `opening`, `image`, `volume`, `shadow_copy`, `gone_files`, `linux_volume`, `journal`, `unpacking`, `host`, `linux`, `deleted_registry`, `past`, `event_logs`; `detail` says it in words; `n` and `of` when it is one of a known number: the volumes and shadow copies of an image, the hives searched for deleted keys) and `technique` when a technique has been read (`technique`, `os`, the `rows` it gave, `done` of `of`; `pass` is `carved` for hives carved out of raw bytes). On Windows the techniques are read one by one; on Linux the files are read in one walk and the techniques that gave rows are said when it ends. Every one of them names its `evidence`. It is what the window (--ui) reads; a script can read it too
     #[arg(long = "progress-json", help_heading = "Cases")]
     progress_json: bool,
 
@@ -345,8 +345,8 @@ struct Args {
     #[arg(long = "ui-events-file", value_name = "FILE", requires = "ui", help_heading = "Window")]
     ui_events_file: Option<PathBuf>,
 
-    /// With --ui: show what the window shows while faramir works, with no run going on: `carve` (a disk being carved), `hunt` (the rows being hunted) or `found` (what the hunt found, as it is said when a run ends). For a presentation, and for checking the window
-    #[arg(long = "ui-demo", value_name = "WHAT", value_parser = ["carve", "hunt", "found"], help_heading = "Window")]
+    /// With --ui: show what the window shows while faramir works, with no run going on: `read` (evidence being read: the steps the run says, the techniques lighting up one by one with their rows, the bar of how many are read), `carve` (a disk being carved), `hunt` (the rows being hunted) or `found` (what the hunt found, as it is said when a run ends). For a presentation, and for checking the window
+    #[arg(long = "ui-demo", value_name = "WHAT", value_parser = ["read", "carve", "hunt", "found"], help_heading = "Window")]
     ui_demo: Option<String>,
 
     /// With --ui and --case: the window shows itself and closes. Every few seconds it goes to the next thing: the overview, the chronicle, the map of the explorer, the host with the most flagged, a technique of it as a list, and what it draws while a disk is carved, while the rows are hunted and when the hunt ends. For a recording or a presentation: nothing is read, written or run
@@ -437,19 +437,36 @@ fn log_technique(action: &Action) -> Option<Option<&'static str>> {
 /// marked as such, what the volume says of persistence files that are gone, and
 /// what its event logs say was installed and is there no more.
 fn windows_findings(set: &mut HiveSet, action: &Action, path: &Path) -> Vec<windows::Persistence> {
-    let mut found = windows::deleted::fold_past(windows::fold_vss_findings(run_windows(set, action, path)));
+    use faramir::progress::{self, Phase};
+    let read = run_windows(set, action, path);
+    progress::step(Phase::Past, format!("{} row(s) read; folding in what only a shadow copy or a transaction log still has", read.len()));
+    let mut found = windows::deleted::fold_past(windows::fold_vss_findings(read));
     windows::traces::tag_recovered(&mut found);
     if action.technique().is_none() {
         found.extend(windows::traces::rows(path));
     }
     if let Some(only) = log_technique(action) {
+        progress::step(Phase::EventLogs, "reading the event logs for services, tasks and WMI subscriptions installed and no longer there");
         let logged = windows::logged::read(path, only, &found);
+        if logged.logs > 0 {
+            progress::step(Phase::EventLogs, logged.summary_line());
+        }
         if logged.logs > 0 && !windows::diag::is_quiet() {
             println!("📜 {}", logged.summary_line());
         }
         found.extend(logged.findings);
     }
     found
+}
+
+/// The rows of a Linux host, said as they are read: the walk as a step, and
+/// when it ends the techniques that gave rows, each with how many.
+fn read_linux(path: &Path, host: &str) -> Vec<event::Event> {
+    use faramir::progress::{self, Phase};
+    progress::step(Phase::Linux, format!("Linux host {host}: walking its files for cron, systemd, shell profiles, SSH keys, PAM and the rest"));
+    let rows = parsers::linux::process_linux_target(path, host);
+    progress::techniques_of_rows("linux", &rows, |e| e.artifact.strip_prefix("linux:persistence:").unwrap_or(&e.artifact));
+    rows
 }
 
 /// Is there something of Windows to read in an evidence folder that has no
@@ -518,7 +535,7 @@ fn process_target_directory(
                 if !silent {
                     println!("🐧 Detected Linux volume [{}]: {}", host, vol.display());
                 }
-                all_events.extend(parsers::linux::process_linux_target(vol, &host));
+                all_events.extend(read_linux(vol, &host));
                 let recovered = vol.with_file_name(format!("{}{}", vol.file_name().unwrap_or_default().to_string_lossy(), ingest::image::RECOVERED_SUFFIX));
                 if recovered.is_dir() {
                     let ev = parsers::linux::process_recovered(&recovered, &host);
@@ -541,6 +558,7 @@ fn process_target_directory(
         if !silent {
             println!("🪟 Detected Windows target [{}]: {} ({} hive(s))", hostname, path.display(), set.len());
         }
+        faramir::progress::step(faramir::progress::Phase::Host, format!("Windows host {hostname}: {} hive(s) to read", set.len()));
         let persistences = windows_findings(&mut set, action, path);
         for p in &persistences {
             all_events.push(windows::persistence_to_event_in(p, &hostname, Some(path)));
@@ -554,7 +572,7 @@ fn process_target_directory(
             if !silent {
                 println!("🐧 Detected Linux target [{}]: {}", hostname, path.display());
             }
-            let linux_events = parsers::linux::process_linux_target(path, &hostname);
+            let linux_events = read_linux(path, &hostname);
             all_events.extend(linux_events);
         }
         // What looks like Linux can be a Windows volume (a cygwin tree in it, a
@@ -573,6 +591,7 @@ fn process_target_directory(
         if !silent {
             println!("🪟 Detected Windows target [{}]: {} ({} hive(s))", hostname, path.display(), set.len());
         }
+        faramir::progress::step(faramir::progress::Phase::Host, format!("Windows host {hostname}: {} hive(s) to read", set.len()));
         let persistences = windows_findings(&mut set, action, path);
         let removed = persistences.iter().filter(|p| p.source.starts_with("vss:")).count();
         if removed > 0 && !silent {
@@ -709,7 +728,10 @@ fn carve_and_process(
     if set.is_empty() {
         return;
     }
-    let findings = run_windows(&mut set, action, &carved_dir);
+    let findings = {
+        let _carved = faramir::progress::carved();
+        run_windows(&mut set, action, &carved_dir)
+    };
     let (mut tagged, fold) = carve::tag_and_fold(live, findings, &report.hives);
     // a hive put back from bins found on their own can lack any part and mix two moments
     let rebuilt: Vec<String> = report.hives.iter().filter(|h| h.rebuilt).map(|h| h.path.to_string_lossy().to_string()).collect();
@@ -820,6 +842,10 @@ fn process_target(target: &Target, args: &Args, counts: Counts) -> TargetResult 
                     .unwrap_or_default();
                 println!("  [{}/{}] Unpacking triage: {}{}", idx + 1, counts.archives, archive.file_name().unwrap_or_default().to_string_lossy(), label);
             }
+            faramir::progress::step(
+                faramir::progress::Phase::Unpacking,
+                format!("{}: unpacking{}", archive.file_name().unwrap_or_default().to_string_lossy(), triage.as_ref().map(|t| format!(" ({})", t.kind.label())).unwrap_or_default()),
+            );
             match ingest::archive::unpack_archive_recursive(archive, &staging, args.silent) {
                 Ok(extracted_dirs) => {
                     for dir in extracted_dirs {
@@ -940,6 +966,8 @@ fn run_case(mut args: Args, alpha_given: bool) -> Result<()> {
     prepare_machine(&args, Some(&case_path));
     if json {
         faramir::resources::on_wait(|what, detail| progress(true, serde_json::json!({"event": "waiting", "for": what, "detail": detail})));
+        // what the reading of each piece says of itself: its steps, and each technique as it ends
+        faramir::progress::set_sink(Some(std::sync::Arc::new(|value| progress(true, value))));
     }
     let (mut case, new) = match Case::open_or_new(&case_path) {
         Ok(c) => c,
@@ -1076,6 +1104,8 @@ fn run_case(mut args: Args, alpha_given: bool) -> Result<()> {
         let _admitted = faramir::resources::admit();
         let evidence = &case.evidence[owner[n]].path;
         progress(json, serde_json::json!({"event": "target_start", "evidence": evidence, "target": t.label()}));
+        // (what the reading says of itself from here on is said of this piece)
+        let _said_of = faramir::progress::scope(evidence);
         let clock = std::time::Instant::now();
         let r = process_target(t, &args, counts);
         let seconds = clock.elapsed().as_secs_f64();

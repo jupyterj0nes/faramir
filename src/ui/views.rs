@@ -478,6 +478,23 @@ pub(super) fn welcome(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
     label(ui, zone.center_bottom() - vec2(0.0, 30.0), Align2::CENTER_CENTER, "The same from a terminal:  faramir --case <name> -f <evidence>", 11.5, theme::FAINT);
 }
 
+/// The reading of the run going on, drawn in `rect`: everything when the case
+/// has nothing to show yet, a band of it under a case that is being added to.
+fn reading_picture(app: &App, p: &egui::Painter, rect: Rect) {
+    let done = app.live.values().filter(|l| matches!(l, Live::Done(_) | Live::Failed)).count();
+    let mut names: Vec<String> = app.live.iter().filter(|(_, v)| matches!(v, Live::Reading(_))).map(|(k, _)| Path::new(k).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()).collect();
+    names.sort();
+    let names = if names.is_empty() { app.run_phase.clone() } else { names.join("  ·  ") };
+    let shown = super::reading::Shown {
+        reading: &app.reading,
+        names,
+        pieces: (done, app.live.len()),
+        elapsed: app.run.as_ref().map(|r| r.started.elapsed().as_secs_f64()).unwrap_or(0.0),
+        waiting: app.run_waiting.as_deref(),
+    };
+    super::reading::draw(p, rect, app.time, &shown, app.effects, 1.0);
+}
+
 /// A case with evidence and no timeline yet: what is waiting, what is being read.
 pub(super) fn waiting(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
     let area = ui.available_rect_before_wrap();
@@ -487,19 +504,13 @@ pub(super) fn waiting(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
         return;
     }
     if app.busy() {
-        let done = app.live.values().filter(|l| matches!(l, Live::Done(_) | Live::Failed)).count();
-        let total = app.live.len().max(1);
-        let p = ui.painter();
-        fx::glow_disc(p, c, 190.0, tint(theme::ACCENT, 0.08 + 0.05 * fx::pulse(app.time, 2.0)));
-        fx::compass(p, c, 96.0, app.time * 4.0, true, theme::GOLD);
-        p.circle_stroke(c, 70.0, Stroke::new(6.0, tint(theme::BORDER, 0.8)));
-        fx::arc(p, c, 70.0, 0.0, std::f32::consts::TAU * done as f32 / total as f32, Stroke::new(6.0, theme::ACCENT));
-        fx::spinner(p, c, 84.0, app.time, tint(theme::ACCENT, 0.7));
-        label(ui, c - vec2(0.0, 6.0), Align2::CENTER_CENTER, format!("{done} / {total}"), 26.0, theme::TEXT);
-        label(ui, c + vec2(0.0, 20.0), Align2::CENTER_CENTER, "pieces read", 11.5, theme::DIM);
-        label(ui, c + vec2(0.0, 122.0), Align2::CENTER_CENTER, &app.run_phase, 14.0, theme::TEXT);
-        let reading: Vec<String> = app.live.iter().filter(|(_, v)| matches!(v, Live::Reading(_))).map(|(k, _)| Path::new(k).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()).collect();
-        label(ui, c + vec2(0.0, 146.0), Align2::CENTER_CENTER, reading.join("  ·  "), 12.0, theme::DIM);
+        // what is being read, as the run says it: its steps, each technique as it ends
+        reading_picture(app, ui.painter(), area.shrink(8.0));
+        if app.effects {
+            ui.ctx().request_repaint();
+        } else {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        }
         return;
     }
     mark(app, ui.painter(), c - vec2(0.0, 84.0), 120.0, 0.9);
@@ -1287,6 +1298,21 @@ pub(super) fn rites(app: &mut App, ui: &mut Ui, area: Rect) {
             p.rect_stroke(band, 12, Stroke::new(1.0, tint(theme::GOLD, 0.45)), egui::StrokeKind::Inside);
             super::rites::carving(&p.with_clip_rect(band), band, app.time, &format!("the raw bytes of {names}"), app.effects, 1.0);
         }
+        moving = true;
+    } else if demo.as_deref() == Some("read") {
+        // (the reading by the clock alone, to show it and to check it)
+        let reading = super::reading::Reading::demo(app.time);
+        let shown = super::reading::Shown { reading: &reading, names: "disk.E01".to_string(), pieces: (0, 1), elapsed: app.time % (6.0 + 73.0 * 0.16 + 3.0), waiting: None };
+        p.rect_filled(area, 10, tint(theme::BG_DEEP, 0.92));
+        super::reading::draw(&p, area.shrink(8.0), app.time, &shown, app.effects, 1.0);
+        moving = true;
+    } else if app.busy() && !app.timeline.rows.is_empty() && app.live.values().any(|l| matches!(l, Live::Reading(_))) {
+        // evidence added to a case that has rows: the case can still be read, the reading is a band at the bottom
+        let band = Rect::from_min_max(pos2(area.left() + 4.0, area.bottom() - 132.0), area.right_bottom() - vec2(10.0, 4.0));
+        fx::halo(&p, band, 12, theme::ACCENT, 0.35);
+        p.rect_filled(band, 12, tint(theme::BG_DEEP, 0.95));
+        p.rect_stroke(band, 12, Stroke::new(1.0, tint(theme::ACCENT, 0.45)), egui::StrokeKind::Inside);
+        reading_picture(app, &p.with_clip_rect(band), band);
         moving = true;
     }
     let found = match (&app.found, demo.as_deref()) {

@@ -371,7 +371,10 @@ pub fn unpack_disk_image(image_path: &Path, dest_staging: &Path, silent: bool) -
     let out_dir = dest_staging.join(stem);
     fs::create_dir_all(&out_dir)?;
 
+    use crate::progress::{self, Phase};
+    let file_name = image_path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     log_message(silent, &format!("💿 Opening forensic disk image: {}", image_path.display()));
+    progress::step(Phase::Opening, format!("{file_name}: reading its format, partition table, volumes and shadow copies"));
     evidencefs::diag::set_quiet(true);
     let options = evidencefs::OpenOptions { snapshots: true, lvm: true, nested_archives: 0, ..Default::default() };
     let opened = evidencefs::Evidence::open(image_path, &options);
@@ -381,6 +384,7 @@ pub fn unpack_disk_image(image_path: &Path, dest_staging: &Path, silent: bool) -
         return Err(F::ImageOpenFailed(format!("{}: not a disk image", image_path.display())).to_string().into());
     };
     log_message(silent, &format!("  ├─ {} image, capacity: {:.2} GB", image.kind.label(), image.size as f64 / 1_073_741_824.0));
+    progress::step(Phase::Image, format!("{} image of {:.2} GB, {} volume(s)", image.kind.label(), image.size as f64 / 1_073_741_824.0, ev.volumes.len()));
     // what the readers said that an analyst must hear: a part of the image that is
     // not all there, a volume or a shadow copy that could not be read
     for d in notes.iter().filter(|d| d.severity != evidencefs::Severity::Info || d.code.name == "PART_FS_UNSUPPORTED") {
@@ -426,18 +430,38 @@ pub fn unpack_disk_image(image_path: &Path, dest_staging: &Path, silent: bool) -
     let linux_number = |index: usize| windows.len() + linux.iter().position(|&i| i == index).unwrap_or(index);
 
     let mut total = 0usize;
+    // what is read of the image, one after the other: said as "n of that many"
+    let to_read = ev
+        .mounts
+        .iter()
+        .filter(|m| match &m.source {
+            MountSource::Volume(v) => matches!(v.kind, VolumeKind::Ntfs | VolumeKind::Ext | VolumeKind::Xfs),
+            MountSource::Snapshot { .. } => true,
+            MountSource::LogicalVolume { lv, .. } => matches!(lv.kind, VolumeKind::Ext | VolumeKind::Xfs),
+            _ => false,
+        })
+        .count();
+    let mut nth = 0usize;
     for mount in &ev.mounts {
         let fs_of = mount.fs.as_ref();
         match &mount.source {
             MountSource::Volume(v) if v.kind == VolumeKind::Ntfs => {
                 let n = windows_number(v.index);
+                nth += 1;
+                progress::step_of(Phase::Volume, nth, to_read, format!("partition {} (NTFS, {:.2} GB): copying out hives, tasks, startup folders, event logs and browser profiles", n + 1, v.size as f64 / 1_073_741_824.0));
                 let count = stage_windows(fs_of, &out_dir.join(partition_dir_name(n, None)), false);
                 total += count;
+                progress::step(Phase::Volume, format!("partition {}: {count} file(s) copied out", n + 1));
+                progress::step(Phase::GoneFiles, format!("partition {}: reading $MFT, folder indexes, change journal and $LogFile for persistence files that are gone", n + 1));
                 log_message(silent, &format!("  ├─ Partition {}: extracted {} artifacts (hives, tasks, startup, browser profiles)", n + 1, count));
                 // what the volume still says of persistence files that are gone
                 let traces_dir = format!("{}{}", partition_dir_name(n, None), crate::windows::traces::TRACES_SUFFIX);
                 let t = crate::windows::traces::stage(fs_of, &out_dir.join(traces_dir));
                 total += t.with_content;
+                progress::step(
+                    Phase::GoneFiles,
+                    format!("partition {}: {} deleted $MFT record(s), {} name(s) left in folder indexes, {} change-journal row(s), {} $LogFile row(s)", n + 1, t.records, t.slack_names, t.journal, t.log),
+                );
                 if t.total() > 0 {
                     log_message(
                         silent,
@@ -460,8 +484,11 @@ pub fn unpack_disk_image(image_path: &Path, dest_staging: &Path, silent: bool) -
                 let dir = partition_dir_name(n, Some(snapshot.index));
                 let created = snapshot.created.map(|t| format!("{} UTC", t.to_human().trim_end_matches(" UTC"))).unwrap_or_else(|| "unknown".to_string());
                 log_message(silent, &format!("  ├─ VSS store {} (created {created}): extracting artifacts...", snapshot.index));
+                nth += 1;
+                progress::step_of(Phase::ShadowCopy, nth, to_read, format!("shadow copy {} of partition {} (taken {created}): copying out what it had then", snapshot.index, n + 1));
                 let count = stage_windows(fs_of, &out_dir.join(&dir), true);
                 total += count;
+                progress::step(Phase::ShadowCopy, format!("shadow copy {}: {count} file(s) copied out", snapshot.index));
                 let _ = fs::write(out_dir.join(&dir).join(VSS_INFO_FILE), format!("store={}\npartition={n}\ncreated={created}\nsequence={}\n", snapshot.index, snapshot.sequence));
                 log_message(silent, &format!("  │    {count} artifacts extracted from VSS store {}", snapshot.index));
             }
@@ -469,8 +496,11 @@ pub fn unpack_disk_image(image_path: &Path, dest_staging: &Path, silent: bool) -
                 let n = linux_number(v.index);
                 let dir = super::linux_image::linux_dir_name(n, None);
                 let label = format!("partition {} at offset {:#x}", n + 1, v.offset);
+                nth += 1;
+                progress::step_of(Phase::LinuxVolume, nth, to_read, format!("partition {} ({}, {:.2} GB): copying out its persistence files", n + 1, v.kind.label(), v.size as f64 / 1_073_741_824.0));
                 let x = super::linux_image::stage_linux(fs_of, &out_dir.join(&dir), &label);
                 total += x.files;
+                progress::step(Phase::LinuxVolume, format!("partition {}: host '{}', {} file(s) copied out", n + 1, x.hostname.as_deref().unwrap_or("?"), x.files));
                 log_message(silent, &format!("  ├─ Partition {}: {}, host '{}', {} file(s) staged", n + 1, v.kind.label(), x.hostname.as_deref().unwrap_or("?"), x.files));
                 diag::record(F::LinuxVolumeExtracted(format!("{label}: {} file(s) into {dir}", x.files)));
                 if v.kind == VolumeKind::Ext {
@@ -481,8 +511,11 @@ pub fn unpack_disk_image(image_path: &Path, dest_staging: &Path, silent: bool) -
                 let n = linux_number(volume.index);
                 let dir = super::linux_image::linux_dir_name(n, Some((&lv.vg, &lv.name)));
                 let label = format!("partition {} at offset {:#x}, LV {}/{}", n + 1, volume.offset, lv.vg, lv.name);
+                nth += 1;
+                progress::step_of(Phase::LinuxVolume, nth, to_read, format!("logical volume {}/{} ({}): copying out its persistence files", lv.vg, lv.name, lv.kind.label()));
                 let x = super::linux_image::stage_linux(fs_of, &out_dir.join(&dir), &label);
                 total += x.files;
+                progress::step(Phase::LinuxVolume, format!("logical volume {}/{}: host '{}', {} file(s) copied out", lv.vg, lv.name, x.hostname.as_deref().unwrap_or("?"), x.files));
                 log_message(silent, &format!("  │    LV {}/{}: {}, host '{}', {} file(s) staged", lv.vg, lv.name, lv.kind.label(), x.hostname.as_deref().unwrap_or("?"), x.files));
                 diag::record(F::LinuxVolumeExtracted(format!("{label}: {} file(s) into {dir}", x.files)));
                 if lv.kind == VolumeKind::Ext {
@@ -528,6 +561,7 @@ pub const RECOVERED_SUFFIX: &str = ".recovered";
 /// next to the volume as `<dir>.recovered`. Returns the number of files written.
 fn recover_from_volume(reader: evidencefs::SharedReader, out_dir: &Path, dir: &str, label: &str, silent: bool) -> usize {
     use super::ext_journal as ej;
+    crate::progress::step(crate::progress::Phase::Journal, format!("{label}: reading the ext4 journal for deleted files and earlier versions"));
     let report = match ej::recover(reader, label) {
         Ok(r) => r,
         Err(e) => {

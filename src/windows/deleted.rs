@@ -765,6 +765,13 @@ pub fn scan_set(set: &mut HiveSet) -> Vec<Persistence> {
     for idx in 0..set.len() {
         let Some(info) = set.info(idx).cloned() else { continue };
         let Some(bytes) = set.hive_bytes(idx) else { continue };
+        // (the slowest thing a host is read for: said hive by hive)
+        crate::progress::step_of(
+            crate::progress::Phase::DeletedRegistry,
+            idx + 1,
+            set.len(),
+            format!("{} ({:.1} MB): its free cells and transaction logs, for keys and values that were deleted", info.path.file_name().unwrap_or_default().to_string_lossy(), bytes.len() as f64 / 1_048_576.0),
+        );
         // what the transaction logs still carry of the hive as it was
         let logs = logs_of(&info, set.recovery(idx));
         if !logs.is_empty() {
