@@ -657,7 +657,9 @@ fn carve_and_process(
     }
     if let Some(text) = text {
         let image_name = source.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        let found = text.finish(&carved_dir, &image_name, hostname);
+        // (a Linux image says its own name: what is carved from it is of that machine)
+        let linux_host = event::machine_of(all_events.iter().filter(|e| e.artifact.starts_with("linux:")), hostname);
+        let found = text.finish(&carved_dir, &image_name, &linux_host);
         if !silent && found.kept + found.already > 0 {
             println!("  └─ {}", found.summary_line());
         }
