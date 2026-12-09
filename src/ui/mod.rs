@@ -269,6 +269,8 @@ pub struct App {
     /// The analyst's views of this case.
     pub(crate) views: Vec<SavedView>,
     pub(crate) view_name: String,
+    /// The text being asked of a column, as it is typed in a menu.
+    pub(crate) hold_text: String,
     /// The notes of the case, as kept and as being written.
     pub(crate) case_notes: String,
     pub(crate) case_notes_edit: String,
@@ -350,6 +352,7 @@ impl App {
             logo: logo::texture(ctx),
             about_open: start.about,
             focus_search: false,
+            hold_text: String::new(),
             took_load_ms: 0.0,
             took_filter_ms: 0.0,
             frame_ms: 0.0,
@@ -987,6 +990,13 @@ impl App {
                         }
                         data::toggle(&mut self.filter.without_techniques, t);
                     }
+                    charts::Pick::Holds(h) => match self.filter.holds.iter().position(|x| x == &h) {
+                        Some(i) => {
+                            self.filter.holds.remove(i);
+                        }
+                        None if !h.text.is_empty() => self.filter.holds.push(h),
+                        None => {}
+                    },
                     charts::Pick::Marked => self.filter.marked = !self.filter.marked,
                     charts::Pick::Gone => self.filter.gone = !self.filter.gone,
                 }

@@ -399,13 +399,51 @@ pub struct Filter {
     /// Hosts and techniques left out.
     pub without_hosts: Vec<String>,
     pub without_techniques: Vec<String>,
+    /// Texts a column must hold, or must not.
+    pub holds: Vec<Holds>,
 }
+
+/// A text one column of the row holds, or does not hold, in any case.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Holds {
+    /// The column, by one of the names of [`TEXT_COLUMNS`].
+    pub column: String,
+    pub text: String,
+    /// The rows that do not hold it.
+    pub without: bool,
+}
+
+impl Holds {
+    /// As the window writes it on a chip: `command contains "temp"`, `command without "system32"`.
+    pub fn said(&self) -> String {
+        format!("{} {} \"{}\"", self.column, if self.without { "without" } else { "contains" }, self.text)
+    }
+}
+
+/// The columns a text can be asked of one by one, as the table names them,
+/// and where each is in a row. `technique` is the artifact as the CSV has it
+/// and as the window writes it; `user` is the one it runs as and the one who
+/// owns it.
+pub const TEXT_COLUMNS: [(&str, &[usize]); 11] = [
+    ("command", &[col::COMMAND]),
+    ("host", &[col::HOST]),
+    ("technique", &[col::ARTIFACT]),
+    ("user", &[col::USER, col::TARGET_USER]),
+    ("process", &[col::PROCESS]),
+    ("source", &[col::SOURCE]),
+    ("state", &[col::STATE]),
+    ("why", &[col::WHY]),
+    ("verdict", &[col::VERDICT]),
+    ("notes", &[col::NOTES]),
+    ("time", &[col::TIME]),
+];
 
 /// The days of the week as `--ui-filter hour=` and the window write them, Monday first.
 pub const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 /// What `--ui-filter` takes, said when it is given something else.
-pub const FILTER_PARTS: &str = "host=NAME, technique=NAME, found=STATE (live, deleted, carved…), user=NAME, system=windows|linux, hunt=significant|candidate|habitual|baseline|not-evaluated, score=N or score=N-M, hour=DAY,HOUR (hour=sat,03), from=DATE, to=DATE (2026-10-26 or \"2026-10-26 14:00:00\", UTC), not-host=NAME, not-technique=NAME, marked, gone";
+pub const FILTER_PARTS: &str = "host=NAME, technique=NAME, found=STATE (live, deleted, carved…), user=NAME, system=windows|linux, hunt=significant|candidate|habitual|baseline|not-evaluated, score=N or score=N-M, hour=DAY,HOUR (hour=sat,03), contains=COLUMN:TEXT and not-contains=COLUMN:TEXT (COLUMN: command, host, technique, user, process, source, state, why, verdict, notes, time), from=DATE, to=DATE (2026-10-26 or \"2026-10-26 14:00:00\", UTC), not-host=NAME, not-technique=NAME, marked, gone";
 
 impl Filter {
     pub fn is_empty(&self) -> bool {
@@ -421,7 +459,15 @@ impl Filter {
     }
 
     pub fn accepts(&self, r: &Row) -> bool {
-        self.accepts_words(r, &self.words())
+        self.accepts_words(r, &self.words(), &self.asked_of_columns())
+    }
+
+    /// What is asked of single columns, ready to be looked for: where the
+    /// column is in a row, whether it is the technique, the text in lower
+    /// case and whether the row must not hold it. Worked out once for all the
+    /// rows; a column this faramir does not know is not asked about.
+    fn asked_of_columns(&self) -> Vec<(&'static [usize], bool, String, bool)> {
+        self.holds.iter().filter_map(|h| TEXT_COLUMNS.iter().find(|c| c.0 == h.column).map(|c| (c.1, c.0 == "technique", h.text.to_lowercase(), h.without))).collect()
     }
 
     /// One part of the filter as the command line names it (`--ui-filter`):
@@ -475,6 +521,17 @@ impl Filter {
                     None => return refuse("a date is written `2026-10-26` or `2026-10-26 14:00:00`"),
                 }
             }
+            "contains" | "not-contains" => {
+                let Some((column, text)) = value.split_once(':') else { return refuse("a text in a column is written `command:temp`") };
+                let column = column.trim().to_ascii_lowercase();
+                if !TEXT_COLUMNS.iter().any(|c| c.0 == column) {
+                    return refuse("no column a text is asked of has that name");
+                }
+                if text.is_empty() {
+                    return refuse("the text is missing after `:`");
+                }
+                self.holds.push(Holds { column, text: text.to_string(), without: key == "not-contains" });
+            }
             "not-host" => self.without_hosts.push(named("the host")?),
             "not-technique" => self.without_techniques.push(named("the technique")?),
             "marked" if value.is_empty() => self.marked = true,
@@ -499,7 +556,13 @@ impl Filter {
         self.text.split_whitespace().map(|w| w.to_lowercase()).collect()
     }
 
-    fn accepts_words(&self, r: &Row, words: &[String]) -> bool {
+    fn accepts_words(&self, r: &Row, words: &[String], columns: &[(&'static [usize], bool, String, bool)]) -> bool {
+        for (at, technique, text, without) in columns {
+            let held = at.iter().any(|&c| holds(&r.cols[c], text)) || (*technique && holds(&r.technique, text));
+            if held == *without {
+                return false;
+            }
+        }
         if self.states.iter().any(|s| *s) && !self.states[state_slot(r.hunt)] {
             return false;
         }
@@ -546,10 +609,10 @@ impl Filter {
 
     /// The rows of `t` it lets through, in the order of the timeline.
     pub fn apply(&self, t: &Timeline) -> Vec<u32> {
-        let words = self.words();
+        let (words, columns) = (self.words(), self.asked_of_columns());
         use rayon::prelude::*;
         // every core reads its share of the rows; they come back in their order
-        t.rows.par_iter().enumerate().filter(|(_, r)| self.accepts_words(r, &words)).map(|(i, _)| i as u32).collect()
+        t.rows.par_iter().enumerate().filter(|(_, r)| self.accepts_words(r, &words, &columns)).map(|(i, _)| i as u32).collect()
     }
 }
 
@@ -892,6 +955,45 @@ mod tests {
         // and one kept with them comes back whole
         let kept = Filter { found: Some("carved".into()), score: Some((40, 100)), hour: Some((5, 3)), without_hosts: vec!["A".into()], ..Default::default() };
         assert_eq!(serde_json::from_str::<Filter>(&serde_json::to_string(&kept).unwrap()).unwrap(), kept);
+    }
+
+    /// A text is asked of one column: the rows that hold it there, or the
+    /// ones that do not, in any case; the search box looks in all of them.
+    #[test]
+    fn a_text_is_asked_of_one_column_to_hold_or_not() {
+        let mut rows = sample().rows;
+        rows[0].cols[col::SOURCE] = r"C:\Windows\Temp\SOFTWARE".into();
+        rows[3].cols[col::TARGET_USER] = "www-data".into();
+        let t = Timeline::from_rows(rows);
+        let of = |column: &str, text: &str, without: bool| Filter { holds: vec![Holds { column: column.into(), text: text.into(), without }], ..Default::default() }.apply(&t);
+        // "temp" is in the command of one row and in the source of another: the column asked is the one read
+        assert_eq!(Filter { text: "temp".into(), ..Default::default() }.apply(&t), vec![0, 1]);
+        assert_eq!(of("command", "TEMP", false), vec![1]);
+        assert_eq!(of("source", "temp", false), vec![0]);
+        assert_eq!(of("command", "temp", true), vec![0, 2, 3, 4, 5]);
+        assert_eq!(of("command", "program", false), vec![0, 2, 5], "Program Files and ProgramData");
+        // the technique as the CSV has it and as the window writes it
+        assert_eq!(of("technique", "windows_service", false), vec![1, 2]);
+        assert_eq!(of("technique", "windows service", false), vec![1, 2]);
+        assert_eq!(of("technique", "deleted", false), vec![2]);
+        // the user it runs as, or the one who owns it
+        assert_eq!(of("user", "www", false), vec![3]);
+        assert_eq!(of("host", "dc", true), vec![0, 1, 3, 4]);
+        // several add up
+        let both = Filter { holds: vec![Holds { column: "command".into(), text: "c:\\".into(), without: false }, Holds { column: "command".into(), text: "program".into(), without: true }], ..Default::default() };
+        assert_eq!(both.apply(&t), vec![1]);
+        // a column of a later faramir is not asked about, and the row is not lost for it
+        assert_eq!(of("colour", "red", false).len(), 6);
+        assert_eq!(Holds { column: "command".into(), text: "temp".into(), without: true }.said(), "command without \"temp\"");
+        // from the command line, and back from a view kept in a case
+        let mut f = Filter::default();
+        f.set("contains=Command:C:\\Windows").unwrap();
+        f.set("not-contains=user:system").unwrap();
+        assert_eq!(f.holds, vec![Holds { column: "command".into(), text: "C:\\Windows".into(), without: false }, Holds { column: "user".into(), text: "system".into(), without: true }]);
+        assert_eq!(serde_json::from_str::<Filter>(&serde_json::to_string(&f).unwrap()).unwrap(), f);
+        for bad in ["contains=temp", "contains=colour:red", "not-contains=command:"] {
+            assert!(Filter::default().set(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -26,6 +26,8 @@ pub enum Pick {
     /// This host, this technique, left out.
     WithoutHost(String),
     WithoutTechnique(String),
+    /// A text a column holds, or does not.
+    Holds(super::data::Holds),
     /// Only what the analyst marked; only what is gone from the live system.
     Marked,
     Gone,

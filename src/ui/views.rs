@@ -539,7 +539,7 @@ pub(super) fn filter_bar(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 7.0;
         let before = app.filter.text.clone();
-        let search = ui.add(egui::TextEdit::singleline(&mut app.filter.text).hint_text("Search every column…  (Ctrl+F)").desired_width(200.0));
+        let search = ui.add(egui::TextEdit::singleline(&mut app.filter.text).hint_text("Search all…  (Ctrl+F)").desired_width(200.0));
         if std::mem::take(&mut app.focus_search) {
             search.request_focus();
         }
@@ -552,7 +552,9 @@ pub(super) fn filter_bar(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) 
             }
         }
         let _ = search;
-        filter_menu(app, ui, actions);
+        let mut typed = std::mem::take(&mut app.hold_text);
+        filter_menu(app, &mut typed, ui, actions);
+        app.hold_text = typed;
         for slot in [4usize, 3, 0, 1, 2] {
             let n = app.timeline.states[slot];
             if n == 0 {
@@ -613,10 +615,16 @@ fn narrowed(app: &App) -> bool {
         || f.system.is_some()
         || f.score.is_some()
         || f.hour.is_some()
+        || !f.holds.is_empty()
 }
 
 /// A chip for each thing the rows are narrowed by; a click on it lets it go.
 fn narrowing_chips(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
+    for h in app.filter.holds.clone() {
+        if chip(ui, &format!("{}  ×", h.said()), true, if h.without { theme::STEEL } else { theme::ACCENT }) {
+            actions.push(Action::Pick(Pick::Holds(h)));
+        }
+    }
     if let Some(h) = app.filter.host.clone() {
         if chip(ui, &format!("host: {h}  ×"), true, theme::SILVER) {
             actions.push(Action::Pick(Pick::Host(h)));
@@ -700,6 +708,27 @@ fn values_menu(ui: &mut Ui, items: &[(String, usize)], kept: Option<&str>, pick:
     });
 }
 
+/// A text asked of one column: a box to type it in, and the two things to
+/// ask (Enter asks for the rows that hold it).
+fn text_in_column(ui: &mut Ui, column: &str, typed: &mut String, actions: &mut Vec<Action>) {
+    ui.set_min_width(240.0);
+    let edit = ui.add(egui::TextEdit::singleline(typed).hint_text(format!("a text in {column}")).desired_width(224.0));
+    let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let mut ask = None;
+    ui.horizontal(|ui| {
+        if ui.button("Contains").clicked() || enter {
+            ask = Some(false);
+        }
+        if ui.button("Does not contain").clicked() {
+            ask = Some(true);
+        }
+    });
+    if let (Some(without), false) = (ask, typed.is_empty()) {
+        actions.push(Action::Pick(Pick::Holds(data::Holds { column: column.to_string(), text: std::mem::take(typed), without })));
+        ui.close();
+    }
+}
+
 /// What a hunt says of a row, as a menu: each state with its rows.
 fn hunt_menu(app: &App, ui: &mut Ui, actions: &mut Vec<Action>) {
     ui.set_min_width(200.0);
@@ -725,7 +754,7 @@ fn score_menu(app: &App, ui: &mut Ui, actions: &mut Vec<Action>) {
 
 /// Every part the rows can be narrowed by, in one menu: what the charts and
 /// the headers of the table do with a click, where it is looked for first.
-fn filter_menu(app: &App, ui: &mut Ui, actions: &mut Vec<Action>) {
+fn filter_menu(app: &App, typed: &mut String, ui: &mut Ui, actions: &mut Vec<Action>) {
     let (f, t) = (&app.filter, &app.timeline);
     ui.menu_button(RichText::new("Filter").color(theme::SILVER), |ui| {
         ui.set_min_width(230.0);
@@ -738,6 +767,11 @@ fn filter_menu(app: &App, ui: &mut Ui, actions: &mut Vec<Action>) {
         ui.menu_button(format!("A user  ({})", t.users.len()), |ui| values_menu(ui, &t.users, f.user.as_deref(), Pick::User, actions));
         if t.systems.len() > 1 {
             ui.menu_button("A system", |ui| values_menu(ui, &t.systems, f.system.as_deref(), Pick::System, actions));
+        }
+        ui.separator();
+        ui.label(RichText::new("A TEXT A COLUMN HOLDS, OR DOES NOT").font(theme::font(10.5)).color(theme::FAINT));
+        for (column, _) in data::TEXT_COLUMNS {
+            ui.menu_button(format!("In {column}…"), |ui| text_in_column(ui, column, typed, actions));
         }
         ui.separator();
         if ui.selectable_label(f.gone, "No longer on the live system").clicked() {
@@ -972,6 +1006,7 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
     let (head, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
     ui.painter().rect_filled(head, 7, tint(theme::CARD, 0.9));
     let mut x = head.left() + 14.0;
+    let mut typed = std::mem::take(&mut app.hold_text);
     for (name, cw) in fixed {
         // the time and the score put the rows in order
         let sorts = match name {
@@ -989,21 +1024,27 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
             "STATE" => app.filter.found.is_some() || app.filter.gone,
             "USER" => app.filter.user.is_some(),
             _ => false,
-        };
+        } || app.filter.holds.iter().any(|h| h.column == name.to_lowercase());
         if narrows {
             let r = ui.interact(Rect::from_min_size(pos2(x - 6.0, head.top()), vec2(cw - 4.0, head.height())), ui.scope_id().with(("head", name)), Sense::click());
             if r.hovered() {
                 ui.painter().rect_filled(r.rect, 6, tint(theme::ACCENT, 0.10));
             }
             let (f, t) = (&app.filter, &app.timeline);
-            egui::Popup::menu(&r).show(|ui| match name {
-                "HOST" => values_menu(ui, &t.hosts, f.host.as_deref(), Pick::Host, actions),
-                "HUNT" => hunt_menu(app, ui, actions),
-                "TECHNIQUE" => values_menu(ui, &t.techniques, f.technique.as_deref(), Pick::Technique, actions),
-                "STATE" => values_menu(ui, &t.found, f.found.as_deref(), Pick::Found, actions),
-                _ => values_menu(ui, &t.users, f.user.as_deref(), Pick::User, actions),
+            egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                if name != "HUNT" {
+                    text_in_column(ui, &name.to_lowercase(), &mut typed, actions);
+                    ui.separator();
+                }
+                match name {
+                    "HOST" => values_menu(ui, &t.hosts, f.host.as_deref(), Pick::Host, actions),
+                    "HUNT" => hunt_menu(app, ui, actions),
+                    "TECHNIQUE" => values_menu(ui, &t.techniques, f.technique.as_deref(), Pick::Technique, actions),
+                    "STATE" => values_menu(ui, &t.found, f.found.as_deref(), Pick::Found, actions),
+                    _ => values_menu(ui, &t.users, f.user.as_deref(), Pick::User, actions),
+                }
             });
-            r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Click: only the rows of one of these");
+            r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Click: the rows that hold a text here, or do not, or only those of one of these");
         }
         let on = on || narrowed;
         if let Some(by_score) = sorts {
@@ -1027,7 +1068,18 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
         }
         x += cw;
     }
-    label(ui, pos2(x, head.center().y), Align2::LEFT_CENTER, "COMMAND", 10.5, theme::DIM);
+    // the command is asked for a text it holds, or does not
+    let asked = app.filter.holds.iter().any(|h| h.column == "command");
+    let r = ui.interact(Rect::from_min_max(pos2(x - 6.0, head.top()), pos2(x + 110.0, head.bottom())), ui.scope_id().with(("head", "COMMAND")), Sense::click());
+    if r.hovered() {
+        ui.painter().rect_filled(r.rect, 6, tint(theme::ACCENT, 0.10));
+    }
+    egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| text_in_column(ui, "command", &mut typed, actions));
+    r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Click: the rows whose command holds a text, or does not");
+    let drawn = label(ui, pos2(x, head.center().y), Align2::LEFT_CENTER, "COMMAND", 10.5, if asked { theme::ACCENT } else { theme::DIM });
+    let c = pos2(drawn.right() + 8.0, head.center().y + 0.5);
+    ui.painter().add(egui::Shape::convex_polygon(vec![c + vec2(-3.0, -1.5), c + vec2(3.0, -1.5), c + vec2(0.0, 2.5)], if asked { theme::ACCENT } else { theme::FAINT }, Stroke::NONE));
+    app.hold_text = typed;
 
     let mut area = egui::ScrollArea::vertical().id_salt("timeline_rows").auto_shrink([false, false]);
     if let Some(n) = app.scroll_to.take() {

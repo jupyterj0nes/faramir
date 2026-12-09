@@ -5,6 +5,7 @@
 ### More ways to narrow the rows, and an overview where everything is clicked
 
 - **Filter**, a menu next to the search box, with every part the rows can be narrowed by: a host, a technique, what the hunt says, a score, how the entry was found (`live`, `deleted`, `carved`…), a user, a system, what is no longer on the live system, what was marked.
+- **A text one column holds, or does not.** The search box looks in every column; now a text can be asked of one: the rows whose command holds `powershell` and does not hold `system32`. From the Filter menu, from the header of the column (`COMMAND` too), and as `--ui-filter contains=COLUMN:TEXT` / `not-contains=COLUMN:TEXT`. In any case, as many as wanted, each a chip.
 - **The headers of the table narrow.** A click on `HOST`, `HUNT`, `TECHNIQUE`, `STATE` or `USER` lists what the column has, each with its rows. A right click on a row also narrows to its user, to how it was found and to its score and above, and leaves its host or its technique out.
 - **Everything in the overview is clicked.** The scores and the hours of the week are filters now, as the other charts were, and the figures at the top are ways in: `significant` and `candidate` keep those rows, `rows` opens the table, `hosts` the map, `evidence` the options.
 - What the rows are narrowed by is written as chips on a line of its own under the bar, as many as it takes; before, two or three of them were drawn over the buttons at the right.
