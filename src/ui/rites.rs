@@ -202,3 +202,152 @@ pub fn found(p: &Painter, rect: Rect, since: f32, significant: u64, candidate: u
 
 /// How long what the hunt found stays on the window.
 pub const FOUND_SECONDS: f32 = 3.6;
+
+// ───────────────────────────── the steps of a run ─────────────────────────────
+
+/// Where a run is, from what it says as it goes: which picture the window owes.
+/// One step hands over to the next with nothing in between: the last image
+/// carved stays on screen until the hunt starts, and the hunt until the run
+/// has ended and what it found can be shown.
+#[derive(Default)]
+pub(crate) struct Stage {
+    carving: Vec<String>,
+    /// The image whose carving ended last, while nothing else is being carved.
+    held: Vec<String>,
+    pub(crate) hunting: bool,
+    pub(crate) hunting_rows: u64,
+    /// What the hunt found (significant, candidate, rows), kept until the run ends.
+    pending: Option<(u64, u64, u64)>,
+}
+
+impl Stage {
+    /// The names of the images whose carving is to be drawn.
+    pub(crate) fn carving(&self) -> &[String] {
+        if self.carving.is_empty() { &self.held } else { &self.carving }
+    }
+
+    /// A line of the progress of the run: `event` is its name, `v` the whole line.
+    pub(crate) fn apply(&mut self, event: &str, v: &serde_json::Value) {
+        let n = |k: &str| v.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
+        let name = || {
+            let source = v.get("source").and_then(|x| x.as_str()).unwrap_or("");
+            std::path::Path::new(source).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| source.to_string())
+        };
+        match event {
+            "carve" => {
+                self.held.clear();
+                self.carving.push(name());
+            }
+            "carve_done" => {
+                let name = name();
+                if let Some(at) = self.carving.iter().position(|c| *c == name) {
+                    self.carving.remove(at);
+                    if self.carving.is_empty() {
+                        self.held = vec![name];
+                    }
+                }
+            }
+            "hunting" => {
+                self.carving.clear();
+                self.held.clear();
+                self.pending = None;
+                self.hunting = v.get("enabled").and_then(|x| x.as_bool()) != Some(false);
+                self.hunting_rows = n("rows");
+            }
+            "hunt" if self.hunting => self.pending = Some((n("significant"), n("candidate"), n("rows"))),
+            _ => {}
+        }
+    }
+
+    /// The run is over. What the hunt found, to be shown now, if it ended well.
+    pub(crate) fn end(&mut self, ok: bool) -> Option<(u64, u64, u64)> {
+        let found = self.pending.filter(|_| ok);
+        *self = Stage::default();
+        found
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Stage;
+    use serde_json::json;
+
+    fn said(stage: &mut Stage, v: serde_json::Value) {
+        let event = v["event"].as_str().unwrap().to_string();
+        stage.apply(&event, &v);
+    }
+
+    #[test]
+    fn the_last_image_carved_stays_until_the_hunt_starts() {
+        let mut s = Stage::default();
+        said(&mut s, json!({"event": "carve", "source": "D:/in/a.E01"}));
+        said(&mut s, json!({"event": "carve", "source": "D:/in/b.E01"}));
+        assert_eq!(s.carving(), ["a.E01", "b.E01"]);
+        said(&mut s, json!({"event": "carve_done", "source": "D:/in/a.E01"}));
+        assert_eq!(s.carving(), ["b.E01"]);
+        said(&mut s, json!({"event": "carve_done", "source": "D:/in/b.E01"}));
+        // nothing is being carved, and the hunt has not started: the picture stays
+        assert_eq!(s.carving(), ["b.E01"]);
+        assert!(!s.hunting);
+        said(&mut s, json!({"event": "hunting", "rows": 12}));
+        assert!(s.carving().is_empty());
+        assert!(s.hunting);
+        assert_eq!(s.hunting_rows, 12);
+    }
+
+    #[test]
+    fn an_image_carved_after_another_takes_its_place() {
+        let mut s = Stage::default();
+        said(&mut s, json!({"event": "carve", "source": "a.E01"}));
+        said(&mut s, json!({"event": "carve_done", "source": "a.E01"}));
+        said(&mut s, json!({"event": "carve", "source": "b.E01"}));
+        assert_eq!(s.carving(), ["b.E01"]);
+    }
+
+    #[test]
+    fn the_hunt_stays_until_the_run_ends_and_then_says_what_it_found() {
+        let mut s = Stage::default();
+        said(&mut s, json!({"event": "hunting", "rows": 100}));
+        said(&mut s, json!({"event": "hunt", "rows": 100, "significant": 3, "candidate": 7}));
+        // the timeline is still being written: the hunt is what is on screen
+        assert!(s.hunting);
+        said(&mut s, json!({"event": "written"}));
+        assert!(s.hunting);
+        assert_eq!(s.end(true), Some((3, 7, 100)));
+        assert!(!s.hunting);
+        assert!(s.carving().is_empty());
+        // (said once)
+        assert_eq!(s.end(true), None);
+    }
+
+    #[test]
+    fn a_run_that_ends_badly_found_nothing_to_show() {
+        let mut s = Stage::default();
+        said(&mut s, json!({"event": "carve", "source": "a.E01"}));
+        said(&mut s, json!({"event": "hunting", "rows": 5}));
+        said(&mut s, json!({"event": "hunt", "rows": 5, "significant": 1, "candidate": 1}));
+        assert_eq!(s.end(false), None);
+        assert!(!s.hunting);
+    }
+
+    #[test]
+    fn a_hunt_turned_off_draws_nothing_and_finds_nothing() {
+        let mut s = Stage::default();
+        said(&mut s, json!({"event": "carve", "source": "a.E01"}));
+        said(&mut s, json!({"event": "carve_done", "source": "a.E01"}));
+        said(&mut s, json!({"event": "hunting", "rows": 5, "enabled": false}));
+        assert!(!s.hunting);
+        assert!(s.carving().is_empty());
+        said(&mut s, json!({"event": "hunt", "rows": 5, "significant": 0, "candidate": 0}));
+        assert_eq!(s.end(true), None);
+    }
+
+    #[test]
+    fn the_hunt_of_a_run_before_is_not_said_by_the_next() {
+        let mut s = Stage::default();
+        said(&mut s, json!({"event": "hunting", "rows": 5}));
+        said(&mut s, json!({"event": "hunt", "rows": 5, "significant": 2, "candidate": 0}));
+        said(&mut s, json!({"event": "hunting", "rows": 9}));
+        assert_eq!(s.end(true), None);
+    }
+}

@@ -210,10 +210,8 @@ pub struct App {
     pub(crate) generation: u64,
     pub(crate) chronicle: chronicle::State,
     pub(crate) explorer: explorer::State,
-    /// What the run going on is carving (the names of the images), and whether it is hunting.
-    pub(crate) carving: Vec<String>,
-    pub(crate) hunting: bool,
-    pub(crate) hunting_rows: u64,
+    /// What the run going on is carving, and whether it is hunting.
+    pub(crate) stage: rites::Stage,
     /// What the hunt of the run just ended found: when, significant, candidate, rows.
     pub(crate) found: Option<(f64, u64, u64, u64)>,
     pub(crate) demo: Option<String>,
@@ -303,9 +301,7 @@ impl App {
             generation: 0,
             chronicle: chronicle::State::default(),
             explorer: explorer::State::on(start.host.clone(), start.technique.clone()),
-            carving: Vec::new(),
-            hunting: false,
-            hunting_rows: 0,
+            stage: Default::default(),
             found: None,
             demo: start.demo.clone(),
             tour: start.tour.then_some(0),
@@ -792,6 +788,7 @@ impl App {
                 runner::Msg::Ended(code) => ended = Some(code),
                 runner::Msg::Event(v) => {
                     self.reading.apply(&v, self.time);
+                    self.stage.apply(v.get("event").and_then(|x| x.as_str()).unwrap_or(""), &v);
                     let s = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
                     let n = |k: &str| v.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
                     match s("event").as_str() {
@@ -812,28 +809,8 @@ impl App {
                             self.run_waiting = Some(format!("waiting for {}: {}", if s("for") == "disk" { "room on the temporary disk" } else { "memory" }, s("detail")));
                         }
                         "target_done" => self.run_waiting = None,
-                        "carve" => {
-                            let name = Path::new(&s("source")).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| s("source"));
-                            self.carving.push(name);
-                        }
-                        "carve_done" => {
-                            let name = Path::new(&s("source")).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| s("source"));
-                            if let Some(at) = self.carving.iter().position(|c| *c == name) {
-                                self.carving.remove(at);
-                            }
-                        }
-                        "hunting" => {
-                            self.carving.clear();
-                            self.hunting = v.get("enabled").and_then(|x| x.as_bool()) != Some(false);
-                            self.hunting_rows = n("rows");
-                            self.run_phase = format!("hunting {} row(s)", charts::thousands(n("rows")));
-                        }
-                        "hunt" => {
-                            self.run_phase = format!("hunted {} row(s)", charts::thousands(n("rows")));
-                            if std::mem::take(&mut self.hunting) {
-                                self.found = Some((self.time, n("significant"), n("candidate"), n("rows")));
-                            }
-                        }
+                        "hunting" => self.run_phase = format!("hunting {} row(s)", charts::thousands(n("rows"))),
+                        "hunt" => self.run_phase = format!("hunted {} row(s)", charts::thousands(n("rows"))),
                         "written" => self.run_phase = "writing the timeline".into(),
                         "end" if v.get("ok").and_then(|x| x.as_bool()) == Some(false) => {
                             let why = s("error");
@@ -849,11 +826,8 @@ impl App {
         if let Some(code) = ended {
             let stopped = self.run.as_ref().is_some_and(|r| r.stopped);
             self.run_waiting = None;
-            self.carving.clear();
-            self.hunting = false;
-            if stopped || code != Some(0) {
-                self.found = None;
-            }
+            // (what the hunt found is shown now that the timeline is written: until here the hunt was on screen)
+            self.found = self.stage.end(!stopped && code == Some(0)).map(|(significant, candidate, rows)| (self.time, significant, candidate, rows));
             if let Some(r) = self.run.as_ref().filter(|r| r.stopped || code != Some(0)) {
                 // killed, or ended badly: it could not delete what it had copied out
                 let pid = r.pid;

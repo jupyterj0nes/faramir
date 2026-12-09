@@ -500,7 +500,7 @@ pub(super) fn waiting(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
     let area = ui.available_rect_before_wrap();
     let c = area.center();
     // (carving and hunting have a picture of their own: see `rites`)
-    if app.busy() && (app.hunting || !app.carving.is_empty()) {
+    if app.busy() && (app.stage.hunting || !app.stage.carving().is_empty()) {
         return;
     }
     if app.busy() {
@@ -1290,15 +1290,16 @@ pub(super) fn rites(app: &mut App, ui: &mut Ui, area: Rect) {
     let demo = app.demo.clone();
     let p = ui.painter().with_clip_rect(area);
     let mut moving = false;
-    if app.hunting || demo.as_deref() == Some("hunt") {
-        let rows = if app.hunting { app.hunting_rows } else { app.timeline.rows.len() as u64 };
+    let carving = app.stage.carving().to_vec();
+    if app.stage.hunting || demo.as_deref() == Some("hunt") {
+        let rows = if app.stage.hunting { app.stage.hunting_rows } else { app.timeline.rows.len() as u64 };
         p.rect_filled(area, 10, tint(theme::BG_DEEP, 0.88));
         super::rites::hunting(&p, area.shrink(8.0), app.time, &format!("{} row(s) of the whole case, each weighed against the others", thousands(rows)), app.effects, 1.0);
         moving = true;
-    } else if !app.carving.is_empty() || demo.as_deref() == Some("carve") {
-        let names = if app.carving.is_empty() { "disk.E01".to_string() } else { app.carving.join(", ") };
+    } else if !carving.is_empty() || demo.as_deref() == Some("carve") {
+        let names = if carving.is_empty() { "disk.E01".to_string() } else { carving.join(", ") };
         let what = format!("the raw bytes of {names}, block by block, for hives and records no file holds any more");
-        if app.timeline.rows.is_empty() || (app.carving.is_empty() && app.view == View::Overview) {
+        if app.timeline.rows.is_empty() || (carving.is_empty() && app.view == View::Overview) {
             if !app.timeline.rows.is_empty() {
                 p.rect_filled(area, 10, tint(theme::BG_DEEP, 0.9));
             }
