@@ -146,9 +146,9 @@ What is known to be missing or imperfect, and what it means for the rows you get
 ## Credits
 
 - [Boromir](https://github.com/Alexgpsec/Persistence_Boromir), the idea of Faramir and its first Rust port ([Alexgpsec/faramir](https://github.com/Alexgpsec/faramir)): [@Alexgpsec](https://github.com/Alexgpsec) (Alejandro Gamboa)
-- Boromir co-author, evidence ingestion, Linux suite, timeline format, hive recovery and the readers ported from masstin: [@jupyterj0nes](https://github.com/jupyterj0nes)
+- Boromir co-author, evidence ingestion, Linux suite, timeline format, hive recovery and the readers ported from masstin: [@jupyterj0nes](https://github.com/jupyterj0nes) (Toño Díaz)
 - Dirty-hive test vector from [nt_hive2](https://codeberg.org/janstarke/nt_hive2), the registry parser Faramir is built on
 - Windows 7 dirty-hive test vector from [yarp](https://github.com/msuhanov/yarp)
 - The titles of the window are set in [Cinzel](https://github.com/NDISCOVER/Cinzel) by Natanael Gama, under the SIL Open Font License 1.1 ([`resources/fonts/OFL.txt`](resources/fonts/OFL.txt))
 
-Licensed under the GNU Affero General Public License v3.0 ([`LICENSE`](LICENSE)). Copyright Alejandro Gamboa and jupyterj0nes.
+Licensed under the GNU Affero General Public License v3.0 ([`LICENSE`](LICENSE)). Copyright Alejandro Gamboa and Toño Díaz (jupyterj0nes).
