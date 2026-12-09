@@ -13,9 +13,9 @@ Every autostart, hijack and backdoor of a Windows or Linux host, live or deleted
 <img src="https://img.shields.io/badge/license-AGPL--3.0-lightgrey" alt="License">
 </p>
 
-<p align="center"><img src="docs/media/faramir-hook.gif" alt="Evidence dropped on the window of Faramir: every technique lights up as it is read, the hunt says what it found, and a host opens with what the attacker left written first" width="100%"></p>
+<p align="center"><img src="docs/media/faramir-hook.gif" alt="Evidence dropped on the window of Faramir: every technique lights up as it is read, the disks are carved for what was deleted, the hunt says what it found, and a host opens with what the attacker left written first" width="100%"></p>
 
-<p align="center"><em>Six public images of compromised machines dropped on the window: every technique lit as it is read, the hunt, and a host with what the attacker left first. The whole walkthrough as a five-minute video: <a href="https://weinvestigateanything.com/en/tools/faramir-window/">the window, step by step</a>.</em></p>
+<p align="center"><em>Six public images of compromised machines dropped on the window: every technique lit as it is read, the disks carved for what was deleted, the hunt, and a host with what the attacker left first. The whole walkthrough as a five-minute video: <a href="https://weinvestigateanything.com/en/tools/faramir-window/">the window, step by step</a>.</em></p>
 
 Faramir is the Rust successor of [Boromir](https://github.com/Alexgpsec/Persistence_Boromir), Alejandro Gamboa's Python persistence hunter. *The younger brother, wiser and swifter... and alive!*
 
