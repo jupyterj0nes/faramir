@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Every technique explained, and a presentation that tells the case
+
+A timeline says that a host has a `com_treatas_redirect` or a `systemd:generator`; it did not say what that is. Now faramir does, for whoever reads the case and for whoever it is shown to.
+
+- **A lesson for each technique** (`src/teach.rs`): what it is and what the system has it for, where it is configured, what is written there to make it run something, when it runs and as whom, and what tells a planted entry from a legitimate one, with its place in ATT&CK. One for each of the 73 Windows techniques (a technique added without its lesson does not compile) and 46 for the Linux artifacts; the states of a row (`deleted`, `carved`, `removed_since_vss`…) are each said in a sentence.
+- **`--explain TECHNIQUE`** prints a lesson and exits, by the name the `artifact` column has or in words; `--explain list` names them all. A name no technique has: `ERR_CLI_EXPLAIN_UNKNOWN` (6005).
+- **Present** (the button, `F5`, `--ui-present`): the rows told one by one, each a slide. Three steps drawn in turn (when it runs, where it is set, what it runs on this host), the technique told, and what this host has: why it was flagged, how it was found, your note. It tells the rows shown when they are a choice, and what the hunt flagged otherwise.
+- **explain**, in the detail of a row, opens the presentation on that row.
+- Tests: every technique has a lesson and is found by its names (`teach`), the rows a presentation tells (`ui::present`), `--explain` on the command line (`a_technique_is_explained_from_the_command_line`).
+
 ### More ways to narrow the rows, and an overview where everything is clicked
 
 - **Filter**, a menu next to the search box, with every part the rows can be narrowed by: a host, a technique, what the hunt says, a score, how the entry was found (`live`, `deleted`, `carved`…), a user, a system, what is no longer on the live system, what was marked.

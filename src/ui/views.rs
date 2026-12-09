@@ -81,6 +81,8 @@ fn chip(ui: &mut Ui, text: &str, on: bool, color: Color32) -> bool {
 
 // ───────────────────────────── the bar at the top ─────────────────────────────
 
+const PRESENT_HINT: &str = "The rows told one by one, for somebody who has not seen them: when each entry runs, where it is set and what it runs, what the technique is and how it is configured, and what this host has. It tells the rows shown when they are a choice (up to 200), and what the hunt flagged otherwise. F5 starts it, the arrows go through it, Esc leaves.";
+
 const AGENT_HINT: &str = "On to agentc00pr, the case workbench of the family: this timeline into a case of it, next to what the other tools say of the same evidence. A row is taken there from its detail, the rows shown from the bar over the table.";
 
 pub(super) fn header(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
@@ -173,6 +175,9 @@ pub(super) fn header(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                     if !app.queued.is_empty() && primary(ui, &format!("Analyse {} new", app.queued.len()), app.time, app.effects) {
                         actions.push(if app.case.is_none() { Action::OpenOptions } else { Action::Analyse });
                     }
+                    if !app.timeline.rows.is_empty() && ghost(ui, "Present").on_hover_text(PRESENT_HINT).clicked() {
+                        actions.push(Action::Present);
+                    }
                     if ghost(ui, "Options").on_hover_text("The date the investigation starts from, carving, clean hosts, the rate of false alarms.").clicked() {
                         actions.push(Action::OpenOptions);
                     }
@@ -193,6 +198,9 @@ pub(super) fn header(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                         actions.push(Action::OpenCaseDialog);
                     }
                 } else if !app.loose.is_empty() {
+                    if !app.timeline.rows.is_empty() && ghost(ui, "Present").on_hover_text(PRESENT_HINT).clicked() {
+                        actions.push(Action::Present);
+                    }
                     if ghost(ui, "agentc00pr").on_hover_text(AGENT_HINT).clicked() {
                         actions.push(Action::OpenAgent);
                     }
@@ -1248,6 +1256,9 @@ fn detail(app: &mut App, ui: &mut Ui, row: u32, actions: &mut Vec<Action>) {
         ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&r.technique).font(theme::font(16.0)).color(theme::TEXT).strong());
+                if ui.add(egui::Label::new(RichText::new("explain").font(theme::font(11.0)).color(theme::GOLD)).sense(Sense::click())).on_hover_text("What this technique is, where it is set, how and when it runs, and what this row has: the row as a slide. Esc comes back.").clicked() {
+                    actions.push(Action::Explain(row));
+                }
                 if ui.add(egui::Label::new(RichText::new("copy command").font(theme::font(11.0)).color(theme::ACCENT)).sense(Sense::click())).on_hover_text("The command line of this row, to the clipboard.").clicked() {
                     actions.push(Action::Copy(r.cols[col::COMMAND].clone(), "command"));
                 }

@@ -12,5 +12,6 @@ pub mod jobs;
 pub mod case;
 pub mod resources;
 pub mod progress;
+pub mod teach;
 #[cfg(feature = "ui")]
 pub mod ui;

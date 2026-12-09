@@ -319,6 +319,8 @@ pub enum FaramirError {
     CliInvalidAction(String),
     /// Target path does not exist (6003)
     CliPathNotFound(String),
+    /// `--explain` was given a name no technique has (6005)
+    CliExplainUnknown(String),
 
     // ─── 7000..7999: Hunting (flags, baseline, statistics) ──────────────────
     /// `--baseline` could not be parsed as a date (7001)
@@ -518,6 +520,7 @@ impl FaramirError {
             Self::WorkerPanicked(_) => "ERR_CLI_WORKER_PANIC",
             Self::CliInvalidAction(_) => "ERR_CLI_INVALID_ACTION",
             Self::CliPathNotFound(_) => "ERR_CLI_PATH_NOT_FOUND",
+            Self::CliExplainUnknown(_) => "ERR_CLI_EXPLAIN_UNKNOWN",
 
             Self::HuntBaselineInvalid(_) => "ERR_HUNT_BASELINE_INVALID",
             Self::HuntAlphaInvalid(_) => "ERR_HUNT_ALPHA_INVALID",
@@ -693,6 +696,7 @@ impl FaramirError {
             Self::WorkerPanicked(_) => 6004,
             Self::CliInvalidAction(_) => 6002,
             Self::CliPathNotFound(_) => 6003,
+            Self::CliExplainUnknown(_) => 6005,
 
             Self::HuntBaselineInvalid(_) => 7001,
             Self::HuntAlphaInvalid(_) => 7002,
@@ -959,6 +963,7 @@ impl FaramirError {
             | Self::WorkerPanicked(s)
             | Self::CliInvalidAction(s)
             | Self::CliPathNotFound(s)
+            | Self::CliExplainUnknown(s)
             | Self::HuntBaselineInvalid(s)
             | Self::HuntAlphaInvalid(s)
             | Self::CaseUnreadable(s)
@@ -1130,6 +1135,7 @@ impl FaramirError {
             Self::WorkerPanicked(e()),
             Self::CliInvalidAction(e()),
             Self::CliPathNotFound(e()),
+            Self::CliExplainUnknown(e()),
             Self::HuntBaselineInvalid(e()),
             Self::HuntAlphaInvalid(e()),
             Self::CaseUnreadable(e()),
@@ -1306,6 +1312,7 @@ impl fmt::Display for FaramirError {
             Self::WorkerPanicked(msg) => write!(f, "A worker panicked on a target, its rows are missing from the CSV: {}", msg),
             Self::CliInvalidAction(msg) => write!(f, "Invalid CLI action: {}", msg),
             Self::CliPathNotFound(p) => write!(f, "Target path does not exist: {}", p),
+            Self::CliExplainUnknown(s) => write!(f, "No technique has that name: {}", s),
 
             Self::HuntBaselineInvalid(s) => write!(f, "Baseline date not understood (use YYYY-MM-DD or YYYY-MM-DD HH:MM:SS): {}", s),
             Self::HuntAlphaInvalid(s) => write!(f, "Alpha must be between 0 and 1: {}", s),

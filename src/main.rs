@@ -365,6 +365,10 @@ struct Args {
     #[arg(long = "ui-motion", conflicts_with = "ui_still", help_heading = "Window")]
     ui_motion: bool,
 
+    /// Explain a persistence technique and exit: what it is and what the system has it for, where it is configured, what is written there to make it run something, when it runs and as whom, and what tells a planted entry from a legitimate one. TECHNIQUE is the technique as the `artifact` column of a timeline names it (`windows:persistence:windows_service`, `linux:cron:user_spool`; the words that say how the entry was found, `deleted:` or `carved:`, are not looked at) or in words (`"windows service"`, `"registry run key"`). `--explain list` lists every technique that has a lesson. Nothing is read from any evidence. The window shows the same lesson next to a row (`explain`) and in its presentation (`--ui-present`)
+    #[arg(long = "explain", value_name = "TECHNIQUE", help_heading = "Output")]
+    explain: Option<String>,
+
     /// With --ui: open with this text in the search box
     #[arg(long = "ui-search", value_name = "TEXT", help_heading = "Window")]
     ui_search: Option<String>,
@@ -392,6 +396,10 @@ struct Args {
     /// With --ui: open with the dialog "On to agentc00pr" shown: the timeline open in the window, the case of agentc00pr it goes into (a new one, or one agentc00pr has), and the command lines that do it. In the window: the button agentc00pr, top right
     #[arg(long = "ui-agentc00pr", requires = "ui", help_heading = "Window")]
     ui_agentc00pr: bool,
+
+    /// With --ui: open presenting. The rows are told one by one, each a slide, for somebody who has not seen them: when the entry runs, where it is set and what it runs, what the technique is and how it is configured (the lesson `--explain` prints), why the hunt flagged it and your note. It tells the rows shown when they are a choice of up to 200 (so `--ui-filter`, `--ui-flagged` and `--ui-search` choose them), and what the hunt flagged, highest score first, otherwise; with `--ui-select N` it starts on that row. In the window: the Present button or F5, the arrows and Space go through it, Home and End to its ends, Esc leaves; `explain` in the detail of a row opens it on that row
+    #[arg(long = "ui-present", requires = "ui", help_heading = "Window")]
+    ui_present: bool,
 
     /// With --ui: open with the About box shown (what draws the window, what the last things took, the keys)
     #[arg(long = "ui-about", help_heading = "Window")]
@@ -1311,6 +1319,24 @@ fn main() -> Result<()> {
     diag::set_quiet(args.silent);
     diag::set_verbose(args.verbose);
 
+    // a technique explained: nothing is read
+    if let Some(name) = &args.explain {
+        if name.eq_ignore_ascii_case("list") {
+            for (name, title) in faramir::teach::all() {
+                println!("{name:<44} {title}");
+            }
+            return Ok(());
+        }
+        match faramir::teach::find(name) {
+            Some(lesson) => print!("{}", faramir::teach::text(&lesson)),
+            None => {
+                eprintln!("{}", faramir::errors::FaramirError::CliExplainUnknown(format!("{name}. `faramir --explain list` lists the names: the technique as the `artifact` column of a timeline has it (`windows:persistence:windows_service`, `linux:cron:user_spool`) or in words (`windows service`)")));
+                std::process::exit(2);
+            }
+        }
+        return Ok(());
+    }
+
     if args.ui {
         #[cfg(feature = "ui")]
         {
@@ -1347,6 +1373,7 @@ fn main() -> Result<()> {
                 options: args.ui_options,
                 notes: args.ui_notes,
                 about: args.ui_about,
+                present: args.ui_present,
                 agent: args.ui_agentc00pr,
                 bench: args.ui_bench,
                 add: args.directory.iter().map(|d| (d.clone(), true)).chain(args.file.iter().map(|f| (f.clone(), false))).collect(),

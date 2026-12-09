@@ -333,6 +333,35 @@ fn a_row_badly_named_to_the_window_is_refused() {
     assert!(err.contains("--ui-events-file"), "{err}");
 }
 
+/// A technique is explained from the command line, by the name a timeline
+/// gives it or in words, with nothing read; a name no technique has is
+/// refused under its own code, with where the names are.
+#[test]
+fn a_technique_is_explained_from_the_command_line() {
+    let (code, out, err) = run(&["--explain", "windows:persistence:deleted:windows_service"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.starts_with("Windows service  (T1543.003)"), "{out}");
+    for part in ["What it is", "Where", "How it is set", "When it runs", "What to look at", "ImagePath", "sc create"] {
+        assert!(out.contains(part), "the lesson does not say {part}: {out}");
+    }
+    let (_, words, _) = run(&["--explain", "windows service"]);
+    assert_eq!(words, out, "in words, the same lesson");
+    let (code, out, _) = run(&["--explain", "linux:cron:user_spool"]);
+    assert_eq!(code, 0);
+    assert!(out.starts_with("Cron job of a user  (T1053.003)") && out.contains("crontab -e"), "{out}");
+    let (code, list, _) = run(&["--explain", "list"]);
+    assert_eq!(code, 0);
+    assert!(list.lines().count() > 110, "{} lessons listed", list.lines().count());
+    assert!(list.contains("registry_run_key") && list.contains("linux:systemd:service"), "{list}");
+    let (code, out, err) = run(&["--explain", "flux capacitor"]);
+    assert_eq!(code, 2);
+    assert!(out.is_empty() && err.contains("ERR_CLI_EXPLAIN_UNKNOWN") && err.contains("--explain list"), "{err}");
+    let (_, help, _) = run(&["--help"]);
+    for said in ["--explain <TECHNIQUE>", "--ui-present"] {
+        assert!(help.contains(said), "--help does not say {said}");
+    }
+}
+
 /// A filter of the window that is no filter is refused before any window
 /// opens, under its own code and with what a filter takes.
 #[cfg(feature = "ui")]

@@ -10,6 +10,7 @@ pub mod data;
 pub mod explorer;
 pub mod fx;
 pub mod logo;
+pub mod present;
 pub mod reading;
 pub mod rites;
 pub mod runner;
@@ -72,6 +73,8 @@ pub struct StartOptions {
     pub notes: bool,
     /// Open the About box.
     pub about: bool,
+    /// Open presenting: the rows told one by one, each with its technique explained.
+    pub present: bool,
     /// Open the dialog "On to agentc00pr".
     pub agent: bool,
     /// Measure the window for this many seconds, print what a frame costs, and close.
@@ -191,6 +194,13 @@ pub(crate) enum Action {
     AgentGo,
     /// The rows named from outside are no longer the only ones shown.
     ClearNamed,
+    /// The presentation starts, or ends when it is going on.
+    Present,
+    /// The presentation starts on this row: the row, explained.
+    Explain(u32),
+    /// The presentation goes this many rows on, or back.
+    PresentStep(i32),
+    PresentLeave,
 }
 
 pub struct App {
@@ -258,6 +268,9 @@ pub struct App {
     /// The mark of the tool, as a texture.
     pub(crate) logo: egui::TextureHandle,
     pub(crate) about_open: bool,
+    /// The presentation, while it goes on: it takes the whole window.
+    pub(crate) present: Option<present::Present>,
+    start_present: bool,
     /// The search box takes the keyboard at the next frame.
     pub(crate) focus_search: bool,
     /// What opening the case and narrowing its rows last took, for the About box.
@@ -351,6 +364,8 @@ impl App {
             by_score: false,
             logo: logo::texture(ctx),
             about_open: start.about,
+            present: None,
+            start_present: start.present,
             focus_search: false,
             hold_text: String::new(),
             took_load_ms: 0.0,
@@ -649,6 +664,12 @@ impl App {
         if f1 {
             actions.push(Action::OpenAbout);
         }
+        if self.present.is_some() {
+            if !ctx.text_edit_focused() {
+                present::keys(ctx, actions);
+            }
+            return;
+        }
         if ctx.text_edit_focused() || self.options_open || self.notes_open || self.about_open || self.agent.is_some() || self.timeline.rows.is_empty() {
             return;
         }
@@ -675,6 +696,9 @@ impl App {
             }
             if i.key_pressed(egui::Key::N) {
                 actions.push(Action::NextFlagged);
+            }
+            if i.key_pressed(egui::Key::F5) {
+                actions.push(Action::Present);
             }
             if i.key_pressed(egui::Key::Num1) {
                 actions.push(Action::Show(View::Overview));
@@ -1011,6 +1035,21 @@ impl App {
                 self.named.clear();
                 self.refilter();
             }
+            Action::Present if self.present.is_some() => self.present = None,
+            Action::Present => self.present_start(None),
+            Action::Explain(row) => self.present_start(Some(row)),
+            Action::PresentStep(by) => self.present_step(by),
+            Action::PresentLeave => {
+                // the row it was at stays selected: the table is where it was left
+                if let Some(p) = self.present.take() {
+                    if let Some(&row) = p.rows.get(p.at) {
+                        if self.shown.contains(&row) {
+                            self.selected = Some(row);
+                            self.scroll_to = self.shown.iter().position(|x| *x == row);
+                        }
+                    }
+                }
+            }
             Action::OpenAgent => self.open_agent(Vec::new()),
             Action::ToAgent(rows) => self.rows_to_agent(&rows),
             Action::AgentGo => self.agent_go(),
@@ -1284,8 +1323,15 @@ impl App {
                 self.scroll_to = Some(n);
             }
         }
+        if std::mem::take(&mut self.start_present) && !self.timeline.rows.is_empty() {
+            actions.push(Action::Present);
+        }
 
         fx::backdrop(ui.painter(), ui.max_rect(), self.time, self.effects, ctx.pointer_hover_pos());
+        if self.present.is_some() && !self.timeline.rows.is_empty() {
+            // the presentation has the window to itself
+            present::show(self, ui, &mut actions);
+        } else {
         views::header(self, ui, &mut actions);
         views::status(self, ui, &mut actions);
         if self.case_path.is_some() {
@@ -1321,6 +1367,7 @@ impl App {
         }
         if self.agent.is_some() {
             self.agent_window(&ctx, &mut actions);
+        }
         }
         let took = building.elapsed().as_secs_f32() * 1000.0;
         // (the first frames lay everything out for the first time: they say nothing of the others)
