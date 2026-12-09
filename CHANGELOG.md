@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### More ways to narrow the rows, and an overview where everything is clicked
+
+- **Filter**, a menu next to the search box, with every part the rows can be narrowed by: a host, a technique, what the hunt says, a score, how the entry was found (`live`, `deleted`, `carved`…), a user, a system, what is no longer on the live system, what was marked.
+- **The headers of the table narrow.** A click on `HOST`, `HUNT`, `TECHNIQUE`, `STATE` or `USER` lists what the column has, each with its rows. A right click on a row also narrows to its user, to how it was found and to its score and above, and leaves its host or its technique out.
+- **Everything in the overview is clicked.** The scores and the hours of the week are filters now, as the other charts were, and the figures at the top are ways in: `significant` and `candidate` keep those rows, `rows` opens the table, `hosts` the map, `evidence` the options.
+- What the rows are narrowed by is written as chips on a line of its own under the bar, as many as it takes; before, two or three of them were drawn over the buttons at the right.
+- **`--ui-filter PART`**, repeatable, opens the window narrowed the same way (`host=`, `technique=`, `found=`, `user=`, `system=`, `hunt=`, `score=`, `hour=`, `from=`, `to=`, `not-host=`, `not-technique=`, `marked`, `gone`). A part that is none is refused before the window opens: `ERR_CASE_UI_FILTER` (8007), with what a filter takes. A view kept before these parts existed opens as it was.
+- The About box says what the README says of the tool, and names both authors.
+- Tests: what each part lets through and what `--ui-filter` builds and refuses (`ui::data`), the refusal on the command line (`a_filter_of_the_window_that_is_none_is_refused`).
+
+### A carving says how far it is
+
+- While a disk is carved the window shows a bar, the percentage, the bytes read of the bytes to read and, once it can tell, about how long is left; with several images, the share of each next to its name. Before, the picture moved and said nothing of how much was left.
+- `--progress-json` has a `carve_progress` line between `carve` and `carve_done`, about twice a second: `done` of the `of` bytes of its `source`.
+- The window no longer shows the tiles of the reading for an instant between the carving, the hunt and what the hunt found.
+
 ### A run says what it is doing while it reads
 
 Between the start and the end of a piece of evidence a run said nothing, and reading is what takes longest: the window showed a ring turning.

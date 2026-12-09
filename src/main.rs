@@ -373,6 +373,10 @@ struct Args {
     #[arg(long = "ui-flagged", help_heading = "Window")]
     ui_flagged: bool,
 
+    /// With --ui: open with the rows narrowed by this, as the Filter menu, the headers of the table and the charts of the overview do. Repeatable; the parts add up. `host=NAME`, `technique=NAME` (as the window writes it: `windows service`, `cron · user spool`), `found=STATE` (the state column: `live`, `deleted`, `carved`…), `user=NAME`, `system=windows|linux`, `hunt=significant|candidate|habitual|baseline|not-evaluated` (given again, one more state), `score=N` (N or more) or `score=N-M`, `hour=DAY,HOUR` (the day of the week and the hour, UTC, a row was written: `hour=sat,03`), `from=DATE` and `to=DATE` (`2026-10-26`, or `"2026-10-26 14:00:00"`, UTC), `not-host=NAME` and `not-technique=NAME` (left out; given again, one more), `marked` (only what has a verdict or a note) and `gone` (only what is no longer on the live system). `--ui-filter host=DC01 --ui-filter found=deleted --ui-filter score=30` shows what was deleted on DC01 and scores 30 or more. With it the window does not go back to the filter the case was left with
+    #[arg(long = "ui-filter", value_name = "PART", requires = "ui", help_heading = "Window")]
+    ui_filter: Vec<String>,
+
     /// With --ui: open with the Nth row shown selected (0 is the first), its detail open
     #[arg(long = "ui-select", value_name = "N", help_heading = "Window")]
     ui_select: Option<usize>,
@@ -1317,7 +1321,15 @@ fn main() -> Result<()> {
                     std::process::exit(2);
                 }
             };
+            let mut filter = None;
+            for part in &args.ui_filter {
+                if let Err(e) = filter.get_or_insert_with(faramir::ui::data::Filter::default).set(part) {
+                    eprintln!("{}", faramir::errors::FaramirError::UiFilterInvalid(e));
+                    std::process::exit(2);
+                }
+            }
             let start = faramir::ui::StartOptions {
+                filter,
                 case: args.case.clone(),
                 timelines: args.ui_timeline.clone(),
                 events,

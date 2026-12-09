@@ -339,6 +339,8 @@ pub enum FaramirError {
     CaseEvidenceMissing(String),
     /// `--ui` on a faramir built without the window, or the window could not be opened (8006)
     UiUnavailable(String),
+    /// A `--ui-filter` that names no part of a filter, or gives it a value it cannot take (8007)
+    UiFilterInvalid(String),
     /// A `--known-good` CSV could not be opened (7003)
     HuntKnownGoodOpenFailed(String),
     /// A `--known-good` row could not be parsed and was skipped (7004)
@@ -525,6 +527,7 @@ impl FaramirError {
             Self::CaseFlagNeedsCase(_) => "ERR_CASE_FLAG_NEEDS_CASE",
             Self::CaseEvidenceMissing(_) => "ERR_CASE_EVIDENCE_MISSING",
             Self::UiUnavailable(_) => "ERR_CASE_UI_UNAVAILABLE",
+            Self::UiFilterInvalid(_) => "ERR_CASE_UI_FILTER",
             Self::HuntKnownGoodOpenFailed(_) => "ERR_HUNT_KNOWN_GOOD_OPEN",
             Self::HuntKnownGoodRowSkipped(_) => "ERR_HUNT_KNOWN_GOOD_ROW_SKIPPED",
             Self::HuntKnownGoodLoaded(_) => "ERR_HUNT_KNOWN_GOOD_LOADED",
@@ -699,6 +702,7 @@ impl FaramirError {
             Self::CaseFlagNeedsCase(_) => 8004,
             Self::CaseEvidenceMissing(_) => 8005,
             Self::UiUnavailable(_) => 8006,
+            Self::UiFilterInvalid(_) => 8007,
             Self::HuntKnownGoodOpenFailed(_) => 7003,
             Self::HuntKnownGoodRowSkipped(_) => 7004,
             Self::HuntKnownGoodLoaded(_) => 7005,
@@ -963,6 +967,7 @@ impl FaramirError {
             | Self::CaseFlagNeedsCase(s)
             | Self::CaseEvidenceMissing(s)
             | Self::UiUnavailable(s)
+            | Self::UiFilterInvalid(s)
             | Self::HuntKnownGoodOpenFailed(s)
             | Self::HuntKnownGoodRowSkipped(s)
             | Self::HuntKnownGoodLoaded(s)
@@ -1133,6 +1138,7 @@ impl FaramirError {
             Self::CaseFlagNeedsCase(e()),
             Self::CaseEvidenceMissing(e()),
             Self::UiUnavailable(e()),
+            Self::UiFilterInvalid(e()),
             Self::HuntKnownGoodOpenFailed(e()),
             Self::HuntKnownGoodRowSkipped(e()),
             Self::HuntKnownGoodLoaded(e()),
@@ -1309,6 +1315,7 @@ impl fmt::Display for FaramirError {
             Self::CaseFlagNeedsCase(s) => write!(f, "Only with --case: {}", s),
             Self::CaseEvidenceMissing(s) => write!(f, "Evidence of the case not found where it was: {}", s),
             Self::UiUnavailable(s) => write!(f, "The window could not be opened: {}", s),
+            Self::UiFilterInvalid(s) => write!(f, "Not a filter of the window: {}", s),
             Self::HuntKnownGoodOpenFailed(s) => write!(f, "Cannot open known-good CSV: {}", s),
             Self::HuntKnownGoodRowSkipped(s) => write!(f, "Known-good row skipped: {}", s),
             Self::HuntKnownGoodLoaded(s) => write!(f, "Known-good entries loaded: {}", s),

@@ -153,7 +153,7 @@ pub(super) fn header(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                     fx::glow_disc(p, pos2(rect.left() + 12.0, rect.center().y), 9.0, tint(theme::EMBER, 0.25 * beat));
                     p.galley(pos2(rect.left() + 21.0, rect.center().y - galley.size().y / 2.0), galley, theme::EMBER);
                     if resp.on_hover_text("Show only what the hunt flagged, highest score first. N goes to the next one.").clicked() {
-                        actions.push(Action::ApplyView(data::builtin_views().remove(1)));
+                        actions.push(Action::ApplyView(Box::new(data::builtin_views().remove(1))));
                         actions.push(Action::Show(View::Timeline));
                     }
                 }
@@ -539,7 +539,7 @@ pub(super) fn filter_bar(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 7.0;
         let before = app.filter.text.clone();
-        let search = ui.add(egui::TextEdit::singleline(&mut app.filter.text).hint_text("Search every column…  (Ctrl+F)").desired_width(if app.named.is_empty() { 250.0 } else { 200.0 }));
+        let search = ui.add(egui::TextEdit::singleline(&mut app.filter.text).hint_text("Search every column…  (Ctrl+F)").desired_width(200.0));
         if std::mem::take(&mut app.focus_search) {
             search.request_focus();
         }
@@ -552,6 +552,7 @@ pub(super) fn filter_bar(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) 
             }
         }
         let _ = search;
+        filter_menu(app, ui, actions);
         for slot in [4usize, 3, 0, 1, 2] {
             let n = app.timeline.states[slot];
             if n == 0 {
@@ -563,28 +564,7 @@ pub(super) fn filter_bar(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) 
         }
         let marked = app.timeline.marked;
         if marked > 0 && chip(ui, &format!("marked {marked}"), app.filter.marked, theme::VIOLET) {
-            app.filter.marked = !app.filter.marked;
-            app.refilter();
-        }
-        if let Some(h) = app.filter.host.clone() {
-            if chip(ui, &format!("host: {h}  ×"), true, theme::SILVER) {
-                actions.push(Action::Pick(Pick::Host(h)));
-            }
-        }
-        if let Some(t) = app.filter.technique.clone() {
-            if chip(ui, &format!("{t}  ×"), true, theme::SILVER) {
-                actions.push(Action::Pick(Pick::Technique(t)));
-            }
-        }
-        if let (Some(a), Some(b)) = (app.filter.from, app.filter.to) {
-            if chip(ui, &format!("{} → {}  ×", data::format_time(a, true), data::format_time(b, true)), true, theme::SILVER) {
-                app.filter.from = None;
-                app.filter.to = None;
-                app.refilter();
-            }
-        }
-        if !app.named.is_empty() && chip(ui, &format!("{} named  ×", app.named.len()), true, theme::GOLD) {
-            actions.push(Action::ClearNamed);
+            actions.push(Action::Pick(Pick::Marked));
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if (!app.filter.is_empty() || !app.named.is_empty()) && ghost(ui, "Clear").clicked() {
@@ -608,7 +588,169 @@ pub(super) fn filter_bar(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) 
             }
         });
     });
+    if narrowed(app) {
+        // what the rows are narrowed by, on a line of its own: as many as it takes, never over the bar
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(7.0, 5.0);
+            narrowing_chips(app, ui, actions);
+        });
+    }
     ui.add_space(6.0);
+}
+
+/// Whether the rows are narrowed by something the bar has no chip of its own for.
+fn narrowed(app: &App) -> bool {
+    let f = &app.filter;
+    !app.named.is_empty()
+        || f.host.is_some()
+        || f.technique.is_some()
+        || (f.from.is_some() && f.to.is_some())
+        || !f.without_hosts.is_empty()
+        || !f.without_techniques.is_empty()
+        || f.found.is_some()
+        || f.gone
+        || f.user.is_some()
+        || f.system.is_some()
+        || f.score.is_some()
+        || f.hour.is_some()
+}
+
+/// A chip for each thing the rows are narrowed by; a click on it lets it go.
+fn narrowing_chips(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
+    if let Some(h) = app.filter.host.clone() {
+        if chip(ui, &format!("host: {h}  ×"), true, theme::SILVER) {
+            actions.push(Action::Pick(Pick::Host(h)));
+        }
+    }
+    if let Some(t) = app.filter.technique.clone() {
+        if chip(ui, &format!("{t}  ×"), true, theme::SILVER) {
+            actions.push(Action::Pick(Pick::Technique(t)));
+        }
+    }
+    for h in app.filter.without_hosts.clone() {
+        if chip(ui, &format!("not host: {h}  ×"), true, theme::STEEL) {
+            actions.push(Action::Pick(Pick::WithoutHost(h)));
+        }
+    }
+    for t in app.filter.without_techniques.clone() {
+        if chip(ui, &format!("not: {t}  ×"), true, theme::STEEL) {
+            actions.push(Action::Pick(Pick::WithoutTechnique(t)));
+        }
+    }
+    if let Some(s) = app.filter.found.clone() {
+        if chip(ui, &format!("found: {s}  ×"), true, theme::SILVER) {
+            actions.push(Action::Pick(Pick::Found(s)));
+        }
+    }
+    if app.filter.gone && chip(ui, "gone from the live system  ×", true, theme::SILVER) {
+        actions.push(Action::Pick(Pick::Gone));
+    }
+    if let Some(u) = app.filter.user.clone() {
+        if chip(ui, &format!("user: {}  ×", or_none(&u)), true, theme::SILVER) {
+            actions.push(Action::Pick(Pick::User(u)));
+        }
+    }
+    if let Some(s) = app.filter.system.clone() {
+        if chip(ui, &format!("{s}  ×"), true, theme::SILVER) {
+            actions.push(Action::Pick(Pick::System(s)));
+        }
+    }
+    if let (Some(said), Some((lo, hi))) = (app.filter.score_said(), app.filter.score) {
+        if chip(ui, &format!("{said}  ×"), true, theme::EMBER) {
+            actions.push(Action::Pick(Pick::Score(lo, hi)));
+        }
+    }
+    if let (Some(said), Some((d, h))) = (app.filter.hour_said(), app.filter.hour) {
+        if chip(ui, &format!("{said}  ×"), true, theme::SILVER) {
+            actions.push(Action::Pick(Pick::Hour(d, h)));
+        }
+    }
+    if let (Some(a), Some(b)) = (app.filter.from, app.filter.to) {
+        if chip(ui, &format!("{} → {}  ×", data::format_time(a, true), data::format_time(b, true)), true, theme::SILVER) {
+            app.filter.from = None;
+            app.filter.to = None;
+            app.refilter();
+        }
+    }
+    if !app.named.is_empty() && chip(ui, &format!("{} named  ×", app.named.len()), true, theme::GOLD) {
+        actions.push(Action::ClearNamed);
+    }
+}
+
+/// How a value that is empty is written in a menu or on a chip.
+fn or_none(name: &str) -> &str {
+    if name.is_empty() {
+        "(none)"
+    } else {
+        name
+    }
+}
+
+/// The values a menu offers to narrow by, each with its rows, the one kept
+/// now marked: a click keeps it, a click on the one kept lets it go.
+fn values_menu(ui: &mut Ui, items: &[(String, usize)], kept: Option<&str>, pick: impl Fn(String) -> Pick, actions: &mut Vec<Action>) {
+    ui.set_min_width(240.0);
+    egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
+        for (name, n) in items {
+            if ui.selectable_label(kept == Some(name.as_str()), format!("{}   ·   {}", or_none(name), thousands(*n as u64))).clicked() {
+                actions.push(Action::Pick(pick(name.clone())));
+                ui.close();
+            }
+        }
+    });
+}
+
+/// What a hunt says of a row, as a menu: each state with its rows.
+fn hunt_menu(app: &App, ui: &mut Ui, actions: &mut Vec<Action>) {
+    ui.set_min_width(200.0);
+    for slot in [4usize, 3, 0, 1, 2] {
+        let n = app.timeline.states[slot];
+        if n > 0 && ui.selectable_label(app.filter.states[slot], format!("{}   ·   {}", theme::state_label(slot), thousands(n as u64))).clicked() {
+            actions.push(Action::Pick(Pick::State(slot)));
+            ui.close();
+        }
+    }
+}
+
+/// The scores a menu offers: this much or more.
+fn score_menu(app: &App, ui: &mut Ui, actions: &mut Vec<Action>) {
+    ui.set_min_width(160.0);
+    for lo in [10u8, 20, 30, 40, 50, 60] {
+        if ui.selectable_label(app.filter.score == Some((lo, 100)), format!("{lo} or more")).clicked() {
+            actions.push(Action::Pick(Pick::Score(lo, 100)));
+            ui.close();
+        }
+    }
+}
+
+/// Every part the rows can be narrowed by, in one menu: what the charts and
+/// the headers of the table do with a click, where it is looked for first.
+fn filter_menu(app: &App, ui: &mut Ui, actions: &mut Vec<Action>) {
+    let (f, t) = (&app.filter, &app.timeline);
+    ui.menu_button(RichText::new("Filter").color(theme::SILVER), |ui| {
+        ui.set_min_width(230.0);
+        ui.label(RichText::new("ONLY THE ROWS OF").font(theme::font(10.5)).color(theme::FAINT));
+        ui.menu_button(format!("A host  ({})", t.hosts.len()), |ui| values_menu(ui, &t.hosts, f.host.as_deref(), Pick::Host, actions));
+        ui.menu_button(format!("A technique  ({})", t.techniques.len()), |ui| values_menu(ui, &t.techniques, f.technique.as_deref(), Pick::Technique, actions));
+        ui.menu_button("What the hunt says", |ui| hunt_menu(app, ui, actions));
+        ui.menu_button("A score", |ui| score_menu(app, ui, actions));
+        ui.menu_button("How it was found  (live, deleted…)", |ui| values_menu(ui, &t.found, f.found.as_deref(), Pick::Found, actions));
+        ui.menu_button(format!("A user  ({})", t.users.len()), |ui| values_menu(ui, &t.users, f.user.as_deref(), Pick::User, actions));
+        if t.systems.len() > 1 {
+            ui.menu_button("A system", |ui| values_menu(ui, &t.systems, f.system.as_deref(), Pick::System, actions));
+        }
+        ui.separator();
+        if ui.selectable_label(f.gone, "No longer on the live system").clicked() {
+            actions.push(Action::Pick(Pick::Gone));
+            ui.close();
+        }
+        if ui.selectable_label(f.marked, format!("What I marked   ·   {}", t.marked)).clicked() {
+            actions.push(Action::Pick(Pick::Marked));
+            ui.close();
+        }
+        ui.separator();
+        ui.label(RichText::new("A click on a chart of the overview or on a header of the table does the same; a right click on a row narrows to what it has, or leaves it out.").font(theme::font(11.0)).color(theme::FAINT));
+    });
 }
 
 /// `300 of 6,565 row(s)` in the filter bar, `300 / 6,565` where that does not
@@ -628,7 +770,7 @@ fn views_menu(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
         for v in data::builtin_views() {
             let on = current.as_ref() == Some(&v);
             if ui.selectable_label(on, &v.name).clicked() {
-                actions.push(Action::ApplyView(v));
+                actions.push(Action::ApplyView(Box::new(v)));
                 ui.close();
             }
         }
@@ -641,7 +783,7 @@ fn views_menu(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
             ui.horizontal(|ui| {
                 let on = current.as_ref() == Some(&v);
                 if ui.selectable_label(on, &v.name).clicked() {
-                    actions.push(Action::ApplyView(v.clone()));
+                    actions.push(Action::ApplyView(Box::new(v.clone())));
                     ui.close();
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -716,6 +858,23 @@ pub(super) fn overview(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
         figure(ui, cards[2], "rows", app.shown.len() as u64, &format!("{} habitual", thousands(f.states[0] as u64)), theme::ACCENT, pace, false);
         figure(ui, cards[3], "hosts", hosts, &format!("{flagged_hosts} with something flagged"), theme::STEEL, pace, false);
         figure(ui, cards[4], "evidence", evidence, &app.case.as_ref().and_then(|c| c.settings.baseline.clone()).map(|b| format!("investigated from {b}")).unwrap_or_else(|| "no baseline date".to_string()), theme::SILVER, pace, false);
+        // each figure is a way in: a click narrows to it, or opens where it is read
+        let on_figure: [(Action, bool, &str); 5] = [
+            (Action::Pick(Pick::State(4)), app.filter.states[4], "Click: only the significant rows (again: every row)"),
+            (Action::Pick(Pick::State(3)), app.filter.states[3], "Click: only the candidate rows (again: every row)"),
+            (Action::Show(View::Timeline), false, "Click: these rows, in the table"),
+            (Action::Show(View::Explorer), false, "Click: the hosts as a map, each opening into what persists on it"),
+            (Action::OpenOptions, false, "Click: the options of the case, the date it is investigated from among them"),
+        ];
+        for (i, (action, on, hint)) in on_figure.into_iter().enumerate() {
+            let resp = ui.interact(cards[i], ui.scope_id().with(("figure", i)), Sense::click());
+            if resp.hovered() || on {
+                ui.painter().rect_stroke(cards[i], 12, Stroke::new(1.0, tint(theme::TEXT, if on { 0.85 } else { 0.45 })), egui::StrokeKind::Inside);
+            }
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(hint).clicked() {
+                actions.push(action);
+            }
+        }
         y += kpi_h + gap;
 
         // rows over time
@@ -749,9 +908,13 @@ pub(super) fn overview(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
             actions.push(Action::Pick(pick));
         }
         let inner = charts::card(ui, low[1], "When it is written", "UTC · amber: nights and weekends");
-        charts::week(ui, inner, &f.week, pace);
+        if let Some(pick) = charts::week(ui, inner, &f.week, app.filter.hour, pace) {
+            actions.push(Action::Pick(pick));
+        }
         let inner = charts::card(ui, low[2], "Scores", "of what was flagged");
-        charts::score_bars(ui, inner, f.scores, pace);
+        if let Some(pick) = charts::score_bars(ui, inner, f.scores, app.filter.score, pace) {
+            actions.push(Action::Pick(pick));
+        }
         y += low_h + gap;
 
         // the rows to read first
@@ -817,6 +980,32 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
             _ => None,
         };
         let on = sorts == Some(app.by_score);
+        // the other headers narrow: a click lists what the column has
+        let narrows = matches!(name, "HOST" | "HUNT" | "TECHNIQUE" | "STATE" | "USER");
+        let narrowed = match name {
+            "HOST" => app.filter.host.is_some() || !app.filter.without_hosts.is_empty(),
+            "HUNT" => app.filter.states.iter().any(|s| *s),
+            "TECHNIQUE" => app.filter.technique.is_some() || !app.filter.without_techniques.is_empty(),
+            "STATE" => app.filter.found.is_some() || app.filter.gone,
+            "USER" => app.filter.user.is_some(),
+            _ => false,
+        };
+        if narrows {
+            let r = ui.interact(Rect::from_min_size(pos2(x - 6.0, head.top()), vec2(cw - 4.0, head.height())), ui.scope_id().with(("head", name)), Sense::click());
+            if r.hovered() {
+                ui.painter().rect_filled(r.rect, 6, tint(theme::ACCENT, 0.10));
+            }
+            let (f, t) = (&app.filter, &app.timeline);
+            egui::Popup::menu(&r).show(|ui| match name {
+                "HOST" => values_menu(ui, &t.hosts, f.host.as_deref(), Pick::Host, actions),
+                "HUNT" => hunt_menu(app, ui, actions),
+                "TECHNIQUE" => values_menu(ui, &t.techniques, f.technique.as_deref(), Pick::Technique, actions),
+                "STATE" => values_menu(ui, &t.found, f.found.as_deref(), Pick::Found, actions),
+                _ => values_menu(ui, &t.users, f.user.as_deref(), Pick::User, actions),
+            });
+            r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Click: only the rows of one of these");
+        }
+        let on = on || narrowed;
         if let Some(by_score) = sorts {
             let r = ui.interact(Rect::from_min_size(pos2(x - 6.0, head.top()), vec2(cw - 4.0, head.height())), ui.scope_id().with(("head", name)), Sense::click());
             if r.hovered() {
@@ -827,6 +1016,11 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
             }
         }
         let drawn = label(ui, pos2(x, head.center().y), Align2::LEFT_CENTER, name, 10.5, if on { theme::ACCENT } else { theme::DIM });
+        if narrows && !narrowed {
+            // a header that narrows says so: a small mark to open it by
+            let c = pos2(drawn.right() + 8.0, head.center().y + 0.5);
+            ui.painter().add(egui::Shape::convex_polygon(vec![c + vec2(-3.0, -1.5), c + vec2(3.0, -1.5), c + vec2(0.0, 2.5)], theme::FAINT, Stroke::NONE));
+        }
         if on {
             let c = pos2(drawn.right() + 9.0, head.center().y + 0.5);
             ui.painter().add(egui::Shape::convex_polygon(vec![c + vec2(-4.0, -2.5), c + vec2(4.0, -2.5), c + vec2(0.0, 3.0)], theme::ACCENT, Stroke::NONE));
@@ -951,6 +1145,27 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                         actions.push(Action::Pick(Pick::Span(t - 1800, t + 1800)));
                         ui.close();
                     }
+                }
+                if !r.user().is_empty() && ui.button(format!("Only this user: {}", r.user())).clicked() {
+                    actions.push(Action::Pick(Pick::User(r.user().to_string())));
+                    ui.close();
+                }
+                if ui.button(format!("Only what was found {}", r.cols[col::STATE])).clicked() {
+                    actions.push(Action::Pick(Pick::Found(r.cols[col::STATE].clone())));
+                    ui.close();
+                }
+                if r.score > 0 && ui.button(format!("Only a score of {} or more", r.score)).clicked() {
+                    actions.push(Action::Pick(Pick::Score(r.score, 100)));
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button(format!("Leave this host out: {}", r.cols[col::HOST])).clicked() {
+                    actions.push(Action::Pick(Pick::WithoutHost(r.cols[col::HOST].clone())));
+                    ui.close();
+                }
+                if ui.button(format!("Leave this technique out: {}", r.technique)).clicked() {
+                    actions.push(Action::Pick(Pick::WithoutTechnique(r.technique.clone())));
+                    ui.close();
                 }
                 ui.separator();
                 for v in data::VERDICTS {
@@ -1219,9 +1434,9 @@ pub(super) fn about(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action
                 ui.label(RichText::new("F A R A M I R").font(theme::display(28.0)).color(theme::MOON));
                 ui.label(RichText::new(format!("version {} · persistence hunting for Windows and Linux evidence", env!("CARGO_PKG_VERSION"))).font(theme::font(12.5)).color(theme::DIM));
                 ui.add_space(4.0);
-                ui.label(RichText::new("The ranger of the land of the moon: it reads what persists on each host and says which entries are worth your time.").font(theme::font(12.0)).color(theme::FAINT));
+                ui.label(RichText::new("What will still be there when the machine reboots: every autostart, hijack and backdoor of a Windows or Linux host, live or deleted, each row flagged by how much it deserves a look.").font(theme::font(12.0)).color(theme::FAINT));
                 ui.add_space(4.0);
-                ui.label(RichText::new("By Alejandro Gamboa (@Alexgpsec) and jupyterj0nes. Successor of Boromir, Alejandro Gamboa's persistence hunter. AGPL-3.0.").font(theme::font(12.0)).color(theme::mix(theme::DIM, theme::GOLD, 0.6)));
+                ui.label(RichText::new("By Alejandro Gamboa (@Alexgpsec) and Toño Díaz (@jupyterj0nes). Successor of Boromir, Alejandro Gamboa's persistence hunter. AGPL-3.0.").font(theme::font(12.0)).color(theme::mix(theme::DIM, theme::GOLD, 0.6)));
             });
         });
         ui.add_space(12.0);

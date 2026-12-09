@@ -62,6 +62,8 @@ pub struct StartOptions {
     pub search: Option<String>,
     /// Only the rows a hunt flagged.
     pub flagged: bool,
+    /// What the rows are narrowed by as the window opens (`--ui-filter`).
+    pub filter: Option<Filter>,
     /// The row selected (its place among the rows shown).
     pub select: Option<usize>,
     /// Open the options of the case.
@@ -167,7 +169,7 @@ pub(crate) enum Action {
     Reveal,
     ToggleEffects,
     ToggleOrder,
-    ApplyView(SavedView),
+    ApplyView(Box<SavedView>),
     OpenAbout,
     Copy(String, &'static str),
     FocusSearch,
@@ -296,7 +298,13 @@ impl App {
             named: start.events,
             agent: None,
             timeline: Timeline::default(),
-            filter: if start.flagged { Filter::flagged() } else { Filter::default() },
+            filter: {
+                let mut f = start.filter.clone().unwrap_or_default();
+                if start.flagged {
+                    (f.states[3], f.states[4]) = (true, true);
+                }
+                f
+            },
             shown: Vec::new(),
             generation: 0,
             chronicle: chronicle::State::default(),
@@ -352,7 +360,7 @@ impl App {
             case_notes_edit: String::new(),
             notes_open: start.notes,
             left_as: None,
-            asked_view: start.view.is_some() || start.host.is_some() || start.flagged || start.search.is_some() || start.select.is_some() || named,
+            asked_view: start.view.is_some() || start.host.is_some() || start.flagged || start.filter.is_some() || start.search.is_some() || start.select.is_some() || named,
             shot: start.shot,
             shot_after: start.shot_after,
             start_analyse: start.analyse,
@@ -962,6 +970,25 @@ impl App {
                         self.filter.from = Some(from);
                         self.filter.to = Some(to);
                     }
+                    charts::Pick::Score(lo, hi) => self.filter.score = if self.filter.score == Some((lo, hi)) { None } else { Some((lo, hi)) },
+                    charts::Pick::Hour(d, h) => self.filter.hour = if self.filter.hour == Some((d, h)) { None } else { Some((d, h)) },
+                    charts::Pick::Found(s) => self.filter.found = if self.filter.found.as_ref() == Some(&s) { None } else { Some(s) },
+                    charts::Pick::User(u) => self.filter.user = if self.filter.user.as_ref() == Some(&u) { None } else { Some(u) },
+                    charts::Pick::System(s) => self.filter.system = if self.filter.system.as_ref() == Some(&s) { None } else { Some(s) },
+                    charts::Pick::WithoutHost(h) => {
+                        if self.filter.host.as_ref() == Some(&h) {
+                            self.filter.host = None;
+                        }
+                        data::toggle(&mut self.filter.without_hosts, h);
+                    }
+                    charts::Pick::WithoutTechnique(t) => {
+                        if self.filter.technique.as_ref() == Some(&t) {
+                            self.filter.technique = None;
+                        }
+                        data::toggle(&mut self.filter.without_techniques, t);
+                    }
+                    charts::Pick::Marked => self.filter.marked = !self.filter.marked,
+                    charts::Pick::Gone => self.filter.gone = !self.filter.gone,
                 }
                 self.refilter();
             }

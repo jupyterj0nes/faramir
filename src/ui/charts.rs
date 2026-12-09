@@ -15,6 +15,20 @@ pub enum Pick {
     Technique(String),
     Cell(String, String),
     Span(i64, i64),
+    /// The rows of these scores, lowest and highest.
+    Score(u8, u8),
+    /// The rows written on this day of the week (Monday 0) at this hour.
+    Hour(u8, u8),
+    /// How the entry was found: the `state` column.
+    Found(String),
+    User(String),
+    System(String),
+    /// This host, this technique, left out.
+    WithoutHost(String),
+    WithoutTechnique(String),
+    /// Only what the analyst marked; only what is gone from the live system.
+    Marked,
+    Gone,
 }
 
 /// What every chart is drawn with: the clock, how far the opening animation
@@ -396,13 +410,15 @@ fn shorten(s: &str, max: usize) -> String {
 
 // ───────────────────────────── scores ─────────────────────────────
 
-/// What a hunt flagged, by score: ten bars, each the colour of its score.
-pub fn score_bars(ui: &mut Ui, rect: Rect, bins: [u32; 10], pace: Pace) {
+/// What a hunt flagged, by score: ten bars, each the colour of its score. A
+/// click on one keeps the rows of its scores (`kept`: the scores kept now).
+pub fn score_bars(ui: &mut Ui, rect: Rect, bins: [u32; 10], kept: Option<(u8, u8)>, pace: Pace) -> Option<Pick> {
     let max = bins.iter().copied().max().unwrap_or(0);
     if max == 0 {
         empty(ui, rect, "nothing flagged in the rows shown");
-        return;
+        return None;
     }
+    let mut picked = None;
     let p = ui.painter().clone();
     let plot = Rect::from_min_max(rect.left_top() + vec2(0.0, 12.0), rect.right_bottom() - vec2(0.0, 18.0));
     let bw = plot.width() / 10.0;
@@ -421,24 +437,34 @@ pub fn score_bars(ui: &mut Ui, rect: Rect, bins: [u32; 10], pace: Pace) {
         if g > 0.9 {
             text(&p, pos2(bar.center().x, bar.top() - 2.0), Align2::CENTER_BOTTOM, n, 10.5, theme::DIM);
         }
-        ui.interact(bar, ui.scope_id().with(("score", i)), Sense::hover()).on_hover_text(format!(
-            "score {} to {}: {n} row(s)\none normal row in {} shows this much",
-            i * 10,
-            if i == 9 { 100 } else { i * 10 + 9 },
+        let (lo, hi) = ((i * 10) as u8, if i == 9 { 100u8 } else { (i * 10 + 9) as u8 });
+        let column = Rect::from_min_max(pos2(x, plot.top()), pos2(x + bw, plot.bottom()));
+        let resp = ui.interact(column, ui.scope_id().with(("score", i)), Sense::click());
+        if resp.hovered() || kept == Some((lo, hi)) {
+            p.rect_stroke(bar.expand(2.0), 3, Stroke::new(1.0, tint(theme::TEXT, if kept == Some((lo, hi)) { 0.9 } else { 0.5 })), egui::StrokeKind::Outside);
+        }
+        if resp.clicked() {
+            picked = Some(Pick::Score(lo, hi));
+        }
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!(
+            "score {lo} to {hi}: {n} row(s) flagged\none normal row in {} shows this much\nclick: only the rows of these scores",
             thousands(huntscale::score::one_in(i as u32 * 10))
         ));
     }
+    picked
 }
 
 // ───────────────────────────── the week ─────────────────────────────
 
 /// When persistence is written: a dot per hour of each day of the week (UTC).
-pub fn week(ui: &mut Ui, rect: Rect, w: &[[u32; 24]; 7], pace: Pace) {
+/// A click on one keeps the rows written then (`kept`: the hour kept now).
+pub fn week(ui: &mut Ui, rect: Rect, w: &[[u32; 24]; 7], kept: Option<(u8, u8)>, pace: Pace) -> Option<Pick> {
     let max = w.iter().flatten().copied().max().unwrap_or(0);
     if max == 0 {
         empty(ui, rect, "the rows shown have no date");
-        return;
+        return None;
     }
+    let mut picked = None;
     let p = ui.painter().clone();
     let grid = Rect::from_min_max(rect.left_top() + vec2(30.0, 0.0), rect.right_bottom() - vec2(0.0, 16.0));
     let (cw, ch) = (grid.width() / 24.0, grid.height() / 7.0);
@@ -464,10 +490,19 @@ pub fn week(ui: &mut Ui, rect: Rect, w: &[[u32; 24]; 7], pace: Pace) {
             let r = (2.0 + (r_max - 2.0) * share) * g;
             fx::glow_disc(&p, c, r * 2.1, tint(color, 0.16));
             p.circle_filled(c, r, tint(color, 0.45 + 0.55 * share));
-            ui.interact(Rect::from_center_size(c, vec2(cw, ch)), ui.scope_id().with(("week", d, hour)), Sense::hover())
-                .on_hover_text(format!("{} {hour:02}:00 UTC: {n} row(s)", ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"][d]));
+            let resp = ui.interact(Rect::from_center_size(c, vec2(cw, ch)), ui.scope_id().with(("week", d, hour)), Sense::click());
+            let is_kept = kept == Some((d as u8, hour as u8));
+            if resp.hovered() || is_kept {
+                p.circle_stroke(c, r + 3.0, Stroke::new(1.0, tint(theme::TEXT, if is_kept { 0.9 } else { 0.5 })));
+            }
+            if resp.clicked() {
+                picked = Some(Pick::Hour(d as u8, hour as u8));
+            }
+            resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(format!("{} {hour:02}:00 UTC: {n} row(s)\nclick: only the rows written then", ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"][d]));
         }
     }
+    picked
 }
 
 #[cfg(test)]

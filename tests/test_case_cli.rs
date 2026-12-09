@@ -333,6 +333,28 @@ fn a_row_badly_named_to_the_window_is_refused() {
     assert!(err.contains("--ui-events-file"), "{err}");
 }
 
+/// A filter of the window that is no filter is refused before any window
+/// opens, under its own code and with what a filter takes.
+#[cfg(feature = "ui")]
+#[test]
+fn a_filter_of_the_window_that_is_none_is_refused() {
+    let (code, _, err) = run(&["--ui", "--ui-filter", "colour=red"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("ERR_CASE_UI_FILTER") && err.contains("--ui-filter colour=red") && err.contains("host=NAME"), "{err}");
+    // the first part is good, the second is not: nothing opens
+    let (code, _, err) = run(&["--ui", "--ui-filter", "host=DC01", "--ui-filter", "score=high"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("ERR_CASE_UI_FILTER") && err.contains("a score is a number"), "{err}");
+    // it is a way of opening the window: without --ui it is asked of nothing
+    let (code, _, err) = run(&["--ui-filter", "host=DC01"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("--ui"), "{err}");
+    let (_, help, _) = run(&["--help"]);
+    for said in ["--ui-filter <PART>", "hour=sat,03", "score=N-M", "marked"] {
+        assert!(help.contains(said), "--help does not say {said}");
+    }
+}
+
 /// A file that is carved says so as it starts and as it ends: it is what the
 /// window shows a disk being carved from.
 #[test]

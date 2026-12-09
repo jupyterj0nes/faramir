@@ -228,6 +228,12 @@ pub struct Timeline {
     /// every frame, counted once.
     pub states: [usize; 5],
     pub marked: usize,
+    /// The users the rows are about, how each entry was found (the `state`
+    /// column: `live`, `deleted`…) and the systems, most rows first: what the
+    /// menus of the filter offer.
+    pub users: Vec<(String, usize)>,
+    pub found: Vec<(String, usize)>,
+    pub systems: Vec<(String, usize)>,
 }
 
 fn counted<'a>(values: impl Iterator<Item = &'a str>) -> Vec<(String, usize)> {
@@ -259,7 +265,10 @@ impl Timeline {
             states[state_slot(r.hunt)] += 1;
         }
         let marked = rows.iter().filter(|r| r.is_marked()).count();
-        Timeline { rows, hosts, techniques, span, states, marked }
+        let users = counted(rows.iter().map(|r| r.user()));
+        let found = counted(rows.iter().map(|r| r.cols[col::STATE].as_str()));
+        let systems = counted(rows.iter().map(|r| r.os));
+        Timeline { rows, hosts, techniques, span, states, marked, users, found, systems }
     }
 
     /// Reads a faramir CSV. A file that is not one (another header) is refused.
@@ -377,7 +386,26 @@ pub struct Filter {
     /// Only what is no longer on the live system: deleted, carved, only in a
     /// shadow copy, recovered from a journal.
     pub gone: bool,
+    /// How the entry was found, as the `state` column says it (`live`, `deleted`, `carved`…).
+    pub found: Option<String>,
+    /// The user the row is about.
+    pub user: Option<String>,
+    /// `windows` or `linux`.
+    pub system: Option<String>,
+    /// The lowest and the highest score let through.
+    pub score: Option<(u8, u8)>,
+    /// Written on this day of the week (Monday is 0) at this hour (UTC).
+    pub hour: Option<(u8, u8)>,
+    /// Hosts and techniques left out.
+    pub without_hosts: Vec<String>,
+    pub without_techniques: Vec<String>,
 }
+
+/// The days of the week as `--ui-filter hour=` and the window write them, Monday first.
+pub const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+/// What `--ui-filter` takes, said when it is given something else.
+pub const FILTER_PARTS: &str = "host=NAME, technique=NAME, found=STATE (live, deleted, carved…), user=NAME, system=windows|linux, hunt=significant|candidate|habitual|baseline|not-evaluated, score=N or score=N-M, hour=DAY,HOUR (hour=sat,03), from=DATE, to=DATE (2026-10-26 or \"2026-10-26 14:00:00\", UTC), not-host=NAME, not-technique=NAME, marked, gone";
 
 impl Filter {
     pub fn is_empty(&self) -> bool {
@@ -394,6 +422,76 @@ impl Filter {
 
     pub fn accepts(&self, r: &Row) -> bool {
         self.accepts_words(r, &self.words())
+    }
+
+    /// One part of the filter as the command line names it (`--ui-filter`):
+    /// `host=DC01`, `score=40`, `hour=sat,03`, `marked`. The parts add up; a
+    /// `hunt=` or a `not-host=` given again adds a state, or a host left out.
+    pub fn set(&mut self, part: &str) -> Result<(), String> {
+        let (key, value) = match part.split_once('=') {
+            Some((k, v)) => (k.trim().to_ascii_lowercase(), v.trim()),
+            None => (part.trim().to_ascii_lowercase(), ""),
+        };
+        let refuse = |why: &str| Err(format!("--ui-filter {part}: {why}. It takes {FILTER_PARTS}"));
+        let named = |what: &str| if value.is_empty() { Err(format!("--ui-filter {part}: {what} is missing after `=`. It takes {FILTER_PARTS}")) } else { Ok(value.to_string()) };
+        match key.as_str() {
+            "host" => self.host = Some(named("the host")?),
+            "technique" => self.technique = Some(named("the technique")?),
+            "found" => self.found = Some(named("the state")?),
+            "user" => self.user = Some(named("the user")?),
+            "system" => match value.to_ascii_lowercase().as_str() {
+                s @ ("windows" | "linux" | "other") => self.system = Some(s.to_string()),
+                _ => return refuse("a system is windows or linux"),
+            },
+            "hunt" => match value.to_ascii_lowercase().replace(['_', ' '], "-").as_str() {
+                "habitual" => self.states[0] = true,
+                "baseline" => self.states[1] = true,
+                "not-evaluated" => self.states[2] = true,
+                "candidate" => self.states[3] = true,
+                "significant" => self.states[4] = true,
+                _ => return refuse("that is not something a hunt says of a row"),
+            },
+            "score" => {
+                let (lo, hi) = value.split_once('-').unwrap_or((value, "100"));
+                match (lo.trim().parse::<u8>(), hi.trim().parse::<u8>()) {
+                    (Ok(lo), Ok(hi)) if lo <= hi && hi <= 100 => self.score = Some((lo, hi)),
+                    _ => return refuse("a score is a number from 0 to 100, or two of them as `40-60`"),
+                }
+            }
+            "hour" => {
+                let Some((day, hour)) = value.split_once(',') else { return refuse("an hour is a day of the week and an hour, as `sat,03`") };
+                let day = day.trim().to_ascii_lowercase();
+                let at = DAYS.iter().position(|d| day.len() >= 3 && day.starts_with(&d.to_ascii_lowercase()));
+                match (at, hour.trim().parse::<u8>()) {
+                    (Some(d), Ok(h)) if h < 24 => self.hour = Some((d as u8, h)),
+                    _ => return refuse("an hour is a day of the week and an hour, as `sat,03`"),
+                }
+            }
+            "from" | "to" => {
+                let whole = if value.len() <= 10 { format!("{value} {}", if key == "from" { "00:00:00" } else { "23:59:59" }) } else { value.to_string() };
+                match parse_time(&whole) {
+                    Some(t) if key == "from" => self.from = Some(t),
+                    Some(t) => self.to = Some(t),
+                    None => return refuse("a date is written `2026-10-26` or `2026-10-26 14:00:00`"),
+                }
+            }
+            "not-host" => self.without_hosts.push(named("the host")?),
+            "not-technique" => self.without_techniques.push(named("the technique")?),
+            "marked" if value.is_empty() => self.marked = true,
+            "gone" if value.is_empty() => self.gone = true,
+            _ => return refuse("no part of a filter has that name"),
+        }
+        Ok(())
+    }
+
+    /// The score asked for, as the window writes it: `score 40+`, `score 40 to 60`.
+    pub fn score_said(&self) -> Option<String> {
+        self.score.map(|(lo, hi)| if hi >= 100 { format!("score {lo}+") } else { format!("score {lo} to {hi}") })
+    }
+
+    /// The day and hour asked for: `Sat 03:00 UTC`.
+    pub fn hour_said(&self) -> Option<String> {
+        self.hour.map(|(d, h)| format!("{} {h:02}:00 UTC", DAYS[(d as usize).min(6)]))
     }
 
     /// The words searched for, lower case: worked out once for all the rows.
@@ -431,6 +529,18 @@ impl Filter {
         if self.gone && r.cols[col::STATE] == "live" {
             return false;
         }
+        if self.without_hosts.contains(&r.cols[col::HOST]) || self.without_techniques.contains(&r.technique) {
+            return false;
+        }
+        if self.found.as_ref().is_some_and(|s| &r.cols[col::STATE] != s) || self.user.as_ref().is_some_and(|u| r.user() != u) || self.system.as_ref().is_some_and(|s| r.os != s) {
+            return false;
+        }
+        if self.score.is_some_and(|(lo, hi)| r.score < lo || r.score > hi) {
+            return false;
+        }
+        if self.hour.is_some_and(|(d, h)| r.week_hour as u32 != d as u32 * 24 + h as u32) {
+            return false;
+        }
         words.iter().all(|w| SEARCHED.iter().any(|&c| holds(&r.cols[c], w)))
     }
 
@@ -440,6 +550,17 @@ impl Filter {
         use rayon::prelude::*;
         // every core reads its share of the rows; they come back in their order
         t.rows.par_iter().enumerate().filter(|(_, r)| self.accepts_words(r, &words)).map(|(i, _)| i as u32).collect()
+    }
+}
+
+/// `name` joins the list, or leaves it when it was there: a click on what is
+/// left out brings it back.
+pub fn toggle(list: &mut Vec<String>, name: String) {
+    match list.iter().position(|x| x == &name) {
+        Some(i) => {
+            list.remove(i);
+        }
+        None => list.push(name),
     }
 }
 
@@ -736,6 +857,92 @@ mod tests {
         assert_eq!(t.techniques[0], ("registry run key".to_string(), 2));
         assert_eq!(t.span, parse_time("2026-10-01 08:00:00").zip(parse_time("2026-10-28 03:00:00")));
         assert_eq!((t.count(Hunt::Significant), t.count(Hunt::Candidate), t.count(Hunt::NotEvaluated)), (2, 1, 1));
+    }
+
+    /// What the menus, the headers of the table and the charts of the overview
+    /// narrow by: how a row was found, its user, its system, its score, the
+    /// hour it was written, and what is left out.
+    #[test]
+    fn the_filter_narrows_by_what_the_menus_and_the_charts_ask() {
+        let mut rows = sample().rows;
+        rows[2].cols[col::STATE] = "deleted".into();
+        rows[1].cols[col::USER] = "SYSTEM".into();
+        rows[3].cols[col::TARGET_USER] = "www-data".into();
+        let t = Timeline::from_rows(rows);
+        // what the menus offer, most rows first
+        assert_eq!(t.found, vec![("live".to_string(), 5), ("deleted".to_string(), 1)]);
+        assert_eq!(t.systems, vec![("windows".to_string(), 4), ("linux".to_string(), 2)]);
+        assert_eq!(t.users[0], (String::new(), 4));
+        let of = |f: Filter| f.apply(&t);
+        assert_eq!(of(Filter { found: Some("deleted".into()), ..Default::default() }), vec![2]);
+        assert_eq!(of(Filter { user: Some("SYSTEM".into()), ..Default::default() }), vec![1]);
+        assert_eq!(of(Filter { user: Some("www-data".into()), ..Default::default() }), vec![3], "the user a row is about when it runs as nobody");
+        assert_eq!(of(Filter { system: Some("linux".into()), ..Default::default() }), vec![3, 4]);
+        assert_eq!(of(Filter { score: Some((30, 100)), ..Default::default() }), vec![1, 3]);
+        assert_eq!(of(Filter { score: Some((20, 39)), ..Default::default() }), vec![1, 2]);
+        // 2026-10-26 was a Monday, 2026-10-28 a Wednesday; a row with no date is of no hour
+        assert_eq!(of(Filter { hour: Some((0, 10)), ..Default::default() }), vec![1, 2]);
+        assert_eq!(of(Filter { hour: Some((2, 3)), ..Default::default() }), vec![3]);
+        assert_eq!(of(Filter { hour: Some((6, 0)), ..Default::default() }), Vec::<u32>::new());
+        assert_eq!(of(Filter { without_hosts: vec!["SRV01".into(), "DC01".into()], ..Default::default() }), vec![3, 4]);
+        assert_eq!(of(Filter { without_techniques: vec!["windows service".into()], system: Some("windows".into()), ..Default::default() }), vec![0, 5]);
+        // a view kept before these parts existed opens as it was
+        let old: Filter = serde_json::from_str(r#"{"text": "", "host": "DC01", "gone": false}"#).unwrap();
+        assert_eq!(old, Filter { host: Some("DC01".into()), ..Default::default() });
+        // and one kept with them comes back whole
+        let kept = Filter { found: Some("carved".into()), score: Some((40, 100)), hour: Some((5, 3)), without_hosts: vec!["A".into()], ..Default::default() };
+        assert_eq!(serde_json::from_str::<Filter>(&serde_json::to_string(&kept).unwrap()).unwrap(), kept);
+    }
+
+    #[test]
+    fn what_is_left_out_comes_back_at_a_second_click() {
+        let mut out = vec!["A".to_string()];
+        toggle(&mut out, "B".into());
+        assert_eq!(out, ["A", "B"]);
+        toggle(&mut out, "A".into());
+        assert_eq!(out, ["B"]);
+    }
+
+    /// `--ui-filter` builds the same filter a click does, part by part, and
+    /// says what it takes when it is given something else.
+    #[test]
+    fn a_filter_is_built_from_the_command_line_part_by_part() {
+        let mut f = Filter::default();
+        for part in ["host=DC01", "technique=windows service", "found=deleted", "user=SYSTEM", "system=Windows", "hunt=significant", "hunt=candidate", "score=40", "hour=Sat,03", "from=2026-10-26", "to=2026-10-27 12:00:00", "not-host=SRV01", "not-host=WS02", "not-technique=registry run key", "marked", "gone"] {
+            f.set(part).unwrap_or_else(|e| panic!("{part}: {e}"));
+        }
+        let asked = Filter {
+            host: Some("DC01".into()),
+            technique: Some("windows service".into()),
+            found: Some("deleted".into()),
+            user: Some("SYSTEM".into()),
+            system: Some("windows".into()),
+            states: Filter::flagged().states,
+            score: Some((40, 100)),
+            hour: Some((5, 3)),
+            from: parse_time("2026-10-26 00:00:00"),
+            to: parse_time("2026-10-27 12:00:00"),
+            without_hosts: vec!["SRV01".into(), "WS02".into()],
+            without_techniques: vec!["registry run key".into()],
+            marked: true,
+            gone: true,
+            ..Default::default()
+        };
+        assert_eq!(f, asked);
+        let mut f = Filter::default();
+        f.set("score=20-39").unwrap();
+        f.set("to=2026-10-26").unwrap();
+        f.set("hunt=not_evaluated").unwrap();
+        f.set("hour=monday,10").unwrap();
+        assert_eq!((f.score, f.to, f.states[2], f.hour), (Some((20, 39)), parse_time("2026-10-26 23:59:59"), true, Some((0, 10))));
+        assert_eq!((f.score_said().unwrap(), f.hour_said().unwrap()), ("score 20 to 39".to_string(), "Mon 10:00 UTC".to_string()));
+        assert_eq!(Filter { score: Some((40, 100)), ..Default::default() }.score_said().unwrap(), "score 40+");
+        for bad in ["colour=red", "host=", "host", "score=high", "score=60-40", "score=0-101", "hour=03", "hour=sa,03", "hour=sat,24", "system=amiga", "hunt=odd", "from=yesterday", "marked=yes", "not-host="] {
+            let mut f = Filter::default();
+            let said = f.set(bad).expect_err(bad);
+            assert!(said.starts_with(&format!("--ui-filter {bad}: ")) && said.contains("It takes host=NAME"), "{said}");
+            assert_eq!(f, Filter::default(), "{bad} changed the filter");
+        }
     }
 
     #[test]
