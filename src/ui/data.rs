@@ -141,6 +141,17 @@ impl Row {
         Row { cols, time, hunt, score, os, technique, host_id: 0, technique_id: 0, week_hour, file: 0 }
     }
 
+    /// When the row was written, as the window writes it: its first `chars`
+    /// characters, and [`NO_DATE`] for a row that has none (the CSV carries
+    /// the epoch there, which is no date of anything).
+    pub fn when(&self, chars: usize) -> &str {
+        let t = &self.cols[col::TIME];
+        if self.time.is_none() && (t.trim().is_empty() || parse_instant(t).is_some()) {
+            return NO_DATE;
+        }
+        t.get(..chars).unwrap_or(t)
+    }
+
     pub fn is_marked(&self) -> bool {
         !self.cols[col::VERDICT].is_empty() || !self.cols[col::NOTES].is_empty()
     }
@@ -154,6 +165,9 @@ impl Row {
         }
     }
 }
+
+/// What the window writes where a row has no date.
+pub const NO_DATE: &str = "no date";
 
 /// `2026-10-28 14:40:23.000` (or without the fraction, or with a `T`) as seconds since 1970.
 pub fn parse_time(s: &str) -> Option<i64> {
@@ -632,6 +646,15 @@ mod tests {
         assert!(Timeline::load_many(&[a.clone(), dir.join("c.csv")]).unwrap_err().contains("not a faramir timeline"));
         // the epoch is read as written, and is no date of a row
         assert_eq!((parse_instant("1970-01-01 00:00:00.000"), parse_time("1970-01-01 00:00:00.000")), (Some(0), None));
+        // and the window never writes it as one: a row with no date says so
+        let at = |time: &str| Row::from_fields(time, "DC01", "linux:deleted:file", "x", "", "");
+        assert_eq!(at("1970-01-01 00:00:00.000").when(19), NO_DATE);
+        assert_eq!(at("").when(19), NO_DATE);
+        assert_eq!(at("2026-10-28 14:40:23.000").when(19), "2026-10-28 14:40:23");
+        assert_eq!(at("2026-10-28 14:40:23.000").when(16), "2026-10-28 14:40");
+        assert_eq!(at("2026-10-28 14:40:23.000").when(usize::MAX), "2026-10-28 14:40:23.000");
+        // what is no time at all is shown as it was written
+        assert_eq!(at("yesterday").when(19), "yesterday");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

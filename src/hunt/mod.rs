@@ -364,6 +364,14 @@ pub fn evaluate(events: &[Event], settings: &HuntSettings) -> (Vec<Verdict>, Hun
                 if let Some(c) = st.unusual().first() {
                     reasons.push(format!("{}: {}", c.name, c.detail));
                 }
+            } else if !review_floor {
+                // the test alone made the row a candidate (it is on one host of
+                // several) and did not find it rare: said, or the state comes
+                // with no reason at all
+                if let Some((h, n)) = st.fleet {
+                    reasons.push(format!("on {h} of {n} hosts"));
+                }
+                reasons.push(format!("tested, not rare among {} {} row(s) (p={:.3})", st.reference, row.technique, st.p));
             }
         }
         if gone_and_stock {
@@ -690,6 +698,30 @@ mod tests {
         assert!(v[..v.len() - 1].iter().all(|x| x.hunt == Hunt::Habitual && x.score == 0), "{:?}", v[0]);
         assert!(v[0].reasons.iter().any(|x| x == "on 40 of 40 hosts"), "{:?}", v[0]);
         assert_eq!(r.habitual, v.len() - 1);
+    }
+
+    #[test]
+    fn a_candidate_of_the_test_alone_says_why() {
+        diag::clear();
+        // two hosts, no baseline: what only one of them has is put to the test
+        let mut events = Vec::new();
+        for h in ["A", "B"] {
+            for s in 0..30 {
+                events.push(ev(h, "windows:persistence:windows_service", &format!("\"C:\\Program Files\\Vendor{s}\\svc.exe\""), &format!("2026-01-{:02} 10:{:02}:00.000", 1 + s % 20, s)));
+            }
+        }
+        // one more of the same kind on one host only: nothing rare about it, no rule
+        events.push(ev("A", "windows:persistence:windows_service", "\"C:\\Program Files\\Only Here\\svc.exe\"", "2026-01-05 10:40:00.000"));
+        let (v, _) = evaluate(&events, &HuntSettings::default());
+        let last = v.last().unwrap();
+        assert_eq!(last.hunt, Hunt::Candidate, "{:?}", last);
+        assert!(!last.reasons.iter().any(|x| x.starts_with("rule ")), "no rule spoke: {:?}", last.reasons);
+        assert_eq!(last.reasons[0], "on 1 of 2 hosts", "{:?}", last.reasons);
+        assert!(last.reasons[1].starts_with("tested, not rare among 60 windows_service row(s) (p="), "{:?}", last.reasons);
+        // whatever the hunt flags, it says why
+        for (e, x) in events.iter().zip(&v) {
+            assert!(!matches!(x.hunt, Hunt::Candidate | Hunt::Significant) || !x.hunt_why().is_empty(), "flagged with no reason: {:?} {:?}", e.commandline, x);
+        }
     }
 
     #[test]

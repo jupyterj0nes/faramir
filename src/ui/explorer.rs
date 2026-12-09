@@ -381,7 +381,7 @@ fn command_text(p: &Painter, room: Rect, text: &str, size: f32, color: Color32) 
 }
 
 fn row_tip(r: &data::Row) -> String {
-    format!("{}\n\n{}  ·  {}{}\n{}", r.cols[col::COMMAND], theme::state_label(data::state_slot(r.hunt)), r.cols[col::TIME].get(..19).unwrap_or(&r.cols[col::TIME]), if r.score > 0 { format!("  ·  score {}", r.score) } else { String::new() }, r.cols[col::WHY])
+    format!("{}\n\n{}  ·  {}{}\n{}", r.cols[col::COMMAND], theme::state_label(data::state_slot(r.hunt)), r.when(19), if r.score > 0 { format!("  ·  score {}", r.score) } else { String::new() }, r.cols[col::WHY])
 }
 
 /// One host: a tile a technique, and on each tile what persists there, written
@@ -602,7 +602,7 @@ fn list(app: &App, ui: &mut Ui, b: &Branch, actions: &mut Vec<Action>) {
                 p.rect_filled(Rect::from_min_max(line.right_top() + vec2(-3.0, 5.0), line.right_bottom() + vec2(0.0, -5.0)), 2, theme::FROST);
             }
             x += columns[2].1;
-            p.text(pos2(x, y), Align2::LEFT_CENTER, r.cols[col::TIME].get(..19).unwrap_or(&r.cols[col::TIME]), theme::mono(11.5), if r.time.is_some() { theme::SILVER } else { theme::FAINT });
+            p.text(pos2(x, y), Align2::LEFT_CENTER, r.when(19), theme::mono(11.5), if r.time.is_some() { theme::SILVER } else { theme::FAINT });
             x += columns[3].1;
             p.with_clip_rect(Rect::from_min_max(pos2(x, line.top()), pos2(x + columns[4].1 - 10.0, line.bottom()))).text(pos2(x, y), Align2::LEFT_CENTER, r.user(), theme::font(12.0), theme::DIM);
             x += columns[4].1;

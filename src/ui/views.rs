@@ -599,10 +599,23 @@ pub(super) fn filter_bar(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) 
                 actions.push(Action::ToggleOrder);
             }
             views_menu(app, ui, actions);
-            ui.label(RichText::new(format!("{} of {} row(s)", thousands(app.shown.len() as u64), thousands(app.timeline.rows.len() as u64))).font(theme::font(12.0)).color(theme::DIM));
+            // how many rows are shown, in what room the chips leave: never written over them
+            let room = ui.available_width() - 8.0;
+            let font = theme::font(12.0);
+            let width_of = |text: &str| ui.painter().layout_no_wrap(text.to_string(), font.clone(), theme::DIM).size().x;
+            if let Some(text) = rows_shown(app.shown.len() as u64, app.timeline.rows.len() as u64, room, width_of) {
+                ui.label(RichText::new(text).font(font.clone()).color(theme::DIM));
+            }
         });
     });
     ui.add_space(6.0);
+}
+
+/// `300 of 6,565 row(s)` in the filter bar, `300 / 6,565` where that does not
+/// fit, and nothing where neither does: the count is the first thing to go in
+/// a narrow window, the Timeline tab carries it too.
+fn rows_shown(shown: u64, all: u64, room: f32, width_of: impl Fn(&str) -> f32) -> Option<String> {
+    [format!("{} of {} row(s)", thousands(shown), thousands(all)), format!("{} / {}", thousands(shown), thousands(all))].into_iter().find(|text| width_of(text) <= room)
 }
 
 /// The views: the usual questions, the analyst's own, and keeping the one shown.
@@ -764,7 +777,7 @@ pub(super) fn overview(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
             for (text, width, color, mono) in [
                 (r.cols[col::HOST].as_str(), 120.0f32, theme::TEXT, false),
                 (r.technique.as_str(), 190.0, theme::SILVER, false),
-                (r.cols[col::TIME].get(..16).unwrap_or(&r.cols[col::TIME]), 126.0, theme::DIM, true),
+                (r.when(16), 126.0, theme::DIM, true),
             ] {
                 clipped(ui, Rect::from_min_max(pos2(x, line.top()), pos2(x + width - 8.0, line.bottom())), pos2(x, mid_y), Align2::LEFT_CENTER, text, if mono { theme::mono(11.5) } else { theme::font(12.5) }, tint(color, appear));
                 x += width;
@@ -865,7 +878,7 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
             let quiet = !flagged && r.hunt != Hunt::None && r.hunt != Hunt::NotEvaluated;
             let ink = if quiet { theme::DIM } else { theme::TEXT };
             let cell = |x: f32, cw: f32| Rect::from_min_max(pos2(x, rect.top()), pos2(x + cw - 10.0, rect.bottom()));
-            clipped(ui, cell(x, fixed[0].1), pos2(x, y), Align2::LEFT_CENTER, r.cols[col::TIME].get(..19).unwrap_or(&r.cols[col::TIME]), theme::mono(11.5), if r.time.is_some() { ink } else { theme::FAINT });
+            clipped(ui, cell(x, fixed[0].1), pos2(x, y), Align2::LEFT_CENTER, r.when(19), theme::mono(11.5), if r.time.is_some() { ink } else { theme::FAINT });
             x += fixed[0].1;
             clipped(ui, cell(x, fixed[1].1), pos2(x, y), Align2::LEFT_CENTER, &r.cols[col::HOST], theme::font(12.5), ink);
             x += fixed[1].1;
@@ -987,7 +1000,7 @@ fn detail(app: &mut App, ui: &mut Ui, row: u32, actions: &mut Vec<Action>) {
                     ("why", r.cols[col::WHY].as_str(), false),
                     ("source", r.cols[col::SOURCE].as_str(), true),
                     ("process", r.cols[col::PROCESS].as_str(), true),
-                    ("time", r.cols[col::TIME].as_str(), true),
+                    ("time", r.when(usize::MAX), true),
                     ("user", r.user(), false),
                     ("artifact", r.cols[col::ARTIFACT].as_str(), true),
                 ] {
@@ -1380,5 +1393,21 @@ pub(super) fn overlays(app: &mut App, ctx: &egui::Context) {
             p.galley(rect.left_top() + vec2(28.0, 11.0), galley, theme::TEXT);
             ctx.request_repaint();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_count_of_rows_shown_is_never_written_over_the_chips() {
+        // seven pixels a character
+        let width_of = |text: &str| text.chars().count() as f32 * 7.0;
+        assert_eq!(rows_shown(300, 6565, 400.0, width_of).as_deref(), Some("300 of 6,565 row(s)"));
+        assert_eq!(rows_shown(300, 6565, 19.0 * 7.0, width_of).as_deref(), Some("300 of 6,565 row(s)"));
+        assert_eq!(rows_shown(300, 6565, 100.0, width_of).as_deref(), Some("300 / 6,565"));
+        assert_eq!(rows_shown(300, 6565, 60.0, width_of), None);
+        assert_eq!(rows_shown(300, 6565, -20.0, width_of), None, "the chips already take more than the bar");
     }
 }

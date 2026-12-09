@@ -234,7 +234,7 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
         let color = theme::state_color(r.hunt);
         p.circle_stroke(c, 10.0, Stroke::new(1.6, color));
         fx::glow_disc(&p, c, 24.0, tint(color, 0.25));
-        let text = format!("{}  ·  {}  ·  score {}\n{}\n{}", lane.host, r.technique, r.score, r.cols[col::TIME].get(..19).unwrap_or(&r.cols[col::TIME]), r.cols[col::COMMAND].chars().take(220).collect::<String>());
+        let text = format!("{}  ·  {}  ·  score {}\n{}\n{}", lane.host, r.technique, r.score, r.when(19), r.cols[col::COMMAND].chars().take(220).collect::<String>());
         let clicked = resp.clicked();
         resp.on_hover_text_at_pointer(text);
         if clicked {
