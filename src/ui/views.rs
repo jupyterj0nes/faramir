@@ -1187,7 +1187,7 @@ pub(super) fn notes(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action
         ui.label(RichText::new("What you know so far: the alert that started it, what each host turned out to be, what is left to check. Kept in the case file, next to its evidence and its views.").font(theme::font(12.0)).color(theme::DIM));
         ui.add_space(10.0);
         egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
-            ui.add(egui::TextEdit::multiline(&mut app.case_notes_edit).desired_rows(16).desired_width(f32::INFINITY).hint_text("2026-10-26 10:43 UTC: first entries written on DEV-SRV01 …"));
+            ui.add(egui::TextEdit::multiline(&mut app.case_notes_edit).desired_rows(16).desired_width(f32::INFINITY).hint_text("2026-10-26 10:43 UTC: first entries written on DC01 …"));
         });
         ui.add_space(12.0);
         ui.horizontal(|ui| {
