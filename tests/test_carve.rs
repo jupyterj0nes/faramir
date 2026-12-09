@@ -1350,3 +1350,34 @@ fn fold_keeps_findings_that_differ_only_by_location() {
     assert_eq!(out.len(), 1);
     assert!(out[0].path.contains(r"Services\Beta"), "{}", out[0].path);
 }
+
+#[test]
+fn a_carving_that_is_listened_to_says_where_it_starts_and_where_it_ends() {
+    use std::sync::{Arc, Mutex};
+    let d = TempDir::new("carve_progress");
+    let said: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let into = said.clone();
+    faramir::progress::set_sink(Some(Arc::new(move |v| into.lock().unwrap().push(v))));
+    let mut src = MemorySource::from_bytes(vec![0u8; 3 * 1024 * 1024], "progress-mem.dd");
+    let _ = carve_hives(&mut src, &d.join("carved"), &HashSet::new());
+    faramir::progress::set_sink(None);
+    // (the sink is one for the process: what other tests said meanwhile is not of this source)
+    let mine: Vec<(u64, u64)> = said
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|v| v["event"] == "carve_progress" && v["source"] == "progress-mem.dd")
+        .map(|v| (v["done"].as_u64().unwrap(), v["of"].as_u64().unwrap()))
+        .collect();
+    let size = 3 * 1024 * 1024u64;
+    assert!(mine.len() >= 2, "{mine:?}");
+    assert_eq!(mine[0], (0, size));
+    assert_eq!(*mine.last().unwrap(), (size, size));
+    assert!(mine.windows(2).all(|w| w[0].0 <= w[1].0), "never backwards: {mine:?}");
+}
+
+#[test]
+fn a_carving_nobody_listens_to_says_nothing() {
+    // (no sink: `carving` returns before it builds anything)
+    faramir::progress::carving("nobody.dd", 1, 2);
+}

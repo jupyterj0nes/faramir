@@ -788,7 +788,7 @@ impl App {
                 runner::Msg::Ended(code) => ended = Some(code),
                 runner::Msg::Event(v) => {
                     self.reading.apply(&v, self.time);
-                    self.stage.apply(v.get("event").and_then(|x| x.as_str()).unwrap_or(""), &v);
+                    self.stage.apply(v.get("event").and_then(|x| x.as_str()).unwrap_or(""), &v, self.time);
                     let s = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
                     let n = |k: &str| v.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
                     match s("event").as_str() {

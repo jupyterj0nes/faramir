@@ -132,7 +132,12 @@ pub fn carve_all(src: &mut dyn BlockSource, out_dir: &Path, known: &HashSet<Stri
     let label = src.label().to_string();
     let mut report = CarveReport { source: label.clone(), out_dir: out_dir.to_path_buf(), ..Default::default() };
     let mut seen: HashSet<String> = HashSet::new();
-    let pb = progress_bar(src.size());
+    let size = src.size();
+    let pb = progress_bar(size);
+    // (who listens to the run is told how far the carving is: the window draws it)
+    let listened = crate::progress::on();
+    let mut said_at = std::time::Instant::now();
+    crate::progress::carving(&label, 0, size);
     let cfg = scan::ScanConfig { window: hive::WINDOW.max(blockcarve::evtx::CHUNK_SIZE), ..Default::default() };
     // signatures that are not of a base block
     let mut other_hits = 0usize;
@@ -222,7 +227,13 @@ pub fn carve_all(src: &mut dyn BlockSource, out_dir: &Path, known: &HashSet<Stri
         }
         scan::HitAction::SkipTo(resume)
     };
-    let mut on_progress = |offset: u64, _size: u64| pb.set_position(offset);
+    let mut on_progress = |offset: u64, _size: u64| {
+        pb.set_position(offset);
+        if listened && said_at.elapsed() >= crate::progress::CARVING_SAID_EVERY {
+            said_at = std::time::Instant::now();
+            crate::progress::carving(&label, offset.min(size), size);
+        }
+    };
 
     let mut on_block = |offset: u64, bytes: &[u8]| {
         if let Some(t) = text.as_deref_mut() {
@@ -231,6 +242,7 @@ pub fn carve_all(src: &mut dyn BlockSource, out_dir: &Path, known: &HashSet<Stri
     };
     let mut stats = scan::scan_many(src, &cfg, &[hive::REGF_MAGIC, blockcarve::evtx::CHUNK_MAGIC, hive::HBIN_MAGIC, blockcarve::ntfs::FILE_MAGIC], &mut on_hit, &mut on_progress, Some(&mut on_block));
     pb.finish_and_clear();
+    crate::progress::carving(&label, size, size);
     // the records of files that are in a persistence folder are read now that the folders are known
     if let Some(job) = files {
         let records = std::mem::take(&mut job.records);

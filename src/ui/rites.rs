@@ -25,12 +25,31 @@ fn hexagon(p: &Painter, c: Pos2, r: f32, fill: Color32, edge: Color32) {
 
 /// Carving: the disk as its blocks, a blade of light going over them, and the
 /// pieces of a hive it turns up rising to the honeycomb they are put back in.
-pub fn carving(p: &Painter, rect: Rect, time: f64, what: &str, alive: bool, fade: f32) {
+///
+/// `far` is how far the carving really is, when the run has said it: the bar
+/// and the line under the title are that, and nothing else here is.
+pub fn carving(p: &Painter, rect: Rect, time: f64, what: &str, far: Option<&Carved>, alive: bool, fade: f32) {
     let time = if alive { time } else { 2.3 };
     let compact = rect.height() < 230.0;
-    let top = if compact { rect.top() + 8.0 } else { title(p, rect, "CARVING", what, theme::GOLD, fade) };
+    let mut top = if compact { rect.top() + 8.0 } else { title(p, rect, "CARVING", what, theme::GOLD, fade) };
     if compact {
-        p.with_clip_rect(rect).text(pos2(rect.left() + 18.0, rect.top() + 17.0), Align2::LEFT_CENTER, format!("CARVING  ·  {what}"), theme::display(11.5), tint(theme::GOLD, fade));
+        let said = match far {
+            Some(far) => format!("CARVING  ·  {}  ·  {what}", carve_line(far)),
+            None => format!("CARVING  ·  {what}"),
+        };
+        p.with_clip_rect(rect).text(pos2(rect.left() + 18.0, rect.top() + 17.0), Align2::LEFT_CENTER, said, theme::display(11.5), tint(theme::GOLD, fade));
+    } else if let Some(far) = far {
+        // how far it is: a bar, and in words under it
+        let w = (rect.width() - 120.0).clamp(120.0, 520.0);
+        let track = Rect::from_center_size(pos2(rect.center().x, top + 4.0), vec2(w, 6.0));
+        p.rect_filled(track, 3, tint(theme::BORDER, fade));
+        let done = Rect::from_min_size(track.min, vec2(w * far.share(), 6.0));
+        if done.width() >= 1.0 {
+            p.rect_filled(done, 3, tint(theme::GOLD, fade));
+            fx::glow_disc(p, done.right_center(), 9.0, tint(theme::GOLD, 0.28 * fade));
+        }
+        p.with_clip_rect(rect).text(pos2(rect.center().x, top + 22.0), Align2::CENTER_CENTER, carve_line(far), theme::font(13.0), tint(theme::TEXT, fade));
+        top += 40.0;
     }
     // the honeycomb the pieces go to, over the middle of the disk
     let comb_h = if compact { 0.0 } else { 78.0 };
@@ -218,6 +237,54 @@ pub(crate) struct Stage {
     pub(crate) hunting_rows: u64,
     /// What the hunt found (significant, candidate, rows), kept until the run ends.
     pending: Option<(u64, u64, u64)>,
+    /// How far each image is, as the run says it: its name, the bytes gone over, its size.
+    far: Vec<(String, u64, u64)>,
+    /// When the run first said how far a carving was.
+    far_since: Option<f64>,
+}
+
+/// How far the carving of the images of a run is, all of them as one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Carved {
+    /// Bytes gone over, of all the images.
+    pub done: u64,
+    /// The bytes of all the images.
+    pub of: u64,
+    /// Seconds left, by how long what is done took. `None` while that says nothing yet.
+    pub left: Option<f64>,
+}
+
+impl Carved {
+    /// From 0 to 1.
+    pub fn share(&self) -> f32 {
+        if self.of == 0 { 0.0 } else { (self.done as f64 / self.of as f64).clamp(0.0, 1.0) as f32 }
+    }
+}
+
+/// A time left, in words: nobody needs its seconds.
+fn left_text(seconds: f64) -> String {
+    let minutes = (seconds / 60.0).round() as u64;
+    if seconds < 45.0 {
+        "under a minute left".to_string()
+    } else if minutes < 90 {
+        format!("about {} min left", minutes.max(1))
+    } else {
+        format!("about {} h {:02} min left", minutes / 60, minutes % 60)
+    }
+}
+
+/// How far a carving is, in a line: `41 %  ·  52.3 GB of 127.0 GB  ·  about 6 min left`.
+pub fn carve_line(far: &Carved) -> String {
+    let human = crate::resources::human;
+    if far.done >= far.of {
+        return format!("100 %  ·  {} read  ·  putting together what was found", human(far.of));
+    }
+    let mut line = format!("{} %  ·  {} of {}", (far.share() * 100.0).floor() as u32, human(far.done), human(far.of));
+    if let Some(left) = far.left {
+        line.push_str("  ·  ");
+        line.push_str(&left_text(left));
+    }
+    line
 }
 
 impl Stage {
@@ -226,8 +293,25 @@ impl Stage {
         if self.carving.is_empty() { &self.held } else { &self.carving }
     }
 
-    /// A line of the progress of the run: `event` is its name, `v` the whole line.
-    pub(crate) fn apply(&mut self, event: &str, v: &serde_json::Value) {
+    /// How far the carving is, all the images as one, at `now`. `None` when the run has not said.
+    pub(crate) fn carved(&self, now: f64) -> Option<Carved> {
+        let (done, of) = self.far.iter().fold((0u64, 0u64), |(d, o), &(_, done, of)| (d + done.min(of), o + of));
+        if of == 0 {
+            return None;
+        }
+        // (the first seconds say nothing of the pace: no guess is better than a wild one)
+        let took = now - self.far_since.unwrap_or(now);
+        let left = (took >= 8.0 && done > 0 && done < of).then(|| took * (of - done) as f64 / done as f64);
+        Some(Carved { done, of, left })
+    }
+
+    /// How far the carving of the image `name` is, in hundredths. `None` when the run has not said.
+    pub(crate) fn percent_of(&self, name: &str) -> Option<u32> {
+        self.far.iter().find(|(n, _, of)| n == name && *of > 0).map(|(_, done, of)| ((*done.min(of) as f64 / *of as f64) * 100.0).floor() as u32)
+    }
+
+    /// A line of the progress of the run, heard at `now`: `event` is its name, `v` the whole line.
+    pub(crate) fn apply(&mut self, event: &str, v: &serde_json::Value, now: f64) {
         let n = |k: &str| v.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
         let name = || {
             let source = v.get("source").and_then(|x| x.as_str()).unwrap_or("");
@@ -238,8 +322,20 @@ impl Stage {
                 self.held.clear();
                 self.carving.push(name());
             }
+            "carve_progress" => {
+                let (name, done, of) = (name(), n("done"), n("of"));
+                self.far_since.get_or_insert(now);
+                match self.far.iter_mut().find(|(n, _, _)| *n == name) {
+                    Some(image) => (image.1, image.2) = (done, of),
+                    None => self.far.push((name, done, of)),
+                }
+            }
             "carve_done" => {
                 let name = name();
+                // (an image that is done stays in the count of the run, whole)
+                if let Some(image) = self.far.iter_mut().find(|(n, _, _)| *n == name) {
+                    image.1 = image.2;
+                }
                 if let Some(at) = self.carving.iter().position(|c| *c == name) {
                     self.carving.remove(at);
                     if self.carving.is_empty() {
@@ -250,6 +346,8 @@ impl Stage {
             "hunting" => {
                 self.carving.clear();
                 self.held.clear();
+                self.far.clear();
+                self.far_since = None;
                 self.pending = None;
                 self.hunting = v.get("enabled").and_then(|x| x.as_bool()) != Some(false);
                 self.hunting_rows = n("rows");
@@ -269,12 +367,96 @@ impl Stage {
 
 #[cfg(test)]
 mod tests {
-    use super::Stage;
+    use super::{carve_line, left_text, Carved, Stage};
     use serde_json::json;
 
     fn said(stage: &mut Stage, v: serde_json::Value) {
+        said_at(stage, v, 0.0);
+    }
+
+    fn said_at(stage: &mut Stage, v: serde_json::Value, now: f64) {
         let event = v["event"].as_str().unwrap().to_string();
-        stage.apply(&event, &v);
+        stage.apply(&event, &v, now);
+    }
+
+    const GB: u64 = 1 << 30;
+
+    #[test]
+    fn how_far_a_carving_is_is_what_the_run_said_last() {
+        let mut s = Stage::default();
+        said(&mut s, json!({"event": "carve", "source": "D:/in/a.E01"}));
+        assert_eq!(s.carved(1.0), None, "nothing said yet: nothing drawn");
+        assert_eq!(s.percent_of("a.E01"), None);
+        said_at(&mut s, json!({"event": "carve_progress", "source": "D:/in/a.E01", "done": 0, "of": 40 * GB}), 10.0);
+        assert_eq!(s.carved(11.0), Some(Carved { done: 0, of: 40 * GB, left: None }));
+        said_at(&mut s, json!({"event": "carve_progress", "source": "D:/in/a.E01", "done": 10 * GB, "of": 40 * GB}), 70.0);
+        // a quarter in a minute: three more
+        let far = s.carved(70.0).unwrap();
+        assert_eq!((far.done, far.of), (10 * GB, 40 * GB));
+        assert!((far.left.unwrap() - 180.0).abs() < 1e-6, "{far:?}");
+        assert_eq!(far.share(), 0.25);
+        assert_eq!(s.percent_of("a.E01"), Some(25));
+        assert_eq!(carve_line(&far), "25 %  ·  10.0 GB of 40.0 GB  ·  about 3 min left");
+    }
+
+    #[test]
+    fn the_first_seconds_give_no_time_left() {
+        let mut s = Stage::default();
+        said_at(&mut s, json!({"event": "carve_progress", "source": "a.E01", "done": 0, "of": 40 * GB}), 0.0);
+        said_at(&mut s, json!({"event": "carve_progress", "source": "a.E01", "done": GB, "of": 40 * GB}), 2.0);
+        let far = s.carved(2.0).unwrap();
+        assert_eq!(far.left, None);
+        assert_eq!(carve_line(&far), "2 %  ·  1.0 GB of 40.0 GB");
+    }
+
+    #[test]
+    fn several_images_are_one_count_and_one_that_is_done_stays_in_it() {
+        let mut s = Stage::default();
+        said(&mut s, json!({"event": "carve", "source": "a.E01"}));
+        said(&mut s, json!({"event": "carve", "source": "b.E01"}));
+        said_at(&mut s, json!({"event": "carve_progress", "source": "a.E01", "done": 5 * GB, "of": 10 * GB}), 0.0);
+        said_at(&mut s, json!({"event": "carve_progress", "source": "b.E01", "done": 3 * GB, "of": 30 * GB}), 0.0);
+        let far = s.carved(1.0).unwrap();
+        assert_eq!((far.done, far.of), (8 * GB, 40 * GB));
+        assert_eq!((s.percent_of("a.E01"), s.percent_of("b.E01")), (Some(50), Some(10)));
+        // a.E01 ends before it said its last byte: it counts whole
+        said(&mut s, json!({"event": "carve_done", "source": "a.E01"}));
+        let far = s.carved(1.0).unwrap();
+        assert_eq!((far.done, far.of), (13 * GB, 40 * GB));
+        assert_eq!(s.percent_of("a.E01"), Some(100));
+    }
+
+    #[test]
+    fn a_carving_whose_bytes_are_all_read_says_what_it_is_doing_now() {
+        let mut s = Stage::default();
+        said(&mut s, json!({"event": "carve", "source": "a.E01"}));
+        said_at(&mut s, json!({"event": "carve_progress", "source": "a.E01", "done": 2 * GB, "of": 2 * GB}), 30.0);
+        let far = s.carved(60.0).unwrap();
+        assert_eq!(far.left, None);
+        assert_eq!(carve_line(&far), "100 %  ·  2.0 GB read  ·  putting together what was found");
+        // (a size that grew smaller than what was read is still the whole of it)
+        said_at(&mut s, json!({"event": "carve_progress", "source": "a.E01", "done": 3 * GB, "of": 2 * GB}), 31.0);
+        assert_eq!(s.carved(60.0).unwrap().done, 2 * GB);
+    }
+
+    #[test]
+    fn the_count_of_the_carving_ends_with_it() {
+        let mut s = Stage::default();
+        said(&mut s, json!({"event": "carve_progress", "source": "a.E01", "done": 1, "of": 2}));
+        said(&mut s, json!({"event": "hunting", "rows": 3}));
+        assert_eq!(s.carved(1.0), None);
+        said(&mut s, json!({"event": "carve_progress", "source": "a.E01", "done": 1, "of": 2}));
+        s.end(true);
+        assert_eq!(s.carved(1.0), None);
+    }
+
+    #[test]
+    fn a_time_left_is_said_in_words() {
+        assert_eq!(left_text(10.0), "under a minute left");
+        assert_eq!(left_text(50.0), "about 1 min left");
+        assert_eq!(left_text(60.0 * 17.4), "about 17 min left");
+        assert_eq!(left_text(60.0 * 89.0), "about 89 min left");
+        assert_eq!(left_text(60.0 * 125.0), "about 2 h 05 min left");
     }
 
     #[test]

@@ -349,7 +349,21 @@ fn carving_is_said_as_it_starts_and_as_it_ends() {
     assert!(at("target_start") < at("carve") && at("carve") < at("carve_done") && at("carve_done") < at("target_done"), "{names:?}");
     assert!(ev[at("carve")]["source"].as_str().unwrap().ends_with("slack.bin"));
     assert_eq!(ev[at("carve")]["source"], ev[at("carve_done")]["source"]);
+    // and in between how far it is: from nothing to the whole of the file, never backwards
+    let far: Vec<(usize, u64, u64)> = ev
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e["event"] == "carve_progress")
+        .map(|(i, e)| {
+            assert!(e["source"].as_str().unwrap().ends_with("slack.bin"), "{e}");
+            (i, e["done"].as_u64().unwrap(), e["of"].as_u64().unwrap())
+        })
+        .collect();
+    assert!(far.len() >= 2, "{names:?}");
+    assert!(far.iter().all(|(i, _, of)| at("carve") < *i && *i < at("carve_done") && *of == 256 * 1024), "{far:?}");
+    assert_eq!((far[0].1, far.last().unwrap().1), (0, 256 * 1024));
+    assert!(far.windows(2).all(|w| w[0].1 <= w[1].1), "{far:?}");
     // without --carve nothing is carved, and nothing says it is
     let (_, out, _) = run(&["--case", &s(&d.join("c2")), "-f", &s(&blob), "--no-carve", "--progress-json"]);
-    assert!(!out.contains("\"carve\""), "{out}");
+    assert!(!out.contains("\"carve\"") && !out.contains("carve_progress"), "{out}");
 }

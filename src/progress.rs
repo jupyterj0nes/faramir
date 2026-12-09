@@ -6,7 +6,7 @@
 //! `target_start` and the `target_done` of the piece, and the window draws
 //! them. A run nobody listens to (no sink) says nothing and pays nothing.
 //!
-//! Two events:
+//! Three events:
 //!
 //! - `step`: `{"event":"step","evidence":…,"phase":…,"detail":…}`, with `n` and
 //!   `of` when the step is one of a known number (the volumes and shadow
@@ -17,6 +17,11 @@
 //!   were carved out of raw bytes. On Windows the techniques are read one by
 //!   one and each is said as it ends, `done` of `of`; on Linux the files are
 //!   read in one walk and the techniques that gave rows are said when it ends.
+//! - `carve_progress`: `{"event":"carve_progress","source":…,"done":…,"of":…}`,
+//!   between the `carve` and the `carve_done` of an image or a file: `done`
+//!   of its `of` bytes have been gone over. Said when the carving starts
+//!   (`done` is 0), about twice a second while it goes, and when the last
+//!   byte is read (`done` is `of`).
 
 use std::cell::RefCell;
 use std::sync::{Arc, RwLock};
@@ -171,6 +176,16 @@ pub fn technique(os: &str, name: &str, rows: usize, done: usize, of: usize) {
     }
 }
 
+/// How far the carving of `source` is: `done` of its `of` bytes gone over.
+pub fn carving(source: &str, done: u64, of: u64) {
+    if on() {
+        say(serde_json::json!({"event": "carve_progress", "source": source, "done": done, "of": of}));
+    }
+}
+
+/// How often a carving says how far it is.
+pub const CARVING_SAID_EVERY: std::time::Duration = std::time::Duration::from_millis(400);
+
 /// The techniques of rows already read, said at once: each with its rows, in
 /// the order of their names. `technique_of` gives the name a row is under.
 pub fn techniques_of_rows<T>(os: &str, rows: &[T], technique_of: impl Fn(&T) -> &str) {
@@ -232,6 +247,12 @@ mod tests {
         });
         assert_eq!(said[0], serde_json::json!({"event": "technique", "os": "windows", "technique": "windows_service", "rows": 212, "done": 4, "of": 73, "evidence": "progress-b"}));
         assert_eq!(said[1]["pass"], "carved");
+    }
+
+    #[test]
+    fn a_carving_says_how_far_it_is_of_its_source() {
+        let said = heard("progress-d.E01", || carving("D:/in/progress-d.E01", 512, 4096));
+        assert_eq!(said, [serde_json::json!({"event": "carve_progress", "source": "D:/in/progress-d.E01", "done": 512, "of": 4096, "evidence": "progress-d.E01"})]);
     }
 
     #[test]

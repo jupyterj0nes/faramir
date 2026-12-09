@@ -1297,20 +1297,30 @@ pub(super) fn rites(app: &mut App, ui: &mut Ui, area: Rect) {
         super::rites::hunting(&p, area.shrink(8.0), app.time, &format!("{} row(s) of the whole case, each weighed against the others", thousands(rows)), app.effects, 1.0);
         moving = true;
     } else if !carving.is_empty() || demo.as_deref() == Some("carve") {
-        let names = if carving.is_empty() { "disk.E01".to_string() } else { carving.join(", ") };
+        // (each image with how far it is, when there are several: the bar is all of them as one)
+        let named = |name: &String| match app.stage.percent_of(name).filter(|_| carving.len() > 1) {
+            Some(percent) => format!("{name} ({percent} %)"),
+            None => name.clone(),
+        };
+        let names = if carving.is_empty() { "disk.E01".to_string() } else { carving.iter().map(named).collect::<Vec<_>>().join(", ") };
+        // (shown by the clock alone, a disk of 60 GB is carved in 40 seconds)
+        let shown = (app.time % 40.0) / 40.0;
+        let far = app.stage.carved(app.time).or_else(|| {
+            (demo.as_deref() == Some("carve")).then_some(super::rites::Carved { done: (shown * 60.0 * (1u64 << 30) as f64) as u64, of: 60 << 30, left: Some((1.0 - shown) * 40.0 * 26.0) })
+        });
         let what = format!("the raw bytes of {names}, block by block, for hives and records no file holds any more");
         if app.timeline.rows.is_empty() || (carving.is_empty() && app.view == View::Overview) {
             if !app.timeline.rows.is_empty() {
                 p.rect_filled(area, 10, tint(theme::BG_DEEP, 0.9));
             }
-            super::rites::carving(&p, area.shrink(8.0), app.time, &what, app.effects, 1.0);
+            super::rites::carving(&p, area.shrink(8.0), app.time, &what, far.as_ref(), app.effects, 1.0);
         } else {
             // the case can still be read while a disk is carved: a band at the bottom
             let band = Rect::from_min_max(pos2(area.left() + 4.0, area.bottom() - 132.0), area.right_bottom() - vec2(10.0, 4.0));
             fx::halo(&p, band, 12, theme::GOLD, 0.35);
             p.rect_filled(band, 12, tint(theme::BG_DEEP, 0.95));
             p.rect_stroke(band, 12, Stroke::new(1.0, tint(theme::GOLD, 0.45)), egui::StrokeKind::Inside);
-            super::rites::carving(&p.with_clip_rect(band), band, app.time, &format!("the raw bytes of {names}"), app.effects, 1.0);
+            super::rites::carving(&p.with_clip_rect(band), band, app.time, &format!("the raw bytes of {names}"), far.as_ref(), app.effects, 1.0);
         }
         moving = true;
     } else if demo.as_deref() == Some("read") {
