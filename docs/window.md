@@ -14,6 +14,32 @@ faramir --ui --ui-timeline DC01.csv --ui-timeline WEB01.csv    # timelines writt
 faramir --ui --case acme --ui-event ",,,DC01,windows:persistence:windows_service"   # only the rows named
 ```
 
+## Step by step
+
+Recorded on six public images and triages of compromised machines. The same walkthrough, with the full video, is [on the blog](https://weinvestigateanything.com/en/tools/faramir-window/).
+
+1. **Drop the evidence.** A folder, or files one by one. A new case asks once how it is hunted; then each technique lights up as it is read.
+
+   ![Evidence dragged onto the window, read and hunted](media/step1-evidence.gif)
+
+2. **Overview.** The case in figures and charts; a click on a host, a bar or a state filters everything, `Esc` clears it.
+
+   ![The overview, filtered by a host and by the significant rows](media/step2-overview.gif)
+
+3. **Chronicle.** A lane per host; point at a mark, go closer with the wheel, click it to open its row.
+
+   ![The chronicle of the case](media/step3-chronicle.gif)
+
+4. **Explorer.** The hosts as a map; a host opens into one tile per technique, a tile into a list.
+
+   ![The explorer: the map, a host, a technique](media/step4-explorer.gif)
+
+5. **Timeline.** The flagged rows by score, the search, the detail of a row, your verdict and your note.
+
+   ![The timeline: flagged rows, a row and a verdict](media/step5-verdict.gif)
+
+## What each part does
+
 Drop disk images, triage packages or folders on the window: a case is made of them, and a new one asks once how it is hunted, with every option explained (the date the investigation starts from, carving, clean hosts, alpha). Evidence dropped on an open case is added to it; only the new pieces are read.
 
 - **Overview.** What the hunt found, in figures; persistence over time, with the baseline date marked; the states as a ring; techniques and hosts; host by technique for what was flagged; the days and hours persistence is written; the scores; and the rows to read first. Every chart is a filter: click a bar, a host, a cell, or drag over a span of time.
@@ -44,4 +70,4 @@ A row is named the same way in both directions, one a line of the file or one an
 
 The window does nothing the command line cannot: each run is `faramir --case …` in a process of its own, so evidence that exhausts the memory ends that run and not the window, and Stop ends it. The case's CSV is the same 19 columns the other tools open.
 
-It is drawn by OpenGL, and by the CPU outright in a remote desktop session, on a machine with no GPU driver, or where OpenGL cannot open a window (`--ui-renderer glow|software|wgpu|wgpu-cpu`; the bottom right of the window says which). Drawn by the CPU, what moves starts off, and the switch at the bottom right, or `--ui-motion`, turns it on; `--ui-still` stops it anywhere. A window that becomes slow to draw stops what moves by itself and says so. From source the window needs the `ui` feature: `cargo build --release --features ui`.
+It is drawn by OpenGL, and by the CPU outright in a remote desktop session, on a machine with no GPU driver, or where OpenGL cannot open a window (`--ui-renderer glow|software|wgpu|wgpu-cpu`; the bottom right of the window says which). Drawn by the CPU, what moves starts off, and the switch at the bottom right, or `--ui-motion`, turns it on; `--ui-still` stops it anywhere. A window that becomes slow to draw stops what moves by itself and says so. If the window ever comes up blank (seen on one machine, with OpenGL, after the window had been started and killed many times; a reboot cured it), start it with `--ui-renderer wgpu` or `--ui-renderer software`. From source the window needs the `ui` feature: `cargo build --release --features ui`.

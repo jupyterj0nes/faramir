@@ -9,13 +9,13 @@ Every autostart, hijack and backdoor of a Windows or Linux host, live or deleted
 <a href="https://github.com/jupyterj0nes/faramir/releases/latest"><img src="https://img.shields.io/github/v/release/jupyterj0nes/faramir?label=release" alt="Release"></a>
 <img src="https://img.shields.io/badge/Rust-stable-orange?logo=rust" alt="Rust">
 <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-blue" alt="Platform">
-<img src="https://img.shields.io/badge/tests-1430%20passing-brightgreen" alt="Tests">
+<img src="https://img.shields.io/badge/tests-1432%20passing-brightgreen" alt="Tests">
 <img src="https://img.shields.io/badge/license-AGPL--3.0-lightgrey" alt="License">
 </p>
 
-<p align="center"><img src="docs/faramir-tour.gif" alt="The window of Faramir going through a case: the overview, the chronicle, the map of hosts, a host, a technique, carving, hunting" width="100%"></p>
+<p align="center"><img src="docs/media/faramir-hook.gif" alt="Evidence dropped on the window of Faramir: every technique lights up as it is read, the hunt says what it found, and a host opens with what the attacker left written first" width="100%"></p>
 
-<p align="center"><em>The window showing itself on a made-up case: twenty hosts, one intrusion that starts on a workstation and reaches the domain controllers. The same as a video: <a href="docs/faramir-tour.mp4">faramir-tour.mp4</a>.</em></p>
+<p align="center"><em>Six public images of compromised machines dropped on the window: every technique lit as it is read, the hunt, and a host with what the attacker left first. The whole walkthrough as a five-minute video: <a href="https://weinvestigateanything.com/en/tools/faramir-window/">the window, step by step</a>.</em></p>
 
 Faramir is the Rust successor of [Boromir](https://github.com/Alexgpsec/Persistence_Boromir), Alejandro Gamboa's Python persistence hunter. *The younger brother, wiser and swifter... and alive!*
 
@@ -28,6 +28,40 @@ Faramir is the Rust successor of [Boromir](https://github.com/Alexgpsec/Persiste
 5. **A window to read the case in.** Charts, a chronicle of every host over time, a map of the hosts where each one opens into everything that persists on it, and the table. Your verdicts and notes go into the timeline, and a row opens in agentc00pr and back. [The window →](docs/window.md)
 
 The long version, with walkthroughs, is at [weinvestigateanything.com](https://weinvestigateanything.com/en/tools/faramir-persistence/) ([en español](https://weinvestigateanything.com/es/tools/faramir-persistence/)).
+
+## The window, step by step
+
+Start it with `faramir --ui`, or a double click on Windows. The recordings are real: six public images and triages of compromised machines (The Stolen Szechuan Sauce, a WannaCry triage, two Linux servers and the SysInternals case), read in 66 seconds. Every step has its command line, because the window only runs `faramir --case` underneath.
+
+**1. Drop the evidence.** Drag a folder of disk images and triages onto the window, or the files one by one. A new case asks once how it is hunted, with every option explained. While it reads, each technique lights up with the rows it gave and the window says what it is doing.
+
+<p align="center"><img src="docs/media/step1-evidence.gif" alt="A folder of evidence dragged from File Explorer onto the window, the options of a new case, the techniques lighting up as they are read, and what the hunt found" width="100%"></p>
+
+```bash
+faramir --case six-hosts -d /evidence/public
+```
+
+**2. Read the case at a glance.** The overview: what the hunt flagged, persistence over time, techniques, hosts. Every chart is a filter: click a host, a bar or a state, and `Esc` to clear it.
+
+<p align="center"><img src="docs/media/step2-overview.gif" alt="The overview of a case, filtered by clicking a host and then by the significant rows" width="100%"></p>
+
+**3. See when it was written.** The chronicle: one lane per host, a mark for each row the hunt flagged. Point at a mark to read it, use the wheel to go closer, click it to open its row.
+
+<p align="center"><img src="docs/media/step3-chronicle.gif" alt="The chronicle: lanes of hosts over time, a mark pointed at, zoomed in, and clicked to open its row" width="100%"></p>
+
+**4. Open a host.** The explorer: the hosts as a map, a thread between two that share a flagged entry. Click one and everything that persists on it is written out, one tile per technique, the flagged entries first.
+
+<p align="center"><img src="docs/media/step4-explorer.gif" alt="The map of hosts, a host opened into one tile per technique with the flagged entries first, and a technique as a list" width="100%"></p>
+
+```bash
+faramir --ui --case six-hosts --ui-host DC01
+```
+
+**5. Decide, and write it down.** The timeline: the flagged rows with the highest score first, a search over every column, and for each row why it was flagged and where it was read from. Your verdict and your note are written into the CSV.
+
+<p align="center"><img src="docs/media/step5-verdict.gif" alt="The flagged rows by score, a search, the detail of a row with why it was flagged, and a verdict with a note saved" width="100%"></p>
+
+The same walkthrough with the full video and more detail: [in English](https://weinvestigateanything.com/en/tools/faramir-window/) · [en español](https://weinvestigateanything.com/es/tools/faramir-window/). Everything the window does: [docs/window.md](docs/window.md).
 
 ## Quick start
 
@@ -101,7 +135,7 @@ The rules are kept honest by a corpus in the repository: 179 persistence rows in
 | Hunting: states, rules, the statistical test, clean hosts | [docs/hunting.md](docs/hunting.md) |
 | The timeline's columns · diagnostic codes | [docs/output.md](docs/output.md) |
 | How it works: transaction logs, deleted persistence, carving · testing | [docs/how-it-works.md](docs/how-it-works.md) |
-| Articles, in English and Spanish | [faramir at a glance](https://weinvestigateanything.com/en/tools/faramir-persistence/) · [every place it looks](https://weinvestigateanything.com/en/tools/faramir-techniques/) |
+| Articles, in English and Spanish | [faramir at a glance](https://weinvestigateanything.com/en/tools/faramir-persistence/) · [the window, step by step](https://weinvestigateanything.com/en/tools/faramir-window/) · [every place it looks](https://weinvestigateanything.com/en/tools/faramir-techniques/) · [on public evidence](https://weinvestigateanything.com/en/tools/faramir-public-evidence/) |
 
 `faramir --help` lists every action and flag. [CHANGELOG.md](CHANGELOG.md) says what changed in each release.
 
