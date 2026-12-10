@@ -343,6 +343,13 @@ pub enum FaramirError {
     UiUnavailable(String),
     /// A `--ui-filter` that names no part of a filter, or gives it a value it cannot take (8007)
     UiFilterInvalid(String),
+    // ─── 9000..9999: The machine faramir runs on (`--live`) ────────────────
+    /// `--live` on a system faramir cannot read while it runs (9001)
+    LiveUnsupported(String),
+    /// `--live` without administrator rights, or the prompt of Windows refused (9002)
+    LiveNotElevated(String),
+    /// Windows made no shadow copy of the system drive, or it could not be read (9003)
+    LiveSnapshotFailed(String),
     /// A `--known-good` CSV could not be opened (7003)
     HuntKnownGoodOpenFailed(String),
     /// A `--known-good` row could not be parsed and was skipped (7004)
@@ -531,6 +538,9 @@ impl FaramirError {
             Self::CaseEvidenceMissing(_) => "ERR_CASE_EVIDENCE_MISSING",
             Self::UiUnavailable(_) => "ERR_CASE_UI_UNAVAILABLE",
             Self::UiFilterInvalid(_) => "ERR_CASE_UI_FILTER",
+            Self::LiveUnsupported(_) => "ERR_LIVE_UNSUPPORTED",
+            Self::LiveNotElevated(_) => "ERR_LIVE_NOT_ELEVATED",
+            Self::LiveSnapshotFailed(_) => "ERR_LIVE_SNAPSHOT",
             Self::HuntKnownGoodOpenFailed(_) => "ERR_HUNT_KNOWN_GOOD_OPEN",
             Self::HuntKnownGoodRowSkipped(_) => "ERR_HUNT_KNOWN_GOOD_ROW_SKIPPED",
             Self::HuntKnownGoodLoaded(_) => "ERR_HUNT_KNOWN_GOOD_LOADED",
@@ -707,6 +717,9 @@ impl FaramirError {
             Self::CaseEvidenceMissing(_) => 8005,
             Self::UiUnavailable(_) => 8006,
             Self::UiFilterInvalid(_) => 8007,
+            Self::LiveUnsupported(_) => 9001,
+            Self::LiveNotElevated(_) => 9002,
+            Self::LiveSnapshotFailed(_) => 9003,
             Self::HuntKnownGoodOpenFailed(_) => 7003,
             Self::HuntKnownGoodRowSkipped(_) => 7004,
             Self::HuntKnownGoodLoaded(_) => 7005,
@@ -814,6 +827,7 @@ impl FaramirError {
             6 => "CLI",
             7 => "HUNT",
             8 => "CASE",
+            9 => "LIVE",
             _ => "UNK",
         }
     }
@@ -973,6 +987,9 @@ impl FaramirError {
             | Self::CaseEvidenceMissing(s)
             | Self::UiUnavailable(s)
             | Self::UiFilterInvalid(s)
+            | Self::LiveUnsupported(s)
+            | Self::LiveNotElevated(s)
+            | Self::LiveSnapshotFailed(s)
             | Self::HuntKnownGoodOpenFailed(s)
             | Self::HuntKnownGoodRowSkipped(s)
             | Self::HuntKnownGoodLoaded(s)
@@ -1145,6 +1162,9 @@ impl FaramirError {
             Self::CaseEvidenceMissing(e()),
             Self::UiUnavailable(e()),
             Self::UiFilterInvalid(e()),
+            Self::LiveUnsupported(e()),
+            Self::LiveNotElevated(e()),
+            Self::LiveSnapshotFailed(e()),
             Self::HuntKnownGoodOpenFailed(e()),
             Self::HuntKnownGoodRowSkipped(e()),
             Self::HuntKnownGoodLoaded(e()),
@@ -1323,6 +1343,9 @@ impl fmt::Display for FaramirError {
             Self::CaseEvidenceMissing(s) => write!(f, "Evidence of the case not found where it was: {}", s),
             Self::UiUnavailable(s) => write!(f, "The window could not be opened: {}", s),
             Self::UiFilterInvalid(s) => write!(f, "Not a filter of the window: {}", s),
+            Self::LiveUnsupported(s) => write!(f, "This machine cannot be read while it runs: {}", s),
+            Self::LiveNotElevated(s) => write!(f, "Administrator rights are needed: {}", s),
+            Self::LiveSnapshotFailed(s) => write!(f, "No shadow copy of this machine: {}", s),
             Self::HuntKnownGoodOpenFailed(s) => write!(f, "Cannot open known-good CSV: {}", s),
             Self::HuntKnownGoodRowSkipped(s) => write!(f, "Known-good row skipped: {}", s),
             Self::HuntKnownGoodLoaded(s) => write!(f, "Known-good entries loaded: {}", s),

@@ -81,6 +81,7 @@ fn chip(ui: &mut Ui, text: &str, on: bool, color: Color32) -> bool {
 
 // ───────────────────────────── the bar at the top ─────────────────────────────
 
+const THIS_MACHINE_HINT: &str = "Reads the persistence of this computer as it is now, as Autoruns does. Windows keeps its registry open while it runs, so faramir asks it for a shadow copy of the system drive, reads that and removes it: nothing on the drive changes. It needs administrator rights: if the window does not have them, Windows asks, and the window opens again reading.";
 const PRESENT_HINT: &str = "The rows told one by one, for somebody who has not seen them: when each entry runs, where it is set and what it runs, what the technique is and how it is configured, and what this host has. It tells the rows shown when they are a choice (up to 200), and what the hunt flagged otherwise. F5 starts it, the arrows go through it, Esc leaves.";
 
 const AGENT_HINT: &str = "On to agentc00pr, the case workbench of the family: this timeline into a case of it, next to what the other tools say of the same evidence. A row is taken there from its detail, the rows shown from the bar over the table.";
@@ -407,12 +408,15 @@ fn drop_box(app: &App, ui: &mut Ui, actions: &mut Vec<Action>, height: f32, what
     label(ui, zone.center_top() + vec2(0.0, 41.0), Align2::CENTER_CENTER, what, 11.0, theme::DIM);
     let buttons = Rect::from_center_size(zone.center_bottom() - vec2(0.0, 24.0), vec2(zone.width() - 24.0, 28.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(buttons).layout(Layout::left_to_right(Align::Center)), |ui| {
-        let half = (buttons.width() - 8.0) / 2.0;
-        if ui.add_sized([half, 26.0], egui::Button::new(RichText::new("Add files…").color(theme::SILVER)).corner_radius(8)).clicked() {
+        let third = (buttons.width() - 16.0) / 3.0;
+        if ui.add_sized([third, 26.0], egui::Button::new(RichText::new("Add files…").color(theme::SILVER)).corner_radius(8)).clicked() {
             actions.push(Action::AddFilesDialog);
         }
-        if ui.add_sized([half, 26.0], egui::Button::new(RichText::new("Add a folder…").color(theme::SILVER)).corner_radius(8)).clicked() {
+        if ui.add_sized([third, 26.0], egui::Button::new(RichText::new("Add a folder…").color(theme::SILVER)).corner_radius(8)).clicked() {
             actions.push(Action::AddFolderDialog);
+        }
+        if ui.add_sized([third, 26.0], egui::Button::new(RichText::new("This computer").color(theme::SILVER)).corner_radius(8)).on_hover_text(THIS_MACHINE_HINT).clicked() {
+            actions.push(Action::ThisMachine);
         }
     });
 }
@@ -470,7 +474,7 @@ pub(super) fn welcome(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
     p.text(zone.center_top() + vec2(0.0, 262.0), Align2::CENTER_CENTER, "Drop evidence to start a case", theme::display(25.0), theme::MOON);
     label(ui, zone.center_top() + vec2(0.0, 294.0), Align2::CENTER_CENTER, "Disk images (E01, VMDK, VHDX, QCOW2, raw), triage packages (zip, tar), mounted volumes and folders.", 13.0, theme::DIM);
     label(ui, zone.center_top() + vec2(0.0, 314.0), Align2::CENTER_CENTER, "Faramir reads what persists on each host and tells you which entries are worth your time.", 13.0, theme::DIM);
-    let row = Rect::from_center_size(zone.center_bottom() - vec2(0.0, 70.0), vec2(470.0, 36.0));
+    let row = Rect::from_center_size(zone.center_bottom() - vec2(0.0, 70.0), vec2(620.0, 36.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)), |ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
         if primary(ui, "Add files…", app.time, app.effects) {
@@ -478,6 +482,9 @@ pub(super) fn welcome(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
         }
         if ghost(ui, "Add a folder…").clicked() {
             actions.push(Action::AddFolderDialog);
+        }
+        if ghost(ui, "This computer").on_hover_text(THIS_MACHINE_HINT).clicked() {
+            actions.push(Action::ThisMachine);
         }
         if ghost(ui, "Open a case…").clicked() {
             actions.push(Action::OpenCaseDialog);

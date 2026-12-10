@@ -105,6 +105,22 @@ faramir -f /cases/pagefile.sys -o pagefile.csv --carve
 faramir -f /cases/WS01.mem -o ws01_memory.csv --carve
 ```
 
+## This machine (`--live`)
+
+faramir also reads the Windows it is running on, as Autoruns does:
+
+```
+faramir --live -o this-machine.csv        (from a console started with "Run as administrator")
+faramir --live --case office              (this machine as one more piece of a case)
+faramir --live --ui                       (the window; it asks Windows for administrator rights)
+```
+
+A running Windows keeps its registry open, and nobody else may read it. So faramir asks Windows for a Volume Shadow Copy of the system drive (a frozen view of the volume, what a backup uses), copies out of it what it reads of a Windows volume (the registry with its logs, the scheduled tasks, the Startup folders, the event logs, the WMI repository, the BITS queue, the browser profiles: what it takes out of a disk image), removes the shadow copy at once, reads its copy and removes that too. Nothing on the drive is changed; the copy is kept under `%LOCALAPPDATA%\faramir\live` only while it is read. A run that was killed leaves it there, and the next `--live` removes it.
+
+It needs administrator rights, because a shadow copy does. From the command line without them: `ERR_LIVE_NOT_ELEVATED` (9002). The window asks for them: Windows shows its prompt, and the window opens again reading. Windows refusing the copy (the service disabled, no room on the drive) is `ERR_LIVE_SNAPSHOT` (9003). On another system, `ERR_LIVE_UNSUPPORTED` (9001): on Linux, run faramir as root on the file system itself, `sudo faramir -d / -o timeline.csv`.
+
+In a case, this machine is read again each time `--live` is given: it is not what it was. What needs the raw disk is not in a live reading (the deleted files of the volume, `--carve`); the registry entries that were deleted are, since the hives hold them.
+
 ## What a run takes from the machine
 
 A run over many images should never be why a machine stops answering, so faramir is fast when there is plenty and patient when there is not.

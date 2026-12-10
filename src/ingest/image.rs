@@ -357,6 +357,14 @@ fn stage_windows(fs: &dyn FileSystem, part_dir: &Path, snapshot: bool) -> usize 
     total
 }
 
+/// What faramir reads of a Windows volume, out of a volume that is a folder
+/// on this machine (the shadow copy of the system drive, for `--live`), into
+/// `part_dir`: the same files it takes out of a disk image. Returns how many.
+pub fn stage_live(volume: &Path, part_dir: &Path) -> Result<usize, crate::errors::FaramirError> {
+    let fs = evidencefs::fs::folder::FolderFs::open(volume).map_err(|e| crate::errors::FaramirError::LiveSnapshotFailed(format!("{}: {e}", volume.display())))?;
+    Ok(stage_windows(&fs, part_dir, false))
+}
+
 /// Extracts the persistence surface of a disk image into `dest_staging`: one
 /// folder per NTFS volume (`partition_<n>`), one per shadow copy of it
 /// (`partition_<n>_vss_<store>`, with a `VSS_INFO.txt` saying when it was

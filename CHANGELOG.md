@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### The machine faramir runs on
+
+- **`--live`** reads the Windows faramir is running on. It asks Windows for a Volume Shadow Copy of the system drive, copies out of it what it takes out of a disk image (registry, tasks, Startup folders, logs, WMI, BITS, browser profiles), removes the shadow copy and reads its copy: nothing on the drive is changed. With `-o`, with `--case` (read again each time) and with `--ui`.
+- **This computer**, in the window: the same. Without administrator rights the window starts again asking Windows for them.
+- New errors: `ERR_LIVE_UNSUPPORTED` (9001), `ERR_LIVE_NOT_ELEVATED` (9002), `ERR_LIVE_SNAPSHOT` (9003).
+
 ### Every technique explained, and a presentation that tells the case
 
 A timeline says that a host has a `com_treatas_redirect` or a `systemd:generator`; it did not say what that is. Now faramir does, for whoever reads the case and for whoever it is shown to.

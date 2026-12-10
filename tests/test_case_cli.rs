@@ -337,6 +337,25 @@ fn a_row_badly_named_to_the_window_is_refused() {
 /// gives it or in words, with nothing read; a name no technique has is
 /// refused under its own code, with where the names are.
 #[test]
+fn this_machine_is_not_read_without_administrator_rights() {
+    if faramir::live::is_elevated() {
+        return; // (elevated, it would read the machine: not what a test does)
+    }
+    let d = TempDir::new("live");
+    let out_csv = d.join("t.csv");
+    let (code, _, err) = run(&["--live", "-o", out_csv.to_str().unwrap()]);
+    assert_eq!(code, 1, "{err}");
+    let wanted = if cfg!(windows) { "ERR_LIVE_NOT_ELEVATED" } else { "ERR_LIVE_UNSUPPORTED" };
+    assert!(err.contains(wanted), "{err}");
+    assert!(!out_csv.exists(), "nothing is written");
+    // carving reads a raw disk: a live reading has none
+    let (code, _, err) = run(&["--live", "--carve", "-o", out_csv.to_str().unwrap()]);
+    assert_eq!(code, 2, "{err}");
+}
+
+/// A technique is explained from the command line, by the name the timeline
+/// gives it or in words (see the test below).
+#[test]
 fn a_technique_is_explained_from_the_command_line() {
     let (code, out, err) = run(&["--explain", "windows:persistence:deleted:windows_service"]);
     assert_eq!(code, 0, "{err}");

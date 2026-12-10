@@ -181,6 +181,7 @@ fn catalog_numbers_match_category_ranges() {
             "CLI" => (6000..7000).contains(&n),
             "HUNT" => (7000..8000).contains(&n),
             "CASE" => (8000..9000).contains(&n),
+            "LIVE" => (9000..10000).contains(&n),
             other => panic!("unknown category {other}"),
         };
         assert!(range_ok, "{} has number {n} outside its range", e.code());

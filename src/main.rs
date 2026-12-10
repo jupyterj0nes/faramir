@@ -421,8 +421,33 @@ struct Args {
     #[arg(long = "ui-shot-after", value_name = "SECONDS", help_heading = "Window")]
     ui_shot_after: Option<f64>,
 
+    /// Read the machine faramir is running on (Windows), as Autoruns does, and not a piece of evidence. A running Windows keeps its registry open, so faramir asks Windows for a Volume Shadow Copy of the system drive (a frozen view of the volume, what a backup uses), copies out of it what it reads of a Windows volume (the registry, the scheduled tasks, the Startup folders, the event logs, the WMI repository, the BITS queue, the browser profiles: what it takes out of a disk image), removes the shadow copy at once, reads its copy and removes it too: nothing on the drive is changed. Needs administrator rights: from a console started with "Run as administrator", or with --ui, which asks Windows for them (the prompt of Windows is shown). With -o it writes the timeline; with --case it adds this machine to the case (and reads it again each time --live is given); with --ui and no --case the case of this machine is kept under %LOCALAPPDATA%\faramir\live. The rows carry the name of the machine. What needs the raw disk is not in a live reading: deleted files of the volume and carving (--carve); the registry entries that were deleted are, since they are in the hives. Errors: ERR_LIVE_NOT_ELEVATED (9002), ERR_LIVE_SNAPSHOT (9003), ERR_LIVE_UNSUPPORTED (9001, not a Windows: on Linux run `sudo faramir -d /`)
+    #[arg(long = "live", conflicts_with_all = ["ui_timeline", "carve", "carve_unallocated"], help_heading = "This machine")]
+    live: bool,
+
     #[arg(default_value = "all")]
     action: Action,
+}
+
+/// `--live` from the command line: what faramir reads of this machine is
+/// copied out of a shadow copy of its system drive. Returns the folder to
+/// read as evidence; ends the run when it cannot be done.
+fn stage_this_machine(json: bool) -> PathBuf {
+    let say = |step: &str| {
+        if json {
+            progress(true, serde_json::json!({"event": "live", "detail": step}));
+        } else if !diag::is_quiet() {
+            println!("This machine: {step}");
+        }
+    };
+    match faramir::live::stage(&say) {
+        Ok(folder) => folder,
+        Err(e) => {
+            eprintln!("{e}");
+            progress(json, serde_json::json!({"event": "end", "ok": false, "code": e.code(), "error": e.to_string()}));
+            std::process::exit(1);
+        }
+    }
 }
 
 fn run_windows(set: &mut HiveSet, action: &Action, source: &Path) -> Vec<windows::Persistence> {
@@ -1045,10 +1070,12 @@ fn run_case(mut args: Args, alpha_given: bool) -> Result<()> {
     }
 
     // ── what has to be read ──
+    let live_folder = absolute(&faramir::live::staged_path().to_string_lossy());
     let mut todo: Vec<usize> = Vec::new();
     let mut run_diagnostics: Vec<FaramirError> = Vec::new();
     for (i, e) in case.evidence.iter_mut().enumerate() {
-        if !(args.reanalyse || e.needs_reading(&case.settings)) {
+        // (this machine is read again each time it is asked for: it is not what it was)
+        if !(args.reanalyse || e.needs_reading(&case.settings) || (args.live && e.path == live_folder)) {
             continue;
         }
         if Path::new(&e.path).exists() {
@@ -1337,9 +1364,37 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    // this machine: the window asks Windows for administrator rights and opens again with them;
+    // from the command line what is read of it is copied here, and read as evidence
+    if args.live {
+        if !cfg!(windows) {
+            eprintln!("{}", faramir::live::unsupported());
+            std::process::exit(1);
+        }
+        if !args.ui {
+            let folder = stage_this_machine(args.progress_json);
+            args.directory.push(folder.to_string_lossy().to_string());
+        }
+        if !faramir::live::is_elevated() && args.ui_shot.is_none() {
+            match faramir::live::relaunch_elevated(&faramir::live::given_arguments()) {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        if args.case.is_none() {
+            args.case = Some(faramir::live::default_case());
+        }
+    }
+
     if args.ui {
         #[cfg(feature = "ui")]
         {
+            // started with a console of its own (by Windows, with administrator rights): it is let go
+            #[cfg(windows)]
+            own_console();
             let events = match faramir::ui::agent::named_rows(&args.ui_event, args.ui_events_file.as_deref()) {
                 Ok(e) => e,
                 Err(e) => {
@@ -1378,6 +1433,7 @@ fn main() -> Result<()> {
                 bench: args.ui_bench,
                 add: args.directory.iter().map(|d| (d.clone(), true)).chain(args.file.iter().map(|f| (f.clone(), false))).collect(),
                 analyse: args.ui_analyse,
+                this_machine: args.live,
                 settings: Some(faramir::case::Settings {
                     baseline: args.baseline.clone().filter(|b| !b.eq_ignore_ascii_case("none")),
                     alpha: args.alpha,
@@ -1403,7 +1459,12 @@ fn main() -> Result<()> {
     }
     if args.case.is_some() {
         let alpha_given = matches.value_source("alpha") == Some(clap::parser::ValueSource::CommandLine);
-        return run_case(args, alpha_given);
+        let live = args.live;
+        let done = run_case(args, alpha_given);
+        if live {
+            faramir::live::remove_staged();
+        }
+        return done;
     }
     for (given, flag) in [(!args.remove.is_empty(), "--remove"), (args.reanalyse, "--reanalyse"), (args.no_carve, "--no-carve"), (args.hunt, "--hunt"), (args.progress_json, "--progress-json")] {
         if given {
@@ -1546,6 +1607,10 @@ fn main() -> Result<()> {
         );
     }
 
+    // what was copied of this machine holds its registry: it is not kept
+    if args.live {
+        faramir::live::remove_staged();
+    }
     let summary = diag::summary();
     if !args.silent {
         println!("📊 Total persistence events collected: {}", all_events.len());

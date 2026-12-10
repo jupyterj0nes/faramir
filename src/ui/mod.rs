@@ -83,6 +83,8 @@ pub struct StartOptions {
     pub add: Vec<(String, bool)>,
     /// Start the analysis as the window opens, with the options it was given.
     pub analyse: bool,
+    /// Read the machine the window runs on as it opens (`--live`).
+    pub this_machine: bool,
     /// The settings a new case starts with.
     pub settings: Option<Settings>,
     /// Take the picture this many seconds after the window opened, whatever it shows.
@@ -155,6 +157,8 @@ pub(crate) struct Figures {
 pub(crate) enum Action {
     OpenCaseDialog,
     AddFilesDialog,
+    /// Read the machine the window runs on.
+    ThisMachine,
     AddFolderDialog,
     Queue(Vec<PathBuf>),
     Unqueue(String),
@@ -295,6 +299,7 @@ pub struct App {
     shot: Option<PathBuf>,
     shot_after: Option<f64>,
     start_analyse: bool,
+    start_this_machine: bool,
     shot_asked: bool,
     shot_done: Arc<AtomicBool>,
     start_select: Option<usize>,
@@ -382,6 +387,7 @@ impl App {
             shot: start.shot,
             shot_after: start.shot_after,
             start_analyse: start.analyse,
+            start_this_machine: start.this_machine,
             shot_asked: false,
             shot_done: Arc::new(AtomicBool::new(false)),
             start_select: start.select,
@@ -791,6 +797,37 @@ impl App {
         a
     }
 
+    /// Reads the machine the window runs on. With administrator rights, a run
+    /// with `--live` does it (into the open case, or the case of this machine).
+    /// Without them, faramir is started again asking Windows for them: the
+    /// prompt of Windows is shown, and the new window opens reading.
+    fn this_machine(&mut self, ctx: &egui::Context) {
+        if self.busy() {
+            self.say("a run is going on: stop it before reading this machine", theme::AMBER);
+            return;
+        }
+        if !cfg!(windows) {
+            self.say("this machine is read while it runs on Windows only; on Linux, add the folder / as evidence, as root", theme::AMBER);
+            return;
+        }
+        let case = self.case_path.clone().unwrap_or_else(crate::live::default_case);
+        if !crate::live::is_elevated() {
+            let args = vec!["--ui".to_string(), crate::live::FLAG.to_string(), "--case".to_string(), case.to_string_lossy().to_string()];
+            match crate::live::relaunch_elevated(&args) {
+                Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Err(e) => self.say(e.to_string(), theme::AMBER),
+            }
+            return;
+        }
+        if self.case_path.is_none() {
+            if let Some(parent) = case.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            self.open_case(&case);
+        }
+        self.start(vec![crate::live::FLAG.to_string()], ctx);
+    }
+
     fn start(&mut self, mut extra: Vec<String>, ctx: &egui::Context) {
         if self.busy() {
             return;
@@ -843,6 +880,7 @@ impl App {
                         "waiting" => {
                             self.run_waiting = Some(format!("waiting for {}: {}", if s("for") == "disk" { "room on the temporary disk" } else { "memory" }, s("detail")));
                         }
+                        "live" => self.run_phase = s("detail"),
                         "target_done" => self.run_waiting = None,
                         "hunting" => self.run_phase = format!("hunting {} row(s)", charts::thousands(n("rows"))),
                         "hunt" => self.run_phase = format!("hunted {} row(s)", charts::thousands(n("rows"))),
@@ -941,6 +979,7 @@ impl App {
                     self.open_case(&p);
                 }
             }
+            Action::ThisMachine => self.this_machine(ctx),
             Action::AddFilesDialog => {
                 if let Some(files) = rfd::FileDialog::new().set_title("Evidence: disk images, triage packages, files").pick_files() {
                     self.queue(files);
@@ -1316,6 +1355,9 @@ impl App {
         }
         if std::mem::take(&mut self.start_analyse) {
             actions.push(Action::Analyse);
+        }
+        if std::mem::take(&mut self.start_this_machine) {
+            actions.push(Action::ThisMachine);
         }
         if let Some(n) = self.start_select.take() {
             if let Some(&row) = self.shown.get(n) {
