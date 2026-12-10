@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### The hunt rules, read again on a workstation
+
+- **Fewer false alarms.** `rsync -e ssh` is no longer a reverse shell (`H3005` reads netcat and telnet as words); the startup task of a packaged program is no longer an encoded payload, nor `consul agent -retry-join` (`H3006`); PowerShell with `-NoProfile` alone is neither hidden nor a bypass (`H1002`); Office's `OSPPSVC.EXE` is not a disguise of `sppsvc.exe` (`H1021`); a program installed for one user that serves its own COM class is not a hijacked DLL slot (`H1008`); the icons under `Windows\Installer` and Office's controls in `System32` are not unknown names (`H1026`); the file a BITS job downloads is not judged by its name (`H3013`).
+- **A script is graded by its folder.** `H1009` stays high in a folder users write to; in any other folder nothing is installed in (`D:\jobs\backup.ps1`) the new `H1027` is medium, so the row is a `candidate` and not `significant`.
+- **Who a task runs as** is read from the `<Principal>` of its XML: the access column says `User` for a task of an account, and `H1015` ("runs as SYSTEM from a user-writable folder") fires only when it does.
+- **Deleted values of no known key**: an icon, a message file and a type library are no longer rows, and a value that names a file of an installed program is `not_evaluated` instead of `candidate` unless a rule speaks of what it runs. On a workstation with Office these were some 1,500 candidates.
+- **The hunt in short**: how the score is made, in tables, at the top of [docs/hunting.md](docs/hunting.md) and in the README.
+
 ### The machine faramir runs on
 
 - **`--live`** reads the Windows faramir is running on. It asks Windows for a Volume Shadow Copy of the system drive, copies out of it what it takes out of a disk image (registry, tasks, Startup folders, logs, WMI, BITS, browser profiles), removes the shadow copy and reads its copy: nothing on the drive is changed. With `-o`, with `--case` (read again each time) and with `--ui`.

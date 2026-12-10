@@ -77,9 +77,11 @@ const CRON: &str = "linux:cron:user_spool";
 
 #[test]
 fn powershell_is_read_however_its_parameters_are_spelled() {
-    for hidden in ["powershell -w hidden -c x", "powershell /w hidden /c x", "powershell.exe -WindowStyle Hidden x", "powershell -wi h x", "powershell -w 1 x", "pwsh -ex bypass -file a.ps1", "powershell -ExecutionPolicy Unrestricted -file a.ps1", "power\"\"shell -w hidden x", "powershell -nop -c x"] {
+    for hidden in ["powershell -w hidden -c x", "powershell /w hidden /c x", "powershell.exe -WindowStyle Hidden x", "powershell -wi h x", "powershell -w 1 x", "pwsh -ex bypass -file a.ps1", "powershell -ExecutionPolicy Unrestricted -file a.ps1", "power\"\"shell -w hidden x"] {
         assert!(ids(RUN, hidden).contains(&"H1002"), "{hidden}: {:?}", ids(RUN, hidden));
     }
+    // (without a profile is how a script is run tidily: neither hidden nor a bypass)
+    assert!(!ids(RUN, "powershell -nop -c x").contains(&"H1002"));
     let blob = "SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQAKQA=";
     for flag in ["-e", "-en", "-enc", "-EncodedCommand", "/e", "-ec"] {
         for value in [blob.to_string(), format!("\"{blob}\"")] {

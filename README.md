@@ -119,9 +119,51 @@ On the two clean Windows hosts the rules were measured on, the same build flags 
 
 ## How the hunt decides
 
-Two engines look at each row. Static rules know what bad persistence looks like (a LOLBin fetching a URL, encoded PowerShell, a system name outside its folder, a DLL slot pointing at AppData, `ld.so.preload`, a reverse shell, a cron job from `/tmp`…) and what a stock Windows or Linux ships with. A statistical test, the one masstin's graph-hunt uses, asks how unusual the entry is among the rows of its technique, with the false-discovery rate you choose. The stronger of the two gives the state: `significant`, `candidate`, `habitual`, `baseline`. [Hunting →](docs/hunting.md)
+Every row gets three things: a state (`hunt`), a number from 0 to 100 (`hunt_score`) and the reason in words (`hunt_why`).
 
-The rules are kept honest by a corpus in the repository: 179 persistence rows in the shape attacks leave them and 124 rows of ordinary software that look a little odd. 176 of the 179 are flagged, 13 of the 124 are said to be significant, and a change to a rule that moves a row fails the tests.
+**The number says how rare the row is, not how malicious.** Ten points are ten times rarer: 10 is one clean row in ten, 20 one in a hundred, 30 one in a thousand.
+
+```
+hunt_score = the larger of    A) the rules that fired, added up
+                              B) the statistical test
+                              (never both added; 100 at most)
+```
+
+**A) The rules.** Each one reads one fact of the entry: its command, its folder, its name. What a rule is worth is measured, not chosen: how seldom its pattern shows on clean machines.
+
+| Rule | Examples | Points | State it gives |
+|---|---|---|---|
+| high | encoded PowerShell, `mshta http://…`, a system name outside its folder, a reverse shell, `ld.so.preload` | 33 on Windows, 29 on Linux when it never fired on a clean machine | `significant` |
+| medium | PowerShell with a hidden window, a remote-management tool, a cron job every minute, a script in a folder nothing is installed in | the same when it never fired; 23 to 30 when a few clean rows show it | `candidate` |
+| low | no longer on the system, a random-looking name, runs from AppData | measured the same way: 18 to 33 | none by itself on a tested row; `candidate` on a row nothing else judged |
+
+Two rules that read different facts add: a hidden PowerShell (33) that runs a script from a folder nothing is installed in (33) is 66. Rules that read the same fact count once: three rules that all say "it is in AppData" are worth the heaviest of the three.
+
+**B) The statistical test.** It needs something to compare with: a date (`--baseline`) or several hosts. Without either it is off, and everything comes from the rules. It asks four questions of a row, each against the other rows of the same technique:
+
+| Question | Weighs a lot when |
+|---|---|
+| How many entries live in this kind of folder? | it is the only service in `ProgramData` among 1,200 |
+| How many have a name of this shape? | it is the only one with a random-looking name |
+| On how many hosts is this same entry? | it is on 1 host of 40; nothing if it is on all of them |
+| Were several techniques written on this host in the same minute? | a Run value, a task and a service appear together |
+
+The four become one figure, compared with the reference rows: 13 points if one reference row in twenty is as unusual, 20 if one in a hundred, 30 if one in a thousand. With N reference rows it can never say more than "one in N + 1".
+
+**What takes a row out.** These give 0 points, whatever fired:
+
+| The entry | State |
+|---|---|
+| is on the clean reference hosts built in, or in your `--known-good` CSV | `habitual` |
+| is a stock entry of the system (and no high rule fired) | `habitual` |
+| is on several hosts of the case | `habitual` |
+| was written before `--baseline` | `baseline` |
+
+**Reading the number.** 0 to 21: like any other. 22 to 47: one strong rule. 48 to 73: two rules that read different facts. 74 and up: three or more. The decision stays yours, in `verdict`.
+
+Every rule, where each criterion comes from and what was measured: [Hunting →](docs/hunting.md)
+
+The rules are kept honest by a corpus in the repository: 184 persistence rows in the shape attacks leave them and 130 rows of ordinary software that look a little odd. 183 of the 184 are flagged, 12 of the 130 are said to be significant, and a change to a rule that moves a row fails the tests.
 
 ## Documentation
 

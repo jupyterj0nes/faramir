@@ -279,7 +279,16 @@ pub fn evaluate(events: &[Event], settings: &HuntSettings) -> (Vec<Verdict>, Hun
         // and does not speak for the state.
         let mut fired = matched[i].clone();
         fired.sort_by_key(|r| std::cmp::Reverse(r.level));
-        let counting: Vec<&'static Rule> = fired.iter().copied().filter(|r| measured::counts(r.id, row.os)).collect();
+        // A deleted value whose key is not known says only that this text was once
+        // in the registry: not in which key, nor when. When what it names is a file
+        // of an installed program or of the system (Office writes its registrations
+        // again at every update, by the hundred), being gone is no reason to read it:
+        // `H3014` keeps its clause and gives neither points nor a state.
+        let loose_of_a_program = row.technique == "deleted_registry_persistence"
+            && row.location.contains("key unknown")
+            && matches!(row.family, huntscale::paths::DirFamily::ProgramFiles | huntscale::paths::DirFamily::System32 | huntscale::paths::DirFamily::SysWow64 | huntscale::paths::DirFamily::WindowsDir | huntscale::paths::DirFamily::Bare);
+        let counting: Vec<&'static Rule> = fired.iter().copied().filter(|r| measured::counts(r.id, row.os) && !(loose_of_a_program && r.id == "H3014")).collect();
+        let loose_and_quiet = loose_of_a_program && counting.is_empty();
         // an entry a clean host carries, or the analyst's known-good CSV: its
         // rules keep their clause and add nothing
         let clean = in_kg[i].is_some();
@@ -303,7 +312,7 @@ pub fn evaluate(events: &[Event], settings: &HuntSettings) -> (Vec<Verdict>, Hun
         // copy of a per-user service, a program of Windows in its own folder.
         let system_folder = matches!(row.family, huntscale::paths::DirFamily::System32 | huntscale::paths::DirFamily::SysWow64 | huntscale::paths::DirFamily::WindowsDir);
         let gone_and_stock = row.state != State::Live && (stock[i] == Some(known_good::PER_USER_SERVICE) || stock[i] == Some(known_good::PACKAGE_LEFTOVER) || (stock[i].is_some() && system_folder)) && counting.iter().all(|r| r.id == "H3014");
-        let review_floor = (after_baseline && !vouched) || (row.state != State::Live && !clean && !gone_and_stock);
+        let review_floor = (after_baseline && !vouched) || (row.state != State::Live && !clean && !gone_and_stock && !loose_and_quiet);
         let command_speaks = by_folder[i] && counting.iter().any(|r| r.level == Level::Medium && rules::READS_THE_COMMAND.contains(&r.id));
 
         // what the statistics (and the row's state) say
@@ -376,6 +385,9 @@ pub fn evaluate(events: &[Event], settings: &HuntSettings) -> (Vec<Verdict>, Hun
         }
         if gone_and_stock {
             reasons.push(row.state.label().to_string());
+        }
+        if loose_and_quiet {
+            reasons.push(format!("{}, a value of no known key that names a file of an installed program", row.state.label()));
         }
         if review_floor {
             if row.state != State::Live {
@@ -575,6 +587,28 @@ mod tests {
         // a rule's points survive a test that finds nothing
         assert_eq!(score_for(Hunt::Significant, &e(29, true, 1.0)), 29);
         assert_eq!(score_for(Hunt::Candidate, &e(24, true, 1.0)), 24);
+    }
+
+    #[test]
+    fn a_deleted_value_of_no_known_key_is_read_for_what_it_runs_not_for_being_gone() {
+        diag::clear();
+        let loose = |cmd: &str| Event { source_file: "SOFTWARE:deleted value (Default) (key unknown)".into(), ..ev("H", "windows:persistence:deleted:deleted_registry_persistence", cmd, "") };
+        let events = vec![
+            loose("\"C:\\Program Files\\Microsoft Office\\root\\Office16\\EXCEL.EXE\" \"%1\""),
+            loose("ole32.dll"),
+            loose("C:\\Users\\Public\\upd.exe"),
+            loose("C:\\Users\\bob\\AppData\\Roaming\\x\\x.exe"),
+            // the same program in a key that is known: gone, and worth a look
+            ev("H", "windows:persistence:deleted:registry_run_key", "\"C:\\Program Files\\Vendor\\gone.exe\"", ""),
+        ];
+        let (v, _) = evaluate(&events, &HuntSettings::default());
+        for quiet in [&v[0], &v[1]] {
+            assert_eq!((quiet.hunt, quiet.score), (Hunt::NotEvaluated, 0), "{quiet:?}");
+            assert!(quiet.hunt_why().contains("a value of no known key that names a file of an installed program"), "{quiet:?}");
+        }
+        assert_eq!(v[2].hunt, Hunt::Significant, "a scratch folder speaks whatever the key was: {:?}", v[2]);
+        assert_eq!(v[3].hunt, Hunt::Candidate, "{:?}", v[3]);
+        assert_eq!(v[4].hunt, Hunt::Candidate, "{:?}", v[4]);
     }
 
     #[test]

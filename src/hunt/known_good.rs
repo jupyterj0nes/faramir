@@ -1043,6 +1043,11 @@ pub const SHIPPED_KINDS: &[&str] = &[".exe", ".dll", ".sys", ".cpl", ".ocx", ".s
 /// `\Microsoft\Windows\UpdateOrchestrator\UUS Failover Task`.
 const WINDOWS_NAMES_ALSO: &[&str] = &["failover.exe"];
 
+/// Libraries and controls Microsoft Office and the Visual Basic runtime install
+/// in the system folders: Forms 2.0 and the common controls. Not Windows', and
+/// on every machine that has Office.
+pub const OFFICE_PUTS_THERE: &[&str] = &["fm20.dll", "fm20enu.dll", "mscomctl.ocx", "mscomct2.ocx", "comdlg32.ocx", "msflxgrd.ocx", "mswinsck.ocx", "richtx32.ocx", "tabctl32.ocx"];
+
 /// Whether a clean Windows has a file of this name (given with its extension,
 /// in any case).
 pub fn windows_ships(name: &str) -> bool {
@@ -1101,7 +1106,7 @@ pub fn per_user_service_instance(row: &Row) -> bool {
 /// Windows has. A name of another kind (a script, a document), or none, is
 /// neither shipped nor not.
 pub fn name_windows_does_not_ship(row: &Row) -> bool {
-    SHIPPED_KINDS.contains(&row.image_ext.as_str()) && !windows_ships(&row.image_name)
+    SHIPPED_KINDS.contains(&row.image_ext.as_str()) && !windows_ships(&row.image_name) && !OFFICE_PUTS_THERE.contains(&row.image_name.to_lowercase().as_str())
 }
 
 /// The lines of a shell profile the parser brings because of what they do

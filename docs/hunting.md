@@ -2,6 +2,54 @@
 
 # Hunting
 
+## In short
+
+Every row gets three things: a state (`hunt`), a number from 0 to 100 (`hunt_score`) and the reason in words (`hunt_why`).
+
+**The number says how rare the row is, not how malicious.** Ten points are ten times rarer: 10 is one clean row in ten, 20 one in a hundred, 30 one in a thousand.
+
+```
+hunt_score = the larger of    A) the rules that fired, added up
+                              B) the statistical test
+                              (never both added; 100 at most)
+```
+
+**A) The rules.** Each one reads one fact of the entry: its command, its folder, its name. What a rule is worth is measured, not chosen: how seldom its pattern shows on clean machines.
+
+| Rule | Examples | Points | State it gives |
+|---|---|---|---|
+| high | encoded PowerShell, `mshta http://…`, a system name outside its folder, a reverse shell, `ld.so.preload` | 33 on Windows, 29 on Linux when it never fired on a clean machine | `significant` |
+| medium | PowerShell with a hidden window, a remote-management tool, a cron job every minute, a script in a folder nothing is installed in | the same when it never fired; 23 to 30 when a few clean rows show it | `candidate` |
+| low | no longer on the system, a random-looking name, runs from AppData | measured the same way: 18 to 33 | none by itself on a tested row; `candidate` on a row nothing else judged |
+
+Two rules that read different facts add: a hidden PowerShell (33) that runs a script from a folder nothing is installed in (33) is 66. Rules that read the same fact count once: three rules that all say "it is in AppData" are worth the heaviest of the three.
+
+**B) The statistical test.** It needs something to compare with: a date (`--baseline`) or several hosts. Without either it is off, and everything comes from the rules. It asks four questions of a row, each against the other rows of the same technique:
+
+| Question | Weighs a lot when |
+|---|---|
+| How many entries live in this kind of folder? | it is the only service in `ProgramData` among 1,200 |
+| How many have a name of this shape? | it is the only one with a random-looking name |
+| On how many hosts is this same entry? | it is on 1 host of 40; nothing if it is on all of them |
+| Were several techniques written on this host in the same minute? | a Run value, a task and a service appear together |
+
+The four become one figure, compared with the reference rows: 13 points if one reference row in twenty is as unusual, 20 if one in a hundred, 30 if one in a thousand. With N reference rows it can never say more than "one in N + 1".
+
+**What takes a row out.** These give 0 points, whatever fired:
+
+| The entry | State |
+|---|---|
+| is on the clean reference hosts built in, or in your `--known-good` CSV | `habitual` |
+| is a stock entry of the system (and no high rule fired) | `habitual` |
+| is on several hosts of the case | `habitual` |
+| was written before `--baseline` | `baseline` |
+
+**Reading the number.** 0 to 21: like any other. 22 to 47: one strong rule. 48 to 73: two rules that read different facts. 74 and up: three or more. The decision stays yours, in `verdict`.
+
+The rest of this page is the same, in full: every state, where the points of each rule come from, what was measured and what was missed.
+
+## In full
+
 Every row gets a state in `hunt`: the same column, in the same place, with the same six words masstin, caarea and allymacb write (masstin's `docs/csv-format.md`, "The same tail in caarea, faramir and allymacb"), so a case tool maps the tail once. masstin only tests; faramir also runs static rules, and the state comes from the strongest evidence: a high rule gives `significant`, a medium rule `candidate`, a low rule leaves the statistical state as it is, and when a test and a rule both speak the stronger state wins. No other word goes into the column: `suspicious` is the analyst's, in `verdict`. Highest first:
 
 | `hunt` | Meaning |
@@ -27,13 +75,30 @@ Every row gets a state in `hunt`: the same column, in the same place, with the s
 | 60 | one in a million | q = 10⁻⁶ |
 | 100 | the cap | four such rules, or q ≤ 10⁻¹⁰ |
 
-`hunt_score >= 30` keeps what is rarer than one in a thousand, in masstin's timeline and in this one alike. A row made `significant` or `candidate` by a rule carries that rule's measured points, 33 on Windows and 29 on Linux when the pattern never fired on the reference; a larger clean corpus would raise that bound; a `significant` row from the test alone starts at 13 (the default alpha) and grows with its rarity; a low rule adds 10 and leaves the state alone.
+`hunt_score >= 30` keeps what is rarer than one in a thousand, in masstin's timeline and in this one alike. A row made `significant` or `candidate` by a rule carries that rule's measured points, 33 on Windows and 29 on Linux when the pattern never fired on the reference; a larger clean corpus would raise that bound; a `significant` row from the test alone starts at 13 (the default alpha) and grows with its rarity; a low rule adds its own measured points (18 for `H3014` and 20 for `H3013` on Windows) and by itself changes no state a test or another rule gave.
 
 `hunt_why` says which spoke. A rule's clause starts with its id and level, then the title and the ATT&CK technique: `rule H1001 (high): LOLBin fetching remote content [T1218]`. The test's clause is in words, with the exact p and q: `rare among 1200 windows_service row(s) (p=0.001, q=0.025): on 1 of 40 hosts, folder: ProgramData (1 of 1200), name: hex-like name (1 of 1200)`. So are the rest: `stock Windows entry`, `in known-good CSV`, `before the baseline`, `on 40 of 40 hosts`, `written after the baseline`, `deleted`. A row that is a candidate only because one host of several has it, and that the test did not find rare, says that too: `on 1 of 6 hosts; tested, not rare among 310 windows_service row(s) (p=0.412)`. No flagged row comes without a reason. Rules first, strongest first, then the words, `; ` between. A reader that wants only the rules filters `hunt_why` on `rule `; one that wants only the statistics, on its absence. `verdict` (`suspicious`, `confirmed`, `benign`) and `notes` are the analyst's: faramir leaves them empty and `--carry-marks` brings them back from an earlier CSV of the same evidence.
 
 **Knowledge.** The rule catalogue (`src/hunt/rules.rs`, ids `H1xxx` Windows, `H2xxx` Linux, `H3xxx` both) is what Autoruns, Trawler and PersistenceSniper look for, offline and for both systems: LOLBins with URLs, encoded or hidden PowerShell, `rundll32` script hosts, system binary names outside `System32`, Winlogon Shell/Userinit changes, IFEO debuggers, DLL slots outside the system folders, scripts and executables in Temp, Public, ProgramData, AppData, the Recycle Bin or a hidden folder, double extensions, alternate data streams, network shares, offensive and tunnelling tools, remote-management and cloud-sync tools, download-and-run, reverse shells, base64 and other obfuscation, defence tampering, commands that install further persistence or change accounts, SUID and capability changes; on Linux also `ld.so.preload`, PAM bypasses, SSH forced commands, every-minute crons, daemon names outside the package tree, modprobe install hooks, APT hooks, deleted binaries still running, shell profiles that hook `sudo`, set `LD_PRELOAD` or hide history, forced browser extensions. Against it, two kinds of vouching. The **clean reference** (`src/hunt/clean/windows.csv`, `linux.csv`, written by `scripts/measure_clean.py`): every entry the two clean lab hosts of `measured.rs` carried (a Windows Server 2016 member server and a domain controller from the same image, an Ubuntu 22.04 host; 876 Windows and 764 Linux entries, the lab's own beacon and the collection's activity left out), matched by the same identity the `--known-good` CSV uses, with user names, SIDs, GUIDs, drive letters and version folders (`\Platform\4.18.26100.4-0\`) neutralised. An entry a clean machine carries is `habitual` whatever its rules say: the rules keep their clause, add no points and give no state; that is the convention of the four tools for an entry something vouches for, and it is what makes the Defender platform under `ProgramData`, the empty-on-stock slots that are not empty on Server 2016 (`hhctrl.ocx`, the `FailureCommand` placeholders) and the Defender tasks the updates delete come out `habitual` instead of `significant` and `candidate` by the dozen on a freshly installed machine. The **stock pattern lists** (`src/hunt/known_good.rs`) are weaker, opinion rather than measurement: the Run entries, services, LSA packages, SSPs, print monitors, netsh helpers and network providers Windows ships with, and the crontab lines, `cron.daily` scripts, APT hooks, udev helpers, `profile.d` scripts, autostart entries, kernel modules and cloud-image sudoers of Debian, Ubuntu and RHEL; a stock match never cancels a high rule, it stops a medium or low rule from making the row `candidate` on weak evidence. A folder of the system is stock only for a name Windows ships (below).
 
 **Measured.** With the clean reference in, the clean domain controller gives nothing (every row `habitual`), the clean member server shows only the lab's own every-minute beacon task (two rows `significant`: a hidden PowerShell script run from `Users\Public`, left out of the reference on purpose), and the clean Linux host gives one `candidate`: the lab's own `%Leadership ALL=(ALL) NOPASSWD:ALL` sudoers line, left out of the reference on purpose because it is the lab's configuration, not Ubuntu's. Measured out of sample first, with the reference taken from the member server alone, the domain controller gave one `candidate`, a deleted `Shutdown` group-policy script the DC had and the server never did. Then the domain controller was planted (`scripts/lab/plant.ps1`, undone by `cleanup.ps1`): a Run value and a RunOnce double extension from `Users\Public`, an encoded PowerShell Run value in the administrator's hive, a service under `ProgramData`, a task under `\Microsoft\Windows\RfMaint`, an IFEO debugger on `sethc.exe`, a second program in `Userinit`, a hidden-window batch in the all-users Startup folder and a WMI event consumer. Eight of the nine came out flagged, seven `significant` and the service `candidate`, nine rows in all and not one of them unplanted; the miss is the WMI event consumer, a technique faramir does not read yet (caarea sees what it launches). On the way, four emitters were found writing a label where the hunt reads the command and were fixed: Office add-ins carried `ProgID (FriendlyName) -> dll`, AeDebug's `AutoExclusionList` flags were reported as debuggers, IFEO rows lost the name of the hijacked image, and TaskCache rows carried the task's path (now the command of its XML when the Tasks folder is in the evidence; task XML files in folders under `Tasks`, where most Microsoft tasks live, were not read at all).
+
+**Read again on a workstation (December 2026).** The references are servers; a Windows 11 machine in daily use, with Office, browsers and years of installed software, showed where the catalogue spoke too loudly or said what it could not know. What changed, each with its test:
+
+| Rule | What it did | What it does now |
+|---|---|---|
+| `H3005` reverse shell | Looked for `nc -e`, `nc -c` and `-l -p` anywhere in the command: `rsync -e ssh` and `ls -l -p` matched. | netcat and telnet are read as words of the command. |
+| `H3006` encoded payload | `-enco` matched inside `ms-encodedlaunch`, the protocol the startup task of a packaged program is launched with. `-join` and `-replace` matched outside PowerShell (`consul agent -retry-join`). | A parameter starts after a space; `-join`, `-replace`, `[char]` and `replace('` count in PowerShell and script hosts only. |
+| `H1002` PowerShell hidden or bypass | Also fired on `-NoProfile` or `-NonInteractive` alone, which is how a script is run tidily. | A hidden window or an execution-policy bypass, as its title says. |
+| `H1009` script from a user-writable folder | High for any folder nothing is installed in: `D:\jobs\backup.ps1` was `significant`. | High in a folder users write to. In any other folder nothing is installed in, the new `H1027`, medium. |
+| `H1015` runs as SYSTEM from a user-writable folder | Every task was taken as the system's. | A task runs as its `<Principal>` says: the updater a program installs for one user is that user's. |
+| `H1021` one letter away from a system binary | `OSPPSVC.EXE`, Office's licensing service, is one letter away from `sppsvc.exe`. | Known by name. |
+| `H1008` DLL slot outside the system folders | A program installed for one user that serves its own COM class from `AppData\Local\Programs` (how it answers a click on its notification). | Not said; the folder still is, by `H3002`. |
+| `H1026` system folder, name Windows does not ship | The icons Windows Installer keeps under `Windows\Installer`, and the Forms and common controls Office puts in `System32`. | Neither. |
+| `H3013` random-looking name | The file a BITS job downloads, named by its server with a hash. | Only what a job runs. |
+| Deleted values of no known key | An icon (`wordicon.exe,1`), the message file of an event source and the file of a type library were rows; and every such value was a `candidate` for being gone, some 1,500 on that machine, nearly all of Office. | A resource is not a row. A value that names a file of an installed program is `not_evaluated` unless a rule speaks of what it runs: with no key and no date, being gone says nothing. In a folder users write to it is flagged as before. |
+
+One thing this did not fix: `H3002`, a low rule, is worth 33 points on Windows because the reference servers have nothing in AppData, and a workstation has. Its points need a clean workstation in the reference.
 
 ## Where the criteria come from
 

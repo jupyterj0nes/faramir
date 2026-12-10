@@ -414,6 +414,34 @@ pub(crate) fn loose_name_is_a_product_record(name: &str) -> bool {
             .any(|n| n.eq_ignore_ascii_case(name))
 }
 
+/// Whether the name of a value of no known key says it holds a resource and
+/// not a command: the file an event source takes its messages from, an icon,
+/// the file of a type library (`win32`, `win64`).
+pub(crate) fn loose_name_is_a_resource(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    ["eventmessagefile", "categorymessagefile", "parametermessagefile", "displaynamefile", "win32", "win64"].contains(&n.as_str()) || n.ends_with("icon") || n.starts_with("icon")
+}
+
+/// Whether the data of a value of no known key points at a resource inside a
+/// file: a path, a comma and a number (`C:\Windows\Installer\{..}\wordicon.exe,1`,
+/// `OUTLOOK.EXE,-9403`, `FM20.DLL, 1`). It is how an icon or a bitmap is named;
+/// nothing is started. A program given a library and an entry point
+/// (`rundll32 x.dll,1`) is a command.
+pub(crate) fn loose_value_is_a_resource(data: &str) -> bool {
+    let d = data.trim().trim_matches('"').to_lowercase();
+    let Some((file, index)) = d.rsplit_once(',') else { return false };
+    let index = index.trim();
+    let digits = index.strip_prefix('-').unwrap_or(index);
+    let file = file.trim().trim_matches('"');
+    let first = file.split_whitespace().next().unwrap_or("").rsplit('\\').next().unwrap_or("").trim_end_matches(".exe");
+    !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && [".exe", ".dll", ".ico", ".cpl", ".ocx"].iter().any(|e| file.ends_with(e))
+        && !file.contains(".exe ")
+        && !file.contains(".exe\" ")
+        && !["rundll32", "regsvr32", "cmd", "powershell", "pwsh", "mshta", "wscript", "cscript", "msiexec"].contains(&first)
+}
+
 /// The values the system reads of a persistence location that has others
 /// beside them: of `Session Manager`, what it runs at boot and not, say, the
 /// files it is to rename (`PendingFileRenameOperations`). `below` is how many
@@ -498,7 +526,7 @@ pub fn findings_for_hive(info: &HiveInfo, scan: &DeletedScan) -> Vec<Persistence
     for v in &scan.orphan_values {
         let Some(data) = &v.data else { continue };
         // (text read out of binary data is taken only where a key says what it is)
-        if v.from_binary || !loose_value_runs(data) || loose_name_is_a_product_record(&v.name) {
+        if v.from_binary || !loose_value_runs(data) || loose_name_is_a_product_record(&v.name) || loose_name_is_a_resource(&v.name) || loose_value_is_a_resource(data) {
             continue;
         }
         out!("\t[deleted value] {} = {}", v.name, data);
@@ -565,7 +593,7 @@ pub fn past_findings(info: &HiveInfo, history: &blockcarve::hive_history::Histor
                 });
             }
             // a value of no known key: as with free cells, only what looks like a command
-            None if v.fate == Fate::Gone && !read.from_binary && loose_value_runs(&data) && !loose_name_is_a_product_record(&read.name) => {
+            None if v.fate == Fate::Gone && !read.from_binary && loose_value_runs(&data) && !loose_name_is_a_product_record(&read.name) && !loose_name_is_a_resource(&read.name) && !loose_value_is_a_resource(&data) => {
                 out!("\t[deleted value] {} = {data}", read.name);
                 out.push(Persistence {
                     timestamp: String::new(),
@@ -899,5 +927,30 @@ mod location_tests {
         assert!(value_is_read(TechniqueId::BootExecute, 1, "Anything"));
         assert!(value_is_read(TechniqueId::TerminalServerPrograms, 2, "InitialProgram") && value_is_read(TechniqueId::TerminalServerPrograms, 2, "startupprograms"));
         assert!(!value_is_read(TechniqueId::TerminalServerPrograms, 1, "LastLSMInstanceID"));
+    }
+}
+
+#[cfg(test)]
+mod resource_tests {
+    use super::*;
+
+    #[test]
+    fn a_resource_inside_a_file_is_not_a_command() {
+        for data in [r"C:\WINDOWS\Installer\{90160000-000F-0000-1000-0000000FF1CE}\wordicon.exe,1", r#""C:\Program Files (x86)\Microsoft Office\root\Office16\OUTLOOK.EXE",-9403"#, r"C:\WINDOWS\SysWOW64\FM20.DLL, 1", r"%SystemRoot%\system32\shell32.dll,-21770", "imageres.dll,3"] {
+            assert!(loose_value_is_a_resource(data), "{data}");
+        }
+        for data in [r"rundll32 C:\ProgramData\x.dll,1", r"C:\Windows\System32\rundll32.exe C:\ProgramData\x.dll,1", r"C:\ProgramData\x.exe", r"C:\ProgramData\x.exe /run,1 now", r#""C:\Program Files\Vendor\app.exe" "%1""#, r"rundll32.exe shell32.dll,Control_RunDLL"] {
+            assert!(!loose_value_is_a_resource(data), "{data}");
+        }
+    }
+
+    #[test]
+    fn the_name_of_a_value_says_when_it_holds_a_resource() {
+        for name in ["EventMessageFile", "CategoryMessageFile", "ParameterMessageFile", "DisplayNameFile", "Icon", "HotIcon", "ApplicationIcon", "IconPath", "DefaultIcon", "win32", "win64"] {
+            assert!(loose_name_is_a_resource(name), "{name}");
+        }
+        for name in ["(Default)", "ImagePath", "Debugger", "Shell", "Userinit", "ServiceDll", "AppInit_DLLs", "updater"] {
+            assert!(!loose_name_is_a_resource(name), "{name}");
+        }
     }
 }

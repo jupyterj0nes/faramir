@@ -44,7 +44,7 @@ AW043	significant	H3010
 AW044	significant	H1002 H1009 H1015 H3001
 AW045	candidate	H1015 H3002
 AW046	significant	H1014 H1015 H1020 H3002
-AW047	significant	H1001 H1009
+AW047	significant	H1001 H1027
 AW048	significant	H1001
 AW049	significant	H1001 H3004 H3013
 AW050	significant	H1004 H1015 H3001
@@ -160,7 +160,7 @@ AL049	candidate	H2020 H3003
 AL050	significant	H2014
 AL051	significant	H3006
 AL052	significant	H3004
-AL053	significant	H3007
+AL053	significant	H3005 H3007
 AL054	significant	H3005
 AL055	candidate	H3011
 AL056	significant	H3007 H3010

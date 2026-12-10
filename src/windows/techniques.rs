@@ -1442,12 +1442,35 @@ fn task_xml_text(bytes: &[u8]) -> String {
     }
 }
 
+/// Who a task runs as, from the `<Principal>` of its XML: `System` for the
+/// accounts of the system and for Administrators, `User` for an account or a
+/// group of users (a SID of the machine or the domain, `Users`, `INTERACTIVE`).
+/// A task that names nobody is the system's. The `<UserId>` of a logon trigger
+/// is whose logon starts the task, not who it runs as: only `<Principals>` is read.
+pub(crate) fn task_runs_as(doc: &roxmltree::Document) -> &'static str {
+    let id = doc
+        .descendants()
+        .find(|n| matches!(n.tag_name().name(), "UserId" | "GroupId") && n.ancestors().any(|a| a.tag_name().name() == "Principals"))
+        .and_then(|n| n.text())
+        .map(|t| t.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let name = id.rsplit('\\').next().unwrap_or("");
+    let system = id.is_empty()
+        || matches!(id.as_str(), "s-1-5-18" | "s-1-5-19" | "s-1-5-20" | "s-1-5-32-544")
+        || matches!(name, "system" | "localsystem" | "local service" | "localservice" | "network service" | "networkservice" | "administrators");
+    if system {
+        "System"
+    } else {
+        "User"
+    }
+}
+
 pub fn get_scheduled_tasks(set: &mut HiveSet, source_evidence: Option<&Path>) -> Vec<Persistence> {
     out!("+ Getting scheduled tasks.");
     let technique = TechniqueId::ScheduledTasks.label();
     // the task XML files first: their command is what a TaskCache row runs
     let mut xml_rows: Vec<Persistence> = Vec::new();
-    let mut commands: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut commands: std::collections::HashMap<String, (String, &'static str)> = std::collections::HashMap::new();
     if let Some(source) = source_evidence {
         for entry in WalkDir::new(source).into_iter().flatten() {
             let path = entry.path();
@@ -1491,6 +1514,7 @@ pub fn get_scheduled_tasks(set: &mut HiveSet, source_evidence: Option<&Path>) ->
                 continue;
             }
             let all_actions = actions.join(" ; ");
+            let runs_as = task_runs_as(&doc);
             for full_cmd in actions {
             out!("\t{full_cmd}");
             // `...\Tasks\Microsoft\Windows\X\Y` is the task `\Microsoft\Windows\X\Y`
@@ -1499,14 +1523,14 @@ pub fn get_scheduled_tasks(set: &mut HiveSet, source_evidence: Option<&Path>) ->
             // the task's path is what follows the Tasks folder (the system one when it is there)
             let at = ["\\system32\\tasks\\", "\\syswow64\\tasks\\", "\\system32_tasks\\"].iter().find_map(|m| lower.find(m).map(|i| i + m.len() - 1)).or_else(|| lower.find("\\tasks\\").map(|i| i + 6));
             if let Some(i) = at {
-                commands.insert(lower[i..].to_string(), all_actions.clone());
+                commands.insert(lower[i..].to_string(), (all_actions.clone(), runs_as));
             }
             let mut p = persist(
                 file_mtime_string(path, false),
                 "Scheduled Task (XML)",
                 path.to_string_lossy().to_string(),
                 full_cmd,
-                "System",
+                runs_as,
             );
             p.origin = path.to_string_lossy().to_string();
             xml_rows.push(p);
@@ -1520,9 +1544,10 @@ pub fn get_scheduled_tasks(set: &mut HiveSet, source_evidence: Option<&Path>) ->
                 let task = task_rc.borrow();
                 if let Some(path_val) = find_value(&task, "Path").and_then(string_value) {
                     // the command of its XML when the Tasks folder is in the evidence, else the task's path
-                    let what = commands.get(&path_val.to_ascii_lowercase()).cloned().unwrap_or_else(|| path_val.clone());
+                    // (and who its XML says it runs as; without the XML, the key is the system's)
+                    let (what, runs_as) = commands.get(&path_val.to_ascii_lowercase()).cloned().unwrap_or_else(|| (path_val.clone(), root.access));
                     out!("\t{path_val} -> {what}");
-                    entries.push(persist(fmt_ts(task.timestamp()), technique, format!(r"{}\{} ({})", root.path, task.name(), path_val), what, root.access));
+                    entries.push(persist(fmt_ts(task.timestamp()), technique, format!(r"{}\{} ({})", root.path, task.name(), path_val), what, runs_as));
                 }
             }
         }
@@ -2127,4 +2152,26 @@ pub fn run_all(set: &mut HiveSet, source: &Path) -> Vec<Persistence> {
         all.extend(found);
     }
     all
+}
+
+#[cfg(test)]
+mod principal_tests {
+    use super::task_runs_as;
+
+    fn runs_as(principal: &str) -> &'static str {
+        let xml = format!(
+            r#"<?xml version="1.0"?><Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><Triggers><LogonTrigger><UserId>S-1-5-21-1-2-3-1001</UserId></LogonTrigger></Triggers><Principals><Principal id="Author">{principal}</Principal></Principals><Actions><Exec><Command>x.exe</Command></Exec></Actions></Task>"#
+        );
+        task_runs_as(&roxmltree::Document::parse(&xml).unwrap())
+    }
+
+    #[test]
+    fn a_task_runs_as_what_its_principal_says() {
+        for system in ["<UserId>S-1-5-18</UserId>", "<UserId>S-1-5-19</UserId>", "<UserId>S-1-5-20</UserId>", "<UserId>NT AUTHORITY\\SYSTEM</UserId>", "<UserId>SYSTEM</UserId>", "<GroupId>S-1-5-32-544</GroupId>", "<GroupId>BUILTIN\\Administrators</GroupId>", "<RunLevel>HighestAvailable</RunLevel>"] {
+            assert_eq!(runs_as(system), "System", "{system}");
+        }
+        for user in ["<UserId>S-1-5-21-1-2-3-1001</UserId>", "<UserId>WS01\\bob</UserId>", "<GroupId>S-1-5-32-545</GroupId>", "<GroupId>S-1-5-4</GroupId>", "<GroupId>S-1-5-11</GroupId>"] {
+            assert_eq!(runs_as(user), "User", "{user}");
+        }
+    }
 }
