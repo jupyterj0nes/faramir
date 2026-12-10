@@ -245,7 +245,7 @@ pub(crate) fn show(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
         let split = low.left() + low.width() * 0.54;
         card(ui, Rect::from_min_max(low.min, pos2(split - 9.0, low.bottom())), "lesson", theme::BORDER, appear(3.0), |ui| {
             let (simple, example) = teach::plain(&lesson);
-            caption(ui, "IN PLAIN WORDS", theme::ACCENT);
+            caption(ui, "IN SHORT", theme::ACCENT);
             said(ui, simple, 18.0, theme::TEXT);
             ui.add_space(6.0);
             caption(ui, "AN EXAMPLE", theme::GOLD);

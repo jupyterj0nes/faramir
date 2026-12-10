@@ -341,7 +341,7 @@ fn a_technique_is_explained_from_the_command_line() {
     let (code, out, err) = run(&["--explain", "windows:persistence:deleted:windows_service"]);
     assert_eq!(code, 0, "{err}");
     assert!(out.starts_with("Windows service  (T1543.003)"), "{out}");
-    for part in ["In plain words", "An example", "What it is", "Where", "How it is set", "When it runs", "What to look at", "ImagePath", "sc create"] {
+    for part in ["In short", "An example", "What it is", "Where", "How it is set", "When it runs", "What to look at", "ImagePath", "sc create"] {
         assert!(out.contains(part), "the lesson does not say {part}: {out}");
     }
     let (_, words, _) = run(&["--explain", "windows service"]);

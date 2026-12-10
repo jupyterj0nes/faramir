@@ -12,8 +12,8 @@ use crate::windows::techniques::TechniqueId;
 #[path = "teach_plain.rs"]
 mod plain_words;
 
-/// The lesson in plain words, for somebody who has never opened a registry
-/// or a unit file, and an example of it: a legitimate use and a planted one.
+/// The lesson in short, for a junior analyst who has not met the technique
+/// yet, and an example of it: a legitimate use and a planted one.
 pub fn plain(lesson: &Lesson) -> (&'static str, &'static str) {
     plain_words::PLAIN.iter().find(|p| p.0 == lesson.title).map(|p| (p.1, p.2)).unwrap_or(("", ""))
 }
@@ -1204,7 +1204,7 @@ pub fn text(lesson: &Lesson) -> String {
     }
     out.push('\n');
     let (simple, example) = plain(lesson);
-    for (name, value) in [("In plain words", simple), ("An example", example), ("What it is", lesson.what), ("Where", lesson.place), ("How it is set", lesson.set), ("When it runs", lesson.runs), ("What to look at", lesson.look)] {
+    for (name, value) in [("In short", simple), ("An example", example), ("What it is", lesson.what), ("Where", lesson.place), ("How it is set", lesson.set), ("When it runs", lesson.runs), ("What to look at", lesson.look)] {
         out.push_str(&format!("\n{name}\n  {value}\n"));
     }
     out
@@ -1273,8 +1273,8 @@ mod tests {
         }
     }
 
-    /// Every lesson is also told in plain words and has an example, and
-    /// nothing is told in plain words that is not a lesson.
+    /// Every lesson is also told in short and has an example, and
+    /// nothing is told in short that is not a lesson.
     #[test]
     fn every_lesson_is_told_in_plain_words_with_an_example() {
         let mut lessons: Vec<Lesson> = TechniqueId::ALL.iter().map(|t| windows(*t)).collect();
@@ -1282,14 +1282,14 @@ mod tests {
         lessons.push(UNKNOWN);
         for lesson in &lessons {
             let (simple, example) = plain(lesson);
-            assert!(simple.len() > 40, "{}: not told in plain words", lesson.title);
+            assert!(simple.len() > 40, "{}: not told in short", lesson.title);
             assert!(example.len() > 40, "{}: no example", lesson.title);
             for text in [simple, example] {
                 assert!(!text.contains("  ") && text.trim() == text && text.ends_with(['.', '"']), "{}: {text:?}", lesson.title);
             }
         }
         for (title, _, _) in plain_words::PLAIN {
-            assert!(lessons.iter().any(|l| l.title == *title), "{title} is told in plain words and is no lesson");
+            assert!(lessons.iter().any(|l| l.title == *title), "{title} is told in short and is no lesson");
             assert_eq!(plain_words::PLAIN.iter().filter(|p| p.0 == *title).count(), 1, "{title} is told twice");
         }
     }
@@ -1311,10 +1311,10 @@ mod tests {
         }
         let t = text(&windows(TechniqueId::WindowsServices));
         assert!(t.starts_with("Windows service  (T1543.003)\n"), "{t}");
-        for part in ["In plain words", "An example", "What it is", "Where", "How it is set", "When it runs", "What to look at"] {
+        for part in ["In short", "An example", "What it is", "Where", "How it is set", "When it runs", "What to look at"] {
             assert!(t.contains(&format!("\n{part}\n  ")), "{part}");
         }
-        assert!(t.find("In plain words").unwrap() < t.find("What it is").unwrap(), "the plain words come first");
+        assert!(t.find("In short").unwrap() < t.find("What it is").unwrap(), "the short telling comes first");
         let names = all();
         assert!(names.len() >= 73 + 40);
         for (name, _) in &names {
