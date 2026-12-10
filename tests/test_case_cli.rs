@@ -337,6 +337,43 @@ fn a_row_badly_named_to_the_window_is_refused() {
 /// gives it or in words, with nothing read; a name no technique has is
 /// refused under its own code, with where the names are.
 #[test]
+fn an_entry_is_removed_from_this_machine_only_when_it_is_of_it_and_can_be() {
+    let d = TempDir::new("liveremove");
+    let case = d.join("c.faramir");
+    let here = faramir::live::machine_name();
+    let header = "timestamp,computer,artifact,event_id,state,target_username,confidence,processname,recovered_from,subject_username,reserved_3,pid,commandline,source_file,hunt,hunt_score,hunt_why,verdict,notes";
+    let line = |host: &str, artifact: &str, source: &str| format!("2026-01-01 00:00:00,{host},{artifact},0,live,System,,x.exe,,System,,0,x.exe,{source},,,,,");
+    let rows = [
+        line("another-host", "windows:persistence:registry_run_key", "partition_0\\config\\SOFTWARE"),
+        line(&here, "windows:persistence:winlogon_userinit_property", "partition_0\\config\\SOFTWARE:Microsoft\\Windows NT\\CurrentVersion\\Winlogon\\Userinit"),
+        line(&here, "windows:persistence:deleted:windows_service", "partition_0\\config\\SYSTEM:deleted key x"),
+        line(&here, "windows:persistence:scheduled_task__xml_", "partition_0\\System32_Tasks\\faramir-test-no-such-task"),
+    ];
+    d.write("c.csv", format!("{header}\n{}\n", rows.join("\n")).as_bytes());
+    d.write("c.faramir", br#"{"faramir_case":1,"name":"c","timeline":"c.csv"}"#);
+    let ask = |row: &str, yes: bool| {
+        let mut a = vec!["--case", case.to_str().unwrap(), "--live-remove", row];
+        if yes {
+            a.push("--yes");
+        }
+        run(&a)
+    };
+    let unsupported = !cfg!(windows);
+    for (row, says) in [("1", "only what --live read on this machine"), ("2", "does not remove"), ("3", "nothing to remove"), ("4", "not there now"), ("9", "has no row 9"), ("0", "has no row 0")] {
+        for yes in [false, true] {
+            let (code, out, err) = ask(row, yes);
+            assert_eq!(code, 1, "row {row}: {out} {err}");
+            let other_system = unsupported && !["1", "9", "0"].contains(&row);
+            assert!(err.contains(if other_system { "ERR_LIVE_UNSUPPORTED" } else { "ERR_LIVE_REMOVE_REFUSED" }), "row {row}: {err}");
+            assert!(other_system || err.contains(says), "row {row}: {err}");
+        }
+    }
+    // --yes is of --live-remove, and --live-remove of a case
+    assert_eq!(run(&["--yes"]).0, 2);
+    assert_eq!(run(&["--live-remove", "1"]).0, 2);
+}
+
+#[test]
 fn this_machine_is_not_read_without_administrator_rights() {
     if faramir::live::is_elevated() {
         return; // (elevated, it would read the machine: not what a test does)

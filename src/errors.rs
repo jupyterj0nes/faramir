@@ -350,6 +350,10 @@ pub enum FaramirError {
     LiveNotElevated(String),
     /// Windows made no shadow copy of the system drive, or it could not be read (9003)
     LiveSnapshotFailed(String),
+    /// An entry faramir does not remove itself, or that is not on the system (any more) as the row has it (9004)
+    LiveRemoveRefused(String),
+    /// A step of a removal failed (9005)
+    LiveRemoveFailed(String),
     /// A `--known-good` CSV could not be opened (7003)
     HuntKnownGoodOpenFailed(String),
     /// A `--known-good` row could not be parsed and was skipped (7004)
@@ -541,6 +545,8 @@ impl FaramirError {
             Self::LiveUnsupported(_) => "ERR_LIVE_UNSUPPORTED",
             Self::LiveNotElevated(_) => "ERR_LIVE_NOT_ELEVATED",
             Self::LiveSnapshotFailed(_) => "ERR_LIVE_SNAPSHOT",
+            Self::LiveRemoveRefused(_) => "ERR_LIVE_REMOVE_REFUSED",
+            Self::LiveRemoveFailed(_) => "ERR_LIVE_REMOVE_FAILED",
             Self::HuntKnownGoodOpenFailed(_) => "ERR_HUNT_KNOWN_GOOD_OPEN",
             Self::HuntKnownGoodRowSkipped(_) => "ERR_HUNT_KNOWN_GOOD_ROW_SKIPPED",
             Self::HuntKnownGoodLoaded(_) => "ERR_HUNT_KNOWN_GOOD_LOADED",
@@ -720,6 +726,8 @@ impl FaramirError {
             Self::LiveUnsupported(_) => 9001,
             Self::LiveNotElevated(_) => 9002,
             Self::LiveSnapshotFailed(_) => 9003,
+            Self::LiveRemoveRefused(_) => 9004,
+            Self::LiveRemoveFailed(_) => 9005,
             Self::HuntKnownGoodOpenFailed(_) => 7003,
             Self::HuntKnownGoodRowSkipped(_) => 7004,
             Self::HuntKnownGoodLoaded(_) => 7005,
@@ -990,6 +998,8 @@ impl FaramirError {
             | Self::LiveUnsupported(s)
             | Self::LiveNotElevated(s)
             | Self::LiveSnapshotFailed(s)
+            | Self::LiveRemoveRefused(s)
+            | Self::LiveRemoveFailed(s)
             | Self::HuntKnownGoodOpenFailed(s)
             | Self::HuntKnownGoodRowSkipped(s)
             | Self::HuntKnownGoodLoaded(s)
@@ -1165,6 +1175,8 @@ impl FaramirError {
             Self::LiveUnsupported(e()),
             Self::LiveNotElevated(e()),
             Self::LiveSnapshotFailed(e()),
+            Self::LiveRemoveRefused(e()),
+            Self::LiveRemoveFailed(e()),
             Self::HuntKnownGoodOpenFailed(e()),
             Self::HuntKnownGoodRowSkipped(e()),
             Self::HuntKnownGoodLoaded(e()),
@@ -1346,6 +1358,8 @@ impl fmt::Display for FaramirError {
             Self::LiveUnsupported(s) => write!(f, "This machine cannot be read while it runs: {}", s),
             Self::LiveNotElevated(s) => write!(f, "Administrator rights are needed: {}", s),
             Self::LiveSnapshotFailed(s) => write!(f, "No shadow copy of this machine: {}", s),
+            Self::LiveRemoveRefused(s) => write!(f, "Not removed: {}", s),
+            Self::LiveRemoveFailed(s) => write!(f, "The removal failed: {}", s),
             Self::HuntKnownGoodOpenFailed(s) => write!(f, "Cannot open known-good CSV: {}", s),
             Self::HuntKnownGoodRowSkipped(s) => write!(f, "Known-good row skipped: {}", s),
             Self::HuntKnownGoodLoaded(s) => write!(f, "Known-good entries loaded: {}", s),

@@ -119,6 +119,36 @@ A running Windows keeps its registry open, and nobody else may read it. So faram
 
 It needs administrator rights, because a shadow copy does. From the command line without them: `ERR_LIVE_NOT_ELEVATED` (9002). The window asks for them: Windows shows its prompt, and the window opens again reading. Windows refusing the copy (the service disabled, no room on the drive) is `ERR_LIVE_SNAPSHOT` (9003). On another system, `ERR_LIVE_UNSUPPORTED` (9001): on Linux, run faramir as root on the file system itself, `sudo faramir -d / -o timeline.csv`.
 
+### Removing an entry from this machine
+
+A row that `--live` read on this machine can be removed from it, as a right click in Autoruns does. In the window: right click on the row, **Remove from this computer…**. From the command line, by the number of the row in the timeline of the case (1 is the first row under the header):
+
+```
+faramir --case office --live-remove 212          (prints the plan; nothing is changed)
+faramir --case office --live-remove 212 --yes    (does it)
+```
+
+faramir first finds the entry on the system as it is **now**, and says what it would do, step by step, each step the command an administrator would type:
+
+```
+Remove: the value Updater, which runs C:\Users\Public\u.exe
+Found at: HKU\S-1-5-21-…-1001\SOFTWARE\Microsoft\Windows\CurrentVersion\Run\Updater
+
+Steps:
+  1. reg export "HKU\S-1-5-21-…-1001\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" "…\removed\20261210-104000-registry_run_key\key.reg" /y /reg:64      (a copy, before anything is removed)
+  2. reg delete "HKU\S-1-5-21-…-1001\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" /v "Updater" /f /reg:64
+
+To put it back: double-click …\key.reg (or `reg import`)
+```
+
+Three rules keep it safe:
+
+- **Found exactly once, now.** A Run value is looked for by what it runs; a key, a task, a service or a file by its name. If it is not there any more, or two entries match, nothing is planned (`ERR_LIVE_REMOVE_REFUSED`, 9004).
+- **Copied first.** The key is exported to a `.reg` file, the XML of the task is copied, the Startup file is moved (not deleted) into `%LOCALAPPDATA%\faramir\live\removed\<date>-<technique>`, with the plan beside it. The plan says how to put it back. A step that fails stops the rest (`ERR_LIVE_REMOVE_FAILED`, 9005).
+- **Only what cannot break Windows.** faramir removes values of the Run, RunOnce and policy Run keys; files of the Startup folders; scheduled tasks; services that are not drivers; and the key or value of App Paths, Active Setup, COM hijacks and TreatAs, netsh helpers, Office Test, shell extensions, ShellServiceObjectDelayLoad, service failure commands, telemetry commands, Disk Cleanup handlers, shim databases, Group Policy extensions, Image File Execution Options, silent process exit, Command Processor AutoRun and the logon script. What can leave Windows unable to start or to log on when removed wrong (Winlogon Userinit and Shell, BootExecute, LSA, AppInit, drivers, providers) is refused, with where it is, and left to a person. So are, for now, the kinds that are not one key, task or file: browser extensions, BITS jobs, WMI subscriptions.
+
+Entries under HKLM, tasks and services need administrator rights. The registry of a user who is not logged on is not loaded, and is not touched. The row stays in the timeline, with a note saying when it was removed and where the copies are, until the machine is read again.
+
 In a case, this machine is read again each time `--live` is given: it is not what it was. What needs the raw disk is not in a live reading (the deleted files of the volume, `--carve`); the registry entries that were deleted are, since the hives hold them.
 
 ## What a run takes from the machine

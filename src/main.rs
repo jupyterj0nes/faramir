@@ -385,6 +385,10 @@ struct Args {
     #[arg(long = "ui-select", value_name = "N", help_heading = "Window")]
     ui_select: Option<usize>,
 
+    /// With --ui and --ui-select: open asking about the removal of the selected row from this machine, as its right-click entry "Remove from this computer" does. The plan is shown (or why there is none); nothing is removed until the button is pressed
+    #[arg(long = "ui-removal", requires = "ui_select", help_heading = "Window")]
+    ui_removal: bool,
+
     /// With --ui: open with the options of the case shown
     #[arg(long = "ui-options", help_heading = "Window")]
     ui_options: bool,
@@ -425,8 +429,41 @@ struct Args {
     #[arg(long = "live", conflicts_with_all = ["ui_timeline", "carve", "carve_unallocated"], help_heading = "This machine")]
     live: bool,
 
+    /// Remove one persistence entry from this machine, as a right click in Autoruns does: ROW is the number of its row in the timeline of the case (1 is the first row under the header), a row --live read on this machine. Without --yes nothing is done: faramir finds the entry on the running system and prints the plan, step by step, each step the command an administrator would type (first a copy of what is about to go: a .reg export of the key, the XML of the task, the file itself; then the removal) and how to put it back. With --yes it does it, stopping at the first step that fails. The copies and the plan are kept under %LOCALAPPDATA%\faramir\live\removed. faramir removes: values of the Run, RunOnce and policy Run keys; files of the Startup folders; scheduled tasks; services that are not drivers; and the key or value of App Paths, Active Setup, COM hijacks and TreatAs, netsh helpers, Office Test, shell extensions, ShellServiceObjectDelayLoad, service failure commands, telemetry commands, Disk Cleanup handlers, shim databases, Group Policy extensions, Image File Execution Options, silent process exit, Command Processor AutoRun and the logon script. What can leave Windows unable to start or to log on when removed wrong (Winlogon, BootExecute, LSA, AppInit, drivers, providers...) is refused, with where it is. An entry that is not found exactly once on the system as it is now is refused too (ERR_LIVE_REMOVE_REFUSED, 9004); a step that fails is ERR_LIVE_REMOVE_FAILED (9005). Entries under HKLM, tasks and services need administrator rights
+    #[arg(long = "live-remove", value_name = "ROW", requires = "case", conflicts_with_all = ["ui", "live"], help_heading = "This machine")]
+    live_remove: Option<usize>,
+
+    /// With --live-remove: do it. Without, the plan is printed and nothing is changed
+    #[arg(long = "yes", requires = "live_remove", help_heading = "This machine")]
+    yes: bool,
+
     #[arg(default_value = "all")]
     action: Action,
+}
+
+/// `--live-remove ROW`: the plan of the removal, and with `--yes` the removal.
+fn live_remove(case: &Path, number: usize, yes: bool) -> Result<(), faramir::errors::FaramirError> {
+    use faramir::errors::FaramirError;
+    let case_path = faramir::case::Case::file_for(case);
+    let timeline = faramir::case::Case::load(&case_path)?.timeline_path(&case_path);
+    let mut reader = csv::Reader::from_path(&timeline).map_err(|e| FaramirError::LiveRemoveRefused(format!("the timeline of the case could not be read ({}): {e}", timeline.display())))?;
+    let headers = reader.headers().map_err(|e| FaramirError::LiveRemoveRefused(format!("{}: {e}", timeline.display())))?.clone();
+    let column = |name: &str| headers.iter().position(|h| h == name);
+    let record = number.checked_sub(1).and_then(|n| reader.records().nth(n)).and_then(Result::ok).ok_or_else(|| FaramirError::LiveRemoveRefused(format!("the timeline has no row {number} (1 is the first row under the header)")))?;
+    let field = |name: &str| column(name).and_then(|i| record.get(i)).unwrap_or("");
+    let here = faramir::live::machine_name();
+    if !field("computer").eq_ignore_ascii_case(&here) {
+        return Err(FaramirError::LiveRemoveRefused(format!("row {number} is of {}, and this machine is {here}: only what --live read on this machine is removed from it", field("computer"))));
+    }
+    let plan = faramir::remove::plan_here(faramir::remove::Row { artifact: field("artifact"), source: field("source_file"), command: field("commandline") })?;
+    print!("{}", plan.text());
+    if !yes {
+        println!("\nNothing was done. Add --yes to do it.");
+        return Ok(());
+    }
+    let done = faramir::remove::carry_out(&plan)?;
+    println!("\nDone, {} step(s). Read this machine again (--live) to see it as it is now.", done.len());
+    Ok(())
 }
 
 /// `--live` from the command line: what faramir reads of this machine is
@@ -1364,6 +1401,14 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    if let Some(number) = args.live_remove {
+        if let Err(e) = live_remove(args.case.as_ref().expect("--live-remove requires --case"), number, args.yes) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
     // this machine: the window asks Windows for administrator rights and opens again with them;
     // from the command line what is read of it is copied here, and read as evidence
     if args.live {
@@ -1425,6 +1470,7 @@ fn main() -> Result<()> {
                 search: args.ui_search.clone(),
                 flagged: args.ui_flagged,
                 select: args.ui_select,
+                removal: args.ui_removal,
                 options: args.ui_options,
                 notes: args.ui_notes,
                 about: args.ui_about,

@@ -6,7 +6,8 @@
 
 - **`--live`** reads the Windows faramir is running on. It asks Windows for a Volume Shadow Copy of the system drive, copies out of it what it takes out of a disk image (registry, tasks, Startup folders, logs, WMI, BITS, browser profiles), removes the shadow copy and reads its copy: nothing on the drive is changed. With `-o`, with `--case` (read again each time) and with `--ui`.
 - **This computer**, in the window: the same. Without administrator rights the window starts again asking Windows for them.
-- New errors: `ERR_LIVE_UNSUPPORTED` (9001), `ERR_LIVE_NOT_ELEVATED` (9002), `ERR_LIVE_SNAPSHOT` (9003).
+- **Remove from this computer…**, a right click on a row read live, and `--live-remove ROW [--yes]`: the entry is found on the running system, the plan is shown step by step as commands (a copy first: a `.reg` export, the task's XML, the file moved), and only then done. Run values, Startup files, tasks, services that are not drivers and a set of registry kinds; what can stop Windows from starting is refused (`src/remove.rs`).
+- New errors: `ERR_LIVE_UNSUPPORTED` (9001), `ERR_LIVE_NOT_ELEVATED` (9002), `ERR_LIVE_SNAPSHOT` (9003), `ERR_LIVE_REMOVE_REFUSED` (9004), `ERR_LIVE_REMOVE_FAILED` (9005).
 
 ### Every technique explained, and a presentation that tells the case
 

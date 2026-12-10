@@ -14,5 +14,6 @@ pub mod resources;
 pub mod progress;
 pub mod teach;
 pub mod live;
+pub mod remove;
 #[cfg(feature = "ui")]
 pub mod ui;

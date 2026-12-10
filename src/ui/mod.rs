@@ -67,6 +67,8 @@ pub struct StartOptions {
     pub filter: Option<Filter>,
     /// The row selected (its place among the rows shown).
     pub select: Option<usize>,
+    /// Ask about the removal of the selected row as the window opens.
+    pub removal: bool,
     /// Open the options of the case.
     pub options: bool,
     /// Open the notes of the case.
@@ -95,6 +97,17 @@ pub struct StartOptions {
     pub on_cpu: bool,
     /// Asked on the command line: what moves is on even when drawn by the CPU.
     pub motion: bool,
+}
+
+/// An entry of this machine being removed: the plan found for it (or why
+/// there is none), and once it was done, how it went.
+pub(crate) struct Removal {
+    pub row: u32,
+    pub title: String,
+    pub plan: Result<crate::remove::Plan, String>,
+    pub done: Option<Result<Vec<String>, String>>,
+    /// Whether the window has administrator rights.
+    pub elevated: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,6 +185,11 @@ pub(crate) enum Action {
     ClearFilter,
     Select(Option<u32>),
     Mark(u32, String, String),
+    /// Find the entry of this row on this machine and show what removing it takes.
+    AskRemoval(u32),
+    /// Do the removal that is shown.
+    DoRemoval,
+    CloseRemoval,
     Show(View),
     Reveal,
     ToggleEffects,
@@ -261,6 +279,8 @@ pub struct App {
     pub(crate) opt_known_good: String,
     pub(crate) opt_error: String,
     pub(crate) confirm_remove: Option<String>,
+    /// The removal of an entry from this machine that is being asked about.
+    pub(crate) removal: Option<Removal>,
     pub(crate) effects: bool,
     pub(crate) time: f64,
     /// When the rows shown last changed: the charts open from there.
@@ -303,6 +323,7 @@ pub struct App {
     shot_asked: bool,
     shot_done: Arc<AtomicBool>,
     start_select: Option<usize>,
+    start_removal: bool,
 }
 
 impl App {
@@ -361,6 +382,7 @@ impl App {
             opt_known_good: String::new(),
             opt_error: String::new(),
             confirm_remove: None,
+            removal: None,
             effects: !start.still && (!start.on_cpu || start.motion),
             time: 0.0,
             grown_from: 0.0,
@@ -391,6 +413,7 @@ impl App {
             shot_asked: false,
             shot_done: Arc::new(AtomicBool::new(false)),
             start_select: start.select,
+            start_removal: start.removal,
         };
         if let Some(s) = start.search {
             app.filter.text = s;
@@ -1102,6 +1125,31 @@ impl App {
                     }
                 }
             }
+            Action::AskRemoval(row) => {
+                use data::col;
+                if let Some(r) = self.timeline.rows.get(row as usize) {
+                    let plan = crate::remove::plan_here(crate::remove::Row { artifact: &r.cols[col::ARTIFACT], source: &r.cols[col::SOURCE], command: &r.cols[col::COMMAND] }).map_err(|e| e.to_string());
+                    self.removal = Some(Removal { row, title: r.technique.clone(), plan, done: None, elevated: crate::live::is_elevated() });
+                }
+            }
+            Action::CloseRemoval => self.removal = None,
+            Action::DoRemoval => {
+                let Some(rem) = self.removal.as_mut().filter(|r| r.done.is_none()) else { return };
+                use data::col;
+                let Ok(plan) = rem.plan.clone() else { return };
+                let done = crate::remove::carry_out(&plan).map_err(|e| e.to_string());
+                let (row, ok) = (rem.row, done.is_ok());
+                rem.done = Some(done);
+                if ok {
+                    // the row says it: it stays in the timeline until the machine is read again
+                    if let Some(r) = self.timeline.rows.get(row as usize) {
+                        let said = format!("Removed from this machine on {} (copies in {})", chrono::Local::now().format("%Y-%m-%d %H:%M"), plan.backup.display());
+                        let notes = if r.cols[col::NOTES].is_empty() { said } else { format!("{} | {said}", r.cols[col::NOTES]) };
+                        let verdict = r.cols[col::VERDICT].clone();
+                        self.do_action(Action::Mark(row, verdict, notes), ctx);
+                    }
+                }
+            }
             Action::Mark(row, verdict, notes) => {
                 if self.busy() {
                     self.say("a run is writing the timeline: mark the row when it ends", theme::AMBER);
@@ -1362,6 +1410,9 @@ impl App {
         if let Some(n) = self.start_select.take() {
             if let Some(&row) = self.shown.get(n) {
                 actions.push(Action::Select(Some(row)));
+                if std::mem::take(&mut self.start_removal) {
+                    actions.push(Action::AskRemoval(row));
+                }
                 self.scroll_to = Some(n);
             }
         }
@@ -1400,6 +1451,9 @@ impl App {
         });
         if self.options_open {
             views::options(self, &ctx, &mut actions);
+        }
+        if self.removal.is_some() {
+            views::removal(self, &ctx, &mut actions);
         }
         if self.notes_open {
             views::notes(self, &ctx, &mut actions);

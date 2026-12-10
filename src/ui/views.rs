@@ -82,6 +82,7 @@ fn chip(ui: &mut Ui, text: &str, on: bool, color: Color32) -> bool {
 // ───────────────────────────── the bar at the top ─────────────────────────────
 
 const THIS_MACHINE_HINT: &str = "Reads the persistence of this computer as it is now, as Autoruns does. Windows keeps its registry open while it runs, so faramir asks it for a shadow copy of the system drive, reads that and removes it: nothing on the drive changes. It needs administrator rights: if the window does not have them, Windows asks, and the window opens again reading.";
+const REMOVE_HINT: &str = "Removes this entry from the computer the window runs on, as a right click in Autoruns does. faramir first finds it on the system as it is now and shows what it would do, step by step; nothing is done until you say so. What is removed is copied first, and the plan says how to put it back.";
 const PRESENT_HINT: &str = "The rows told one by one, for somebody who has not seen them: when each entry runs, where it is set and what it runs, what the technique is and how it is configured, and what this host has. It tells the rows shown when they are a choice (up to 200), and what the hunt flagged otherwise. F5 starts it, the arrows go through it, Esc leaves.";
 
 const AGENT_HINT: &str = "On to agentc00pr, the case workbench of the family: this timeline into a case of it, next to what the other tools say of the same evidence. A row is taken there from its detail, the rows shown from the bar over the table.";
@@ -1234,6 +1235,14 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                     actions.push(Action::Pick(Pick::WithoutTechnique(r.technique.clone())));
                     ui.close();
                 }
+                // an entry that is on this machine now can be removed from it
+                if cfg!(windows) && r.cols[col::STATE] == "live" && r.cols[col::ARTIFACT].starts_with("windows:") && r.cols[col::HOST].eq_ignore_ascii_case(&crate::live::machine_name()) {
+                    ui.separator();
+                    if ui.button(RichText::new("Remove from this computer…").color(theme::EMBER)).on_hover_text(REMOVE_HINT).clicked() {
+                        actions.push(Action::AskRemoval(index));
+                        ui.close();
+                    }
+                }
                 ui.separator();
                 for v in data::VERDICTS {
                     let on = r.cols[col::VERDICT] == v;
@@ -1486,6 +1495,84 @@ pub(super) fn notes(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action
     });
     if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         app.notes_open = false;
+    }
+}
+
+/// The removal of one entry from this machine: what was found and what would
+/// be done, step by step; then, once done, how it went.
+pub(super) fn removal(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action>) {
+    let Some(rem) = app.removal.as_ref() else { return };
+    let mut close = false;
+    let frame = egui::Frame::new().fill(theme::CARD).corner_radius(16).inner_margin(egui::Margin::symmetric(26, 22)).stroke(Stroke::new(1.0, tint(theme::EMBER, 0.55)));
+    egui::Modal::new(egui::Id::unique("removal")).backdrop_color(Color32::from_black_alpha(160)).frame(frame).show(ctx, |ui| {
+        ui.set_width(760.0);
+        let said = |ui: &mut Ui, text: &str, size: f32, color: Color32| {
+            ui.add(egui::Label::new(RichText::new(text).font(theme::font(size)).color(color)).wrap());
+        };
+        let caption = |ui: &mut Ui, text: &str| {
+            ui.add_space(8.0);
+            ui.label(RichText::new(text).font(theme::font(10.5)).color(theme::DIM));
+        };
+        ui.label(RichText::new("Remove from this computer").font(theme::font(20.0)).color(theme::TEXT).strong());
+        ui.label(RichText::new(&rem.title).font(theme::font(12.0)).color(theme::DIM));
+        match &rem.plan {
+            Err(why) => {
+                ui.add_space(10.0);
+                said(ui, why, 13.5, theme::AMBER);
+                ui.add_space(4.0);
+                said(ui, "Nothing was changed.", 12.5, theme::DIM);
+            }
+            Ok(plan) => {
+                caption(ui, "WHAT");
+                said(ui, &plan.what, 14.0, theme::TEXT);
+                caption(ui, "FOUND ON THIS COMPUTER AT");
+                ui.add(egui::Label::new(RichText::new(&plan.place).font(theme::mono(12.0)).color(theme::SILVER)).wrap());
+                caption(ui, "WHAT WILL BE DONE, IN THIS ORDER");
+                for (i, step) in plan.steps.iter().enumerate() {
+                    let color = if step.changes() { theme::EMBER } else { theme::SILVER };
+                    ui.add(egui::Label::new(RichText::new(format!("{}. {}", i + 1, step.command_line())).font(theme::mono(11.5)).color(color)).wrap());
+                    if !step.changes() {
+                        said(ui, "    a copy, before anything is removed", 11.0, theme::DIM);
+                    }
+                }
+                caption(ui, "TO PUT IT BACK");
+                said(ui, &plan.undo, 12.5, theme::SILVER);
+                said(ui, &format!("The copies and this plan are kept in {}", plan.backup.display()), 11.5, theme::DIM);
+                match &rem.done {
+                    None => {
+                        ui.add_space(8.0);
+                        if !rem.elevated {
+                            said(ui, "This window has no administrator rights: Windows will refuse the steps that need them (anything outside your own user). Open this computer with the button This computer to have them.", 12.5, theme::AMBER);
+                        }
+                        said(ui, "Make sure this is not something Windows or a program you use needs. The row stays in the timeline, with a note, until this computer is read again.", 12.5, theme::AMBER);
+                    }
+                    Some(Ok(steps)) => {
+                        ui.add_space(10.0);
+                        said(ui, &format!("Removed: {} step(s) done. Read this computer again to see it as it is now.", steps.len()), 14.0, theme::ACCENT);
+                    }
+                    Some(Err(why)) => {
+                        ui.add_space(10.0);
+                        said(ui, why, 13.5, theme::EMBER);
+                    }
+                }
+            }
+        }
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            if rem.plan.is_ok() && rem.done.is_none() {
+                if ui.add(egui::Button::new(RichText::new("Remove it").color(Color32::WHITE).strong()).fill(tint(theme::EMBER, 0.75)).corner_radius(8).min_size(vec2(110.0, 30.0))).clicked() {
+                    actions.push(Action::DoRemoval);
+                }
+                if ghost(ui, "Cancel").clicked() {
+                    close = true;
+                }
+            } else if ghost(ui, "Close").clicked() {
+                close = true;
+            }
+        });
+    });
+    if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        actions.push(Action::CloseRemoval);
     }
 }
 
