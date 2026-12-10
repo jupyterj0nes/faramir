@@ -105,6 +105,10 @@ pub(crate) struct Removal {
     pub row: u32,
     pub title: String,
     pub plan: Result<crate::remove::Plan, String>,
+    /// What this kind of persistence is, in short (the lesson of the technique).
+    pub about: String,
+    /// The commands are shown (they are there for who wants to see them).
+    pub commands: bool,
     pub done: Option<Result<Vec<String>, String>>,
     /// Whether the window has administrator rights.
     pub elevated: bool,
@@ -190,6 +194,8 @@ pub(crate) enum Action {
     /// Do the removal that is shown.
     DoRemoval,
     CloseRemoval,
+    /// Show a folder in the file manager.
+    OpenFolder(PathBuf),
     Show(View),
     Reveal,
     ToggleEffects,
@@ -1128,16 +1134,25 @@ impl App {
             Action::AskRemoval(row) => {
                 use data::col;
                 if let Some(r) = self.timeline.rows.get(row as usize) {
-                    let plan = crate::remove::plan_here(crate::remove::Row { artifact: &r.cols[col::ARTIFACT], source: &r.cols[col::SOURCE], command: &r.cols[col::COMMAND] }).map_err(|e| e.to_string());
-                    self.removal = Some(Removal { row, title: r.technique.clone(), plan, done: None, elevated: crate::live::is_elevated() });
+                    let plan = crate::remove::plan_here(crate::remove::Row { artifact: &r.cols[col::ARTIFACT], source: &r.cols[col::SOURCE], command: &r.cols[col::COMMAND] }).map_err(|e| e.detail().to_string());
+                    self.removal = Some(Removal { row, title: r.technique.clone(), plan, about: crate::teach::find(&r.cols[col::ARTIFACT]).map(|l| crate::teach::plain(&l).0.to_string()).unwrap_or_default(), commands: false, done: None, elevated: crate::live::is_elevated() });
                 }
             }
             Action::CloseRemoval => self.removal = None,
+            Action::OpenFolder(folder) => {
+                #[cfg(windows)]
+                if folder.is_dir() {
+                    let explorer = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("explorer.exe");
+                    let _ = std::process::Command::new(explorer).arg(&folder).spawn();
+                }
+                #[cfg(not(windows))]
+                let _ = folder;
+            }
             Action::DoRemoval => {
                 let Some(rem) = self.removal.as_mut().filter(|r| r.done.is_none()) else { return };
                 use data::col;
                 let Ok(plan) = rem.plan.clone() else { return };
-                let done = crate::remove::carry_out(&plan).map_err(|e| e.to_string());
+                let done = crate::remove::carry_out(&plan).map_err(|e| e.detail().to_string());
                 let (row, ok) = (rem.row, done.is_ok());
                 rem.done = Some(done);
                 if ok {

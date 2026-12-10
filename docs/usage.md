@@ -138,7 +138,7 @@ Steps:
   1. reg export "HKU\S-1-5-21-…-1001\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" "…\removed\20261210-104000-registry_run_key\key.reg" /y /reg:64      (a copy, before anything is removed)
   2. reg delete "HKU\S-1-5-21-…-1001\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" /v "Updater" /f /reg:64
 
-To put it back: double-click …\key.reg (or `reg import`)
+To put it back: reg import "…\key.reg"
 ```
 
 Three rules keep it safe:

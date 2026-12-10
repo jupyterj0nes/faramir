@@ -82,7 +82,7 @@ fn chip(ui: &mut Ui, text: &str, on: bool, color: Color32) -> bool {
 // ───────────────────────────── the bar at the top ─────────────────────────────
 
 const THIS_MACHINE_HINT: &str = "Reads the persistence of this computer as it is now, as Autoruns does. Windows keeps its registry open while it runs, so faramir asks it for a shadow copy of the system drive, reads that and removes it: nothing on the drive changes. It needs administrator rights: if the window does not have them, Windows asks, and the window opens again reading.";
-const REMOVE_HINT: &str = "Removes this entry from the computer the window runs on, as a right click in Autoruns does. faramir first finds it on the system as it is now and shows what it would do, step by step; nothing is done until you say so. What is removed is copied first, and the plan says how to put it back.";
+const REMOVE_HINT: &str = "Removes this entry from this computer. You are asked first, and a backup is saved so it can be put back.";
 const PRESENT_HINT: &str = "The rows told one by one, for somebody who has not seen them: when each entry runs, where it is set and what it runs, what the technique is and how it is configured, and what this host has. It tells the rows shown when they are a choice (up to 200), and what the hunt flagged otherwise. F5 starts it, the arrows go through it, Esc leaves.";
 
 const AGENT_HINT: &str = "On to agentc00pr, the case workbench of the family: this timeline into a case of it, next to what the other tools say of the same evidence. A row is taken there from its detail, the rows shown from the bar over the table.";
@@ -1498,78 +1498,126 @@ pub(super) fn notes(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action
     }
 }
 
-/// The removal of one entry from this machine: what was found and what would
-/// be done, step by step; then, once done, how it went.
+/// The removal of one entry from this machine, asked as a question and
+/// explained: what this kind of persistence is, what it is on this computer,
+/// what removing it does, and where the backup goes and how it is put back.
+/// The commands are behind a link, for who wants to see them.
 pub(super) fn removal(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action>) {
-    let Some(rem) = app.removal.as_ref() else { return };
+    let Some(rem) = app.removal.as_mut() else { return };
     let mut close = false;
-    let frame = egui::Frame::new().fill(theme::CARD).corner_radius(16).inner_margin(egui::Margin::symmetric(26, 22)).stroke(Stroke::new(1.0, tint(theme::EMBER, 0.55)));
-    egui::Modal::new(egui::Id::unique("removal")).backdrop_color(Color32::from_black_alpha(160)).frame(frame).show(ctx, |ui| {
-        ui.set_width(760.0);
-        let said = |ui: &mut Ui, text: &str, size: f32, color: Color32| {
-            ui.add(egui::Label::new(RichText::new(text).font(theme::font(size)).color(color)).wrap());
+    let frame = egui::Frame::new().fill(theme::CARD).corner_radius(16).inner_margin(egui::Margin::symmetric(30, 26)).stroke(Stroke::new(1.0, tint(theme::EMBER, 0.45)));
+    egui::Modal::new(egui::Id::unique("removal")).backdrop_color(Color32::from_black_alpha(170)).frame(frame).show(ctx, |ui| {
+        ui.set_width(640.0);
+        ui.spacing_mut().item_spacing.y = 5.0;
+        let text = |ui: &mut Ui, t: &str, size: f32, color: Color32| {
+            ui.add(egui::Label::new(RichText::new(t).font(theme::font(size)).color(color)).wrap());
         };
-        let caption = |ui: &mut Ui, text: &str| {
-            ui.add_space(8.0);
-            ui.label(RichText::new(text).font(theme::font(10.5)).color(theme::DIM));
+        let section = |ui: &mut Ui, t: &str, color: Color32| {
+            ui.add_space(12.0);
+            ui.label(RichText::new(t).font(theme::font(10.5)).color(color));
         };
-        ui.label(RichText::new("Remove from this computer").font(theme::font(20.0)).color(theme::TEXT).strong());
-        ui.label(RichText::new(&rem.title).font(theme::font(12.0)).color(theme::DIM));
+        // a label and, beside it, a value in the fixed-width face
+        let field = |ui: &mut Ui, name: &str, value: &str, color: Color32| {
+            ui.horizontal_top(|ui| {
+                ui.add_sized([52.0, 16.0], egui::Label::new(RichText::new(name).font(theme::font(11.5)).color(theme::DIM)));
+                ui.add(egui::Label::new(RichText::new(value).font(theme::mono(12.0)).color(color)).wrap());
+            });
+        };
         match &rem.plan {
             Err(why) => {
-                ui.add_space(10.0);
-                said(ui, why, 13.5, theme::AMBER);
-                ui.add_space(4.0);
-                said(ui, "Nothing was changed.", 12.5, theme::DIM);
+                text(ui, "This entry is not removed", 20.0, theme::TEXT);
+                ui.add_space(8.0);
+                text(ui, why, 13.5, theme::SILVER);
+                if !rem.about.is_empty() {
+                    section(ui, "WHAT IT IS", theme::ACCENT);
+                    text(ui, &rem.about, 13.0, theme::SILVER);
+                }
+                ui.add_space(14.0);
+                if ghost(ui, "Close").clicked() {
+                    close = true;
+                }
             }
             Ok(plan) => {
-                caption(ui, "WHAT");
-                said(ui, &plan.what, 14.0, theme::TEXT);
-                caption(ui, "FOUND ON THIS COMPUTER AT");
-                ui.add(egui::Label::new(RichText::new(&plan.place).font(theme::mono(12.0)).color(theme::SILVER)).wrap());
-                caption(ui, "WHAT WILL BE DONE, IN THIS ORDER");
-                for (i, step) in plan.steps.iter().enumerate() {
-                    let color = if step.changes() { theme::EMBER } else { theme::SILVER };
-                    ui.add(egui::Label::new(RichText::new(format!("{}. {}", i + 1, step.command_line())).font(theme::mono(11.5)).color(color)).wrap());
-                    if !step.changes() {
-                        said(ui, "    a copy, before anything is removed", 11.0, theme::DIM);
-                    }
+                let done = matches!(rem.done, Some(Ok(_)));
+                text(ui, if done { "Removed" } else { "Remove this entry?" }, 20.0, theme::TEXT);
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(&plan.name).font(theme::font(16.0)).color(theme::TEXT).strong());
+                    ui.label(RichText::new(&rem.title).font(theme::font(12.0)).color(theme::DIM));
+                });
+
+                if !rem.about.is_empty() {
+                    section(ui, "WHAT IT IS", theme::ACCENT);
+                    text(ui, &rem.about, 13.0, theme::SILVER);
                 }
-                caption(ui, "TO PUT IT BACK");
-                said(ui, &plan.undo, 12.5, theme::SILVER);
-                said(ui, &format!("The copies and this plan are kept in {}", plan.backup.display()), 11.5, theme::DIM);
+
+                section(ui, "ON THIS COMPUTER", theme::ACCENT);
+                field(ui, "runs", plan.runs.trim(), theme::TEXT);
+                field(ui, "set at", &plan.place, theme::SILVER);
+
+                section(ui, if done { "WHAT WAS DONE" } else { "IF YOU REMOVE IT" }, theme::EMBER);
+                text(ui, &plan.effect, 13.0, theme::TEXT);
+
+                section(ui, "THE BACKUP", theme::GOLD);
+                text(ui, if done { "Saved before anything was removed, in:" } else { "Saved first, before anything is removed, in:" }, 13.0, theme::SILVER);
+                ui.add(egui::Label::new(RichText::new(plan.backup.display().to_string()).font(theme::mono(11.5)).color(theme::SILVER)).wrap());
+                text(ui, &format!("To put it back: {}", plan.restore), 13.0, theme::SILVER);
+
                 match &rem.done {
-                    None => {
+                    None if !rem.elevated => {
                         ui.add_space(8.0);
-                        if !rem.elevated {
-                            said(ui, "This window has no administrator rights: Windows will refuse the steps that need them (anything outside your own user). Open this computer with the button This computer to have them.", 12.5, theme::AMBER);
-                        }
-                        said(ui, "Make sure this is not something Windows or a program you use needs. The row stays in the timeline, with a note, until this computer is read again.", 12.5, theme::AMBER);
+                        text(ui, "This window is not running as administrator, so Windows may refuse. Open the computer with \"This computer\" to get the rights.", 12.5, theme::AMBER);
                     }
-                    Some(Ok(steps)) => {
-                        ui.add_space(10.0);
-                        said(ui, &format!("Removed: {} step(s) done. Read this computer again to see it as it is now.", steps.len()), 14.0, theme::ACCENT);
+                    Some(Ok(_)) => {
+                        ui.add_space(8.0);
+                        text(ui, "The row stays in the timeline, with a note, until you read this computer again.", 12.5, theme::DIM);
                     }
                     Some(Err(why)) => {
-                        ui.add_space(10.0);
-                        said(ui, why, 13.5, theme::EMBER);
+                        ui.add_space(8.0);
+                        text(ui, why, 13.0, theme::EMBER);
                     }
+                    None => {}
+                }
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    if rem.done.is_none() {
+                        if ui.add(egui::Button::new(RichText::new("Remove").color(Color32::WHITE).strong()).fill(tint(theme::EMBER, 0.75)).corner_radius(8).min_size(vec2(96.0, 30.0))).clicked() {
+                            actions.push(Action::DoRemoval);
+                        }
+                        if ghost(ui, "Cancel").clicked() {
+                            close = true;
+                        }
+                    } else {
+                        if ghost(ui, "Close").clicked() {
+                            close = true;
+                        }
+                        if done && ghost(ui, "Open the backup folder").clicked() {
+                            actions.push(Action::OpenFolder(plan.backup.clone()));
+                        }
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let link = egui::Label::new(RichText::new(if rem.commands { "Hide commands" } else { "Show commands" }).font(theme::font(12.0)).color(theme::DIM).underline()).sense(egui::Sense::click());
+                        if ui.add(link).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("The exact commands faramir runs: the backup, the removal, and the one that restores it.").clicked() {
+                            rem.commands = !rem.commands;
+                        }
+                    });
+                });
+                if rem.commands {
+                    ui.add_space(10.0);
+                    egui::Frame::new().fill(tint(Color32::BLACK, 0.35)).corner_radius(8).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        for step in &plan.steps {
+                            let (what, color) = if step.changes() { ("remove", theme::EMBER) } else { ("backup", theme::DIM) };
+                            ui.label(RichText::new(what).font(theme::font(10.5)).color(color));
+                            ui.add(egui::Label::new(RichText::new(step.command_line()).font(theme::mono(11.0)).color(theme::SILVER)).wrap());
+                            ui.add_space(4.0);
+                        }
+                        ui.label(RichText::new("restore").font(theme::font(10.5)).color(theme::DIM));
+                        ui.add(egui::Label::new(RichText::new(&plan.undo).font(theme::mono(11.0)).color(theme::SILVER)).wrap());
+                    });
                 }
             }
         }
-        ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            if rem.plan.is_ok() && rem.done.is_none() {
-                if ui.add(egui::Button::new(RichText::new("Remove it").color(Color32::WHITE).strong()).fill(tint(theme::EMBER, 0.75)).corner_radius(8).min_size(vec2(110.0, 30.0))).clicked() {
-                    actions.push(Action::DoRemoval);
-                }
-                if ghost(ui, "Cancel").clicked() {
-                    close = true;
-                }
-            } else if ghost(ui, "Close").clicked() {
-                close = true;
-            }
-        });
     });
     if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         actions.push(Action::CloseRemoval);

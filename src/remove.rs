@@ -77,12 +77,20 @@ impl Step {
 /// What would be done to remove one entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
+    /// The entry by its name alone: the value, the key, the task, the file.
+    pub name: String,
+    /// What it runs.
+    pub runs: String,
     /// What is removed, in a line.
     pub what: String,
     /// Where on the running system it was found.
     pub place: String,
     pub steps: Vec<Step>,
-    /// How to put it back.
+    /// What removing it does, said for a person.
+    pub effect: String,
+    /// How to put it back, said for a person.
+    pub restore: String,
+    /// How to put it back: the command.
     pub undo: String,
     /// The folder the copies go to.
     pub backup: PathBuf,
@@ -95,7 +103,7 @@ impl Plan {
         for (i, s) in self.steps.iter().enumerate() {
             out.push_str(&format!("  {}. {}{}\n", i + 1, s.command_line(), if s.changes() { "" } else { "      (a copy, before anything is removed)" }));
         }
-        out.push_str(&format!("\nTo put it back: {}\nCopies kept in: {}\n", self.undo, self.backup.display()));
+        out.push_str(&format!("\nWhat this does: {}\nBackup folder: {}\nTo put it back: {}\n  {}\n", self.effect, self.backup.display(), self.restore, self.undo));
         out
     }
 }
@@ -261,23 +269,24 @@ fn plain(text: &str, what: &str) -> Result<(), FaramirError> {
 
 /// The folder the copies of one removal go to.
 pub fn backup_folder(slug: &str) -> PathBuf {
-    crate::live::home().join("removed").join(format!("{}-{slug}", chrono::Local::now().format("%Y%m%d-%H%M%S")))
+    let kind = slug.split('_').filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-");
+    crate::live::home().join("removed").join(format!("{}-{kind}", chrono::Local::now().format("%Y%m%d-%H%M%S")))
 }
 
 /// Finds the entry of `row` on the running system and says what removing it
 /// takes. Nothing is changed.
 pub fn plan(row: Row<'_>, sys: &dyn System, backup: &Path) -> Result<Plan, FaramirError> {
-    let slug = slug_of(row.artifact).ok_or_else(|| refused("this row is not an entry that is on the system now (it was deleted, carved or only logged): there is nothing to remove"))?;
+    let slug = slug_of(row.artifact).ok_or_else(|| refused("this entry is not on the system any more (it was deleted, or only a log mentions it): there is nothing to remove"))?;
     let kind = kind_of(slug).ok_or_else(|| {
         let name = slug.replace('_', " ");
         let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
         if HARMLESS_BUT_NOT_YET.contains(&slug) {
-            refused(format!("faramir does not remove a {name} itself yet: it is not kept in one key, task or file it can copy and put back. It is at {}", row.source))
+            refused(format!("faramir cannot remove a {name} yet. It is at {}", row.source))
         } else {
-            refused(format!("faramir does not remove a {name} itself: removed wrong, an entry of this kind can leave Windows unable to start or to log on. It is at {}", row.source))
+            refused(format!("faramir will not remove a {name}: a mistake here can stop Windows from starting. If you are sure, remove it by hand. It is at {}", row.source))
         }
     })?;
-    let import = |file: &Path| format!("double-click {} (or `reg import \"{}\"`)", file.display(), file.display());
+    let import = |file: &Path| format!("reg import \"{}\"", file.display());
     match kind {
         Kind::RunValue(roots) => {
             let (hive, _) = hive_of(row.source).ok_or_else(|| refused(format!("faramir does not know which registry {} is", row.source)))?;
@@ -301,6 +310,10 @@ pub fn plan(row: Row<'_>, sys: &dyn System, backup: &Path) -> Result<Plan, Faram
             plain(&value, "the name of the value")?;
             let file = backup.join("key.reg");
             Ok(Plan {
+                name: value.trim().to_string(),
+                runs: row.command.to_string(),
+                effect: "The value is deleted from the registry. The program it starts stays on disk; it just no longer starts by itself.".into(),
+                restore: "double-click key.reg in the backup folder and accept; Windows writes the key back.".into(),
                 what: format!("the value {value}, which runs {}", row.command),
                 place: format!("{key}\\{value}"),
                 steps: vec![Step::ExportKey { key: key.clone(), file: file.clone() }, Step::DeleteValue { key, value }],
@@ -322,6 +335,10 @@ pub fn plan(row: Row<'_>, sys: &dyn System, backup: &Path) -> Result<Plan, Faram
                 if sys.key_exists(&full) {
                     let file = backup.join("key.reg");
                     return Ok(Plan {
+                        name: full.rsplit('\\').next().unwrap_or(&full).trim().to_string(),
+                        runs: row.command.to_string(),
+                        effect: "The key is deleted from the registry, with everything under it. The file it points to stays on disk; Windows just no longer loads it from here.".into(),
+                        restore: "double-click key.reg in the backup folder and accept; Windows writes the key back.".into(),
                         what: format!("the key {}, which runs {}", full.rsplit('\\').next().unwrap_or(&full), row.command),
                         place: full.clone(),
                         steps: vec![Step::ExportKey { key: full.clone(), file: file.clone() }, Step::DeleteKey { key: full }],
@@ -333,6 +350,10 @@ pub fn plan(row: Row<'_>, sys: &dyn System, backup: &Path) -> Result<Plan, Faram
                     if sys.value_exists(key, value) {
                         let file = backup.join("key.reg");
                         return Ok(Plan {
+                            name: value.trim().to_string(),
+                            runs: row.command.to_string(),
+                            effect: "The value is deleted from the registry. The program it starts stays on disk; it just no longer starts by itself.".into(),
+                            restore: "double-click key.reg in the backup folder and accept; Windows writes the key back.".into(),
                             what: format!("the value {value}, which runs {}", row.command),
                             place: full.clone(),
                             steps: vec![Step::ExportKey { key: key.to_string(), file: file.clone() }, Step::DeleteValue { key: key.to_string(), value: value.to_string() }],
@@ -357,9 +378,13 @@ pub fn plan(row: Row<'_>, sys: &dyn System, backup: &Path) -> Result<Plan, Faram
             }
             let to = backup.join(from.file_name().unwrap_or_default());
             Ok(Plan {
+                name: from.file_name().unwrap_or_default().to_string_lossy().to_string(),
+                runs: row.command.to_string(),
+                effect: "The file is moved out of the Startup folder into the backup folder, so it no longer opens at logon. Nothing is deleted.".into(),
+                restore: "move the file from the backup folder back to the Startup folder.".into(),
                 what: format!("the Startup file {}", from.file_name().unwrap_or_default().to_string_lossy()),
                 place: from.display().to_string(),
-                undo: format!("move {} back to {}", to.display(), from.parent().unwrap_or(Path::new("")).display()),
+                undo: format!("move \"{}\" \"{}\"", to.display(), from.parent().unwrap_or(Path::new("")).display()),
                 steps: vec![Step::MoveFile { from, to }],
                 backup: backup.to_path_buf(),
             })
@@ -390,7 +415,8 @@ pub fn plan(row: Row<'_>, sys: &dyn System, backup: &Path) -> Result<Plan, Faram
             }
             let undo = if steps.is_empty() { "it has no file to copy: it cannot be put back".to_string() } else { format!("schtasks /create /tn \"{name}\" /xml \"{}\"", file.display()) };
             steps.push(Step::DeleteTask { name: name.clone() });
-            Ok(Plan { what: format!("the scheduled task {name}, which runs {}", row.command), place: format!("Task Scheduler: {name}"), steps, undo, backup: backup.to_path_buf() })
+            let restore = if steps.len() == 1 { "it cannot be put back: Windows gave no file of the task to copy." } else { "run the restore command below (Show commands): it creates the task again from task.xml." }.to_string();
+            Ok(Plan { name: name.trim_start_matches('\\').to_string(), runs: row.command.to_string(), effect: "The task is deleted from the Task Scheduler, so it no longer runs. The program or script it ran stays on disk.".into(), restore, what: format!("the scheduled task {name}, which runs {}", row.command), place: format!("Task Scheduler: {name}"), steps, undo, backup: backup.to_path_buf() })
         }
         Kind::Service => {
             let (hive, path) = hive_of(row.source).ok_or_else(|| refused(format!("the row does not say which service it is: {}", row.source)))?;
@@ -399,7 +425,7 @@ pub fn plan(row: Row<'_>, sys: &dyn System, backup: &Path) -> Result<Plan, Faram
             plain(name, "the name of the service")?;
             let image = row.command.trim().trim_matches('"').to_ascii_lowercase();
             if image.ends_with(".sys") || image.contains("\\drivers\\") {
-                return Err(refused(format!("{name} is a driver ({}): Windows may not start without it. faramir does not remove drivers", row.command)));
+                return Err(refused(format!("{name} is a driver ({}). faramir will not remove drivers: Windows may not start without one", row.command)));
             }
             if !sys.service_exists(name) {
                 return Err(refused(format!("the service {name} is not there now: it was removed since the machine was read")));
@@ -407,6 +433,10 @@ pub fn plan(row: Row<'_>, sys: &dyn System, backup: &Path) -> Result<Plan, Faram
             let key = format!("HKLM\\SYSTEM\\CurrentControlSet\\Services\\{name}");
             let file = backup.join("service.reg");
             Ok(Plan {
+                name: name.to_string(),
+                runs: row.command.to_string(),
+                effect: "The service is stopped and deleted, so it no longer starts with Windows. Its program stays on disk.".into(),
+                restore: "double-click service.reg in the backup folder, accept, and restart Windows.".into(),
                 what: format!("the service {name}, which runs {}", row.command),
                 place: key.clone(),
                 steps: vec![Step::ExportKey { key, file: file.clone() }, Step::StopService { name: name.to_string() }, Step::DeleteService { name: name.to_string() }],
@@ -677,7 +707,7 @@ mod tests {
         assert_eq!(p.steps, [Step::ExportKey { key: key.clone(), file: b().join("key.reg") }, Step::DeleteValue { key: key.clone(), value: "Updater".into() }]);
         assert!(!p.steps[0].changes() && p.steps[1].changes(), "the copy comes first and changes nothing");
         assert_eq!(p.steps[1].command_line(), format!("reg delete \"{key}\" /v \"Updater\" /f /reg:64"));
-        assert!(p.text().contains("To put it back: double-click"), "{}", p.text());
+        assert!(p.text().contains("What this does: The value is deleted") && p.text().contains("Backup folder: B") && p.text().contains("To put it back: double-click key.reg") && p.text().contains("\n  reg import \""), "{}", p.text());
     }
 
     #[test]
@@ -752,7 +782,7 @@ mod tests {
             ]
         );
         let driver = row("windows:persistence:windows_service", "partition_0\\config\\SYSTEM:Services\\amdgpio2 (@amdgpio2.inf,%GPIO.SvcDesc%;AMD GPIO Client Driver)", "\\SystemRoot\\System32\\drivers\\amdgpio2.sys");
-        assert!(why(plan(driver, &sys, &b())).contains("is a driver"));
+        assert!(why(plan(driver, &sys, &b())).contains("will not remove drivers"));
     }
 
     #[test]
@@ -772,16 +802,26 @@ mod tests {
         for slug in ["winlogon_userinit_property", "winlogon_shell_property", "boot_execute", "lsa_packages", "appinit_dlls", "servicedll_hijacking", "network_provider_dll", "credential_provider", "file_association_hijack"] {
             let artifact = format!("windows:persistence:{slug}");
             assert!(!removable(&artifact), "{slug}");
-            assert!(why(plan(row(&artifact, "partition_0\\config\\SOFTWARE:x", "c"), &sys, &b())).contains("unable to start"), "{slug}");
+            assert!(why(plan(row(&artifact, "partition_0\\config\\SOFTWARE:x", "c"), &sys, &b())).contains("stop Windows from starting"), "{slug}");
         }
         // what would do no harm and is not removed yet says so, and not that Windows is at risk
         let said = why(plan(row("windows:persistence:browser_extension", "partition_0\\Users\\ana\\x", "c"), &sys, &b()));
-        assert!(said.contains("a browser extension itself yet") && !said.contains("unable to start"), "{said}");
+        assert!(said.contains("cannot remove a browser extension yet") && !said.contains("stop Windows"), "{said}");
         for artifact in ["windows:persistence:deleted:windows_service", "windows:persistence:logged:windows_service", "windows:persistence:carved:registry_run_key", "linux:cron:user_spool"] {
             assert!(!removable(artifact), "{artifact}");
             assert!(why(plan(row(artifact, "x", "c"), &sys, &b())).contains("nothing to remove"), "{artifact}");
         }
         assert!(removable("windows:persistence:registry_run_key") && removable("windows:persistence:scheduled_task__xml_"));
+    }
+
+    #[test]
+    fn a_plan_names_the_entry_and_its_copies_go_to_a_folder_with_a_plain_name() {
+        let sys = Fake::default().key("HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ShellIconOverlayIdentifiers\\   Sync", &[]);
+        let p = plan(row("windows:persistence:shell_extension___bho", "partition_0\\config\\SOFTWARE:Microsoft\\Windows\\CurrentVersion\\Explorer\\ShellIconOverlayIdentifiers\\   Sync", "o.dll"), &sys, &b()).unwrap();
+        assert_eq!((p.name.as_str(), p.runs.as_str()), ("Sync", "o.dll"), "the name is shown without the spaces that sort it first");
+        assert!(p.place.ends_with("\\   Sync"), "and removed by its real name");
+        let folder = backup_folder("shell_extension___bho");
+        assert!(folder.file_name().unwrap().to_string_lossy().ends_with("-shell-extension-bho"), "{}", folder.display());
     }
 
     #[test]
@@ -844,6 +884,10 @@ mod tests {
         std::fs::write(&file, b"x").unwrap();
         let backup = dir.join("backup");
         let plan = Plan {
+            name: "test".into(),
+            runs: String::new(),
+            effect: String::new(),
+            restore: String::new(),
             what: "a test".into(),
             place: key.clone(),
             steps: vec![Step::ExportKey { key: key.clone(), file: backup.join("key.reg") }, Step::DeleteValue { key: key.clone(), value: "Remove me".into() }, Step::MoveFile { from: file.clone(), to: backup.join("u.lnk") }],
