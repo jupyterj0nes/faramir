@@ -474,3 +474,79 @@ fn carving_is_said_as_it_starts_and_as_it_ends() {
     let (_, out, _) = run(&["--case", &s(&d.join("c2")), "-f", &s(&blob), "--no-carve", "--progress-json"]);
     assert!(!out.contains("\"carve\"") && !out.contains("carve_progress"), "{out}");
 }
+
+#[test]
+fn a_row_says_why_it_has_its_score_and_a_rule_is_set_for_the_case() {
+    let d = TempDir::new("case_why");
+    let a = host(&d, "WS01", r"C:\Users\Public\agent.exe");
+    let case = s(&d.join("lab.faramir"));
+    let (code, out, _) = run(&["--case", &case, "-d", &s(&a)]);
+    assert_eq!(code, 0, "{out}");
+    let timeline = d.join("lab.csv");
+    let all = rows(&timeline);
+    let at = all.iter().position(|r| r[12].contains(r"Public\agent.exe")).expect("the row of the scratch folder") + 1;
+    assert_eq!((all[at - 1][14].as_str(), all[at - 1][15].as_str()), ("significant", "33"), "{:?}", all[at - 1]);
+
+    // why: the rule, its points, the sum, and that the test did not speak
+    let (code, why, err) = run(&["--case", &case, "--why", &at.to_string()]);
+    assert_eq!(code, 0, "{err}");
+    assert!(why.starts_with(&format!("Row {at} · ")) && why.contains(r"C:\Users\Public\agent.exe"), "{why}");
+    assert!(why.contains("significant, 33 point(s)") && why.contains("+33  H3001 (high)  Persistence from a scratch folder  [T1547]") && why.contains("rules: 33"), "{why}");
+    assert!(why.contains("Statistical test: did not judge this row") && why.contains("33 points, all from the rules") && why.contains("Ten points are ten times rarer"), "{why}");
+    assert!(!why.contains("do not add up"), "{why}");
+
+    // a row the timeline does not have
+    for bad in ["0", "9999"] {
+        let (code, _, err) = run(&["--case", &case, "--why", bad]);
+        assert_eq!(code, 1, "{err}");
+        assert!(err.contains("No such row") && err.contains("1 is the first row under the header"), "{err}");
+    }
+
+    // the catalogue, as it is
+    let (code, list, _) = run(&["--rules"]);
+    assert_eq!(code, 0);
+    let line = |list: &str, id: &str| list.lines().find(|l| l.starts_with(id)).unwrap_or_else(|| panic!("no {id}: {list}")).split_whitespace().map(str::to_string).collect::<Vec<_>>();
+    assert_eq!(line(&list, "H3001")[..2], ["H3001".to_string(), "high".to_string()]);
+    assert!(line(&list, "H3001").contains(&"33".to_string()) && line(&list, "H3001").contains(&"29".to_string()), "{list}");
+    assert!(list.lines().filter(|l| l.starts_with('H')).count() >= 76 && list.contains("Change a rule with --rule"), "{list}");
+
+    // the rule made medium for the case: kept with it, the hunt runs again, the row follows
+    let (code, out, _) = run(&["--case", &case, "--rule", "h3001=medium"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("rules set: H3001=medium"), "{out}");
+    assert_eq!(Case::load(&PathBuf::from(&case)).unwrap().settings.rules.get("H3001").map(String::as_str), Some("medium"));
+    let all = rows(&timeline);
+    assert_eq!((all[at - 1][14].as_str(), all[at - 1][15].as_str()), ("candidate", "33"), "{:?}", all[at - 1]);
+    assert!(all[at - 1][16].contains("rule H3001 (medium)"), "{:?}", all[at - 1]);
+    let (_, why, _) = run(&["--case", &case, "--why", &at.to_string()]);
+    assert!(why.contains("H3001 (medium, high by default)"), "{why}");
+    let (_, list, _) = run(&["--rules", "--case", &case]);
+    assert_eq!(line(&list, "H3001")[..3], ["H3001".to_string(), "high".to_string(), "medium".to_string()], "{list}");
+
+    // off: nothing speaks of the row any more (the low rules of the folder aside)
+    let (code, out, _) = run(&["--case", &case, "--rule", "H3001=off"]);
+    assert_eq!(code, 0, "{out}");
+    let all = rows(&timeline);
+    assert!(!all[at - 1][16].contains("H3001") && all[at - 1][14] != "significant", "{:?}", all[at - 1]);
+
+    // forgotten: as at the start
+    let (code, out, _) = run(&["--case", &case, "--rule", "none"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(Case::load(&PathBuf::from(&case)).unwrap().settings.rules.is_empty());
+    let all = rows(&timeline);
+    assert_eq!((all[at - 1][14].as_str(), all[at - 1][15].as_str()), ("significant", "33"));
+
+    // what is not a rule or not a level is refused, and nothing is changed
+    for bad in ["H9999=off", "H3001=loud", "H3001"] {
+        let (code, out, err) = run(&["--case", &case, "--rule", bad]);
+        assert_ne!(code, 0, "{bad}: {out}");
+        assert!(format!("{out}{err}").contains("Not a rule setting"), "{bad}: {out}{err}");
+    }
+    assert!(Case::load(&PathBuf::from(&case)).unwrap().settings.rules.is_empty());
+
+    // and without a case, on a single run
+    let csv = d.join("one.csv");
+    let (code, out, _) = run(&["-d", &s(&a), "-o", &s(&csv), "--rule", "H3001=off"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(rows(&csv).iter().all(|r| !r[16].contains("H3001")), "{:?}", rows(&csv));
+}

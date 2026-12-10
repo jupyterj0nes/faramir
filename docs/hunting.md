@@ -46,6 +46,8 @@ The four become one figure, compared with the reference rows: 13 points if one r
 
 **Reading the number.** 0 to 21: like any other. 22 to 47: one strong rule. 48 to 73: two rules that read different facts. 74 and up: three or more. The decision stays yours, in `verdict`.
 
+**Asking a row.** `faramir --case X --why ROW`, or **why this score** in the window, lays out the score of one row: each rule with its points, the ones that count once, the test, the total. **Changing a rule.** `--rule H1002=off` turns a rule off and `--rule H1027=high` gives it another level, for a run or for a case (`--rules` lists them; in the window, the options of the case). The points stay measured. [Usage →](usage.md#why-a-row-has-its-score)
+
 The rest of this page is the same, in full: every state, where the points of each rule come from, what was measured and what was missed.
 
 ## In full

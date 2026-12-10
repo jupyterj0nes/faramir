@@ -67,7 +67,7 @@ fn hunt_error_codes_are_dense_and_in_their_range() {
     for w in nums.windows(2) {
         assert_eq!(w[1], w[0] + 1, "gap between {} and {}", w[0], w[1]);
     }
-    assert_eq!(*nums.last().unwrap(), 7014);
+    assert_eq!(*nums.last().unwrap(), 7016);
     for e in FaramirError::catalog() {
         if (7000..8000).contains(&e.error_number()) {
             assert_eq!(e.category(), "HUNT");
@@ -92,6 +92,10 @@ fn hunt_error_severities() {
     assert_eq!(FaramirError::HuntMarksOpenFailed(String::new()).severity(), Severity::Error);
     assert_eq!(FaramirError::HuntMarksLoaded(String::new()).severity(), Severity::Info);
     assert_eq!(FaramirError::HuntMarksNotTimeline(String::new()).severity(), Severity::Error);
+    assert_eq!(FaramirError::HuntRuleInvalid(String::new()).severity(), Severity::Error);
+    assert_eq!(FaramirError::HuntRowNotFound(String::new()).severity(), Severity::Error);
+    assert_eq!((FaramirError::HuntRuleInvalid(String::new()).code(), FaramirError::HuntRuleInvalid(String::new()).error_number()), ("ERR_HUNT_RULE_INVALID", 7015));
+    assert_eq!((FaramirError::HuntRowNotFound(String::new()).code(), FaramirError::HuntRowNotFound(String::new()).error_number()), ("ERR_HUNT_ROW_NOT_FOUND", 7016));
     let s = FaramirError::HuntBaselineInvalid("x".into()).to_string();
     assert!(s.starts_with("[ERR_HUNT_BASELINE_INVALID - 7001] "), "{s}");
 }

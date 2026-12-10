@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### The score of a row, laid out, and the rules in your hands
+
+- **`--why ROW`** (with `--case`) and **why this score** in the window: each rule that fired with the points it added, the rules that count once because they read the same fact, what the statistical test gave, and how the score comes out of the two. Worked out from the hunt columns of the row: a timeline written earlier explains itself too.
+- **`--rules`** lists the catalogue: id, level, points on Windows and on Linux, ATT&CK technique, title.
+- **`--rule ID=off|low|medium|high|default`** (repeatable; `none` forgets them all) turns a rule off or gives it another level, for a run or kept with a case; in the window, **Edit the rules…** in the options of the case. The points of a rule stay measured.
+- New errors: `ERR_HUNT_RULE_INVALID` (7015), `ERR_HUNT_ROW_NOT_FOUND` (7016).
+
 ### The hunt rules, read again on a workstation
 
 - **Fewer false alarms.** `rsync -e ssh` is no longer a reverse shell (`H3005` reads netcat and telnet as words); the startup task of a packaged program is no longer an encoded payload, nor `consul agent -retry-join` (`H3006`); PowerShell with `-NoProfile` alone is neither hidden nor a bypass (`H1002`); Office's `OSPPSVC.EXE` is not a disguise of `sppsvc.exe` (`H1021`); a program installed for one user that serves its own COM class is not a hijacked DLL slot (`H1008`); the icons under `Windows\Installer` and Office's controls in `System32` are not unknown names (`H1026`); the file a BITS job downloads is not judged by its name (`H3013`).

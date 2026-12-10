@@ -273,6 +273,18 @@ struct Args {
     #[arg(long = "no-hunt")]
     no_hunt: bool,
 
+    /// Tell the hunt about one rule of its catalogue, as ID=SETTING. `H1002=off`: the rule is not run (no clause in hunt_why, no points, no state). `H1027=high`, `=medium`, `=low`: the rule gives the state of that level (high: significant; medium: candidate; low: none by itself). `H1027=default`: back to the level of the catalogue. `none`: every setting forgotten. The points of a rule cannot be set: they are measured on clean machines, which is what makes hunt_score mean "one clean row in so many". Repeatable. With --case the settings are kept with the case and the hunt runs again over its rows; --rules lists the rules, --why ROW shows what each one added to a row
+    #[arg(long = "rule", value_name = "ID=SETTING")]
+    rule: Vec<String>,
+
+    /// List the rules of the hunt and exit: id, level (and what --rule set it to; with --case, what the case keeps), the points it is worth on Windows and on Linux (0: it fires on more than one clean row in ten there, and does not count), its ATT&CK technique and its title
+    #[arg(long = "rules")]
+    rules: bool,
+
+    /// Why a row has its hunt_score, and exit: ROW is the number of the row in the timeline of the case (1 is the first row under the header). Each rule that fired with the points it added, the rules that count once because they read the same fact, what the statistical test gave, and how the score comes out of the two (the larger, never the sum). Nothing is read or hunted again: it is worked out from the hunt columns of the row
+    #[arg(long = "why", value_name = "ROW", requires = "case", conflicts_with_all = ["ui", "live", "live_remove"])]
+    why: Option<usize>,
+
     /// Earlier faramir CSV of the same evidence: its verdict and notes are
     /// copied onto every row with the same 14 event columns. Repeatable.
     #[arg(long = "carry-marks", value_name = "CSV")]
@@ -389,6 +401,14 @@ struct Args {
     #[arg(long = "ui-removal", requires = "ui_select", help_heading = "Window")]
     ui_removal: bool,
 
+    /// With --ui and --ui-select: open on why the selected row has its score, as a click on the score of a row does (what --why ROW prints)
+    #[arg(long = "ui-score", requires = "ui_select", help_heading = "Window")]
+    ui_score: bool,
+
+    /// With --ui: open on the rules of the hunt, as "Edit the rules…" in the options of the case does (what --rules prints, and --rule sets)
+    #[arg(long = "ui-rules", requires = "ui", help_heading = "Window")]
+    ui_rules: bool,
+
     /// With --ui: open with the options of the case shown
     #[arg(long = "ui-options", help_heading = "Window")]
     ui_options: bool,
@@ -439,6 +459,56 @@ struct Args {
 
     #[arg(default_value = "all")]
     action: Action,
+}
+
+/// The `--rule` values of a command line over the settings kept so far: `none`
+/// forgets them all, `ID=default` one, anything else sets one.
+fn rule_args(given: &[String], kept: &mut std::collections::BTreeMap<String, String>) -> Result<(), faramir::errors::FaramirError> {
+    for one in given {
+        if one.trim().eq_ignore_ascii_case("none") {
+            kept.clear();
+            continue;
+        }
+        match faramir::hunt::parse_rule_setting(one)? {
+            (id, Some(setting)) => {
+                kept.insert(id, setting.label().to_string());
+            }
+            (id, None) => {
+                kept.remove(&id);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `--rules`: the catalogue, with what is set.
+fn list_rules(set: &std::collections::BTreeMap<String, String>) -> String {
+    use faramir::hunt::normalize::Os;
+    let mut out = format!("{:<6} {:<8} {:<10} {:>3} {:>5}  {:<10} {}\n", "ID", "LEVEL", "SET TO", "WIN", "LINUX", "ATT&CK", "TITLE");
+    for r in faramir::hunt::rules::all() {
+        let (win, linux) = (faramir::hunt::measured::points(r.id, Os::Windows), faramir::hunt::measured::points(r.id, Os::Linux));
+        let shown = |id_prefix: &str, points: u32, os: Os| if r.id.starts_with(id_prefix) { "-".to_string() } else if faramir::hunt::measured::counts(r.id, os) { points.to_string() } else { "0".to_string() };
+        out.push_str(&format!("{:<6} {:<8} {:<10} {:>3} {:>5}  {:<10} {}\n", r.id, r.level.label(), set.get(r.id).map(String::as_str).unwrap_or(""), shown("H2", win, Os::Windows), shown("H1", linux, Os::Linux), r.attack, r.title));
+    }
+    out.push_str("\nLEVEL gives the state: high, significant; medium, candidate; low, none by itself. WIN and LINUX are the points a rule adds to hunt_score there: how rare its pattern is on clean machines (33: it never fired on the 2,148 clean Windows rows; 29: never on the 781 Linux ones). Rules that read the same fact of a row count once. Change a rule with --rule ID=off|low|medium|high|default.\n");
+    out
+}
+
+/// `--why ROW`: the score of a row of the case, laid out.
+fn why_row(case: &Path, number: usize) -> Result<String, faramir::errors::FaramirError> {
+    use faramir::errors::FaramirError;
+    let case_path = faramir::case::Case::file_for(case);
+    let timeline = faramir::case::Case::load(&case_path)?.timeline_path(&case_path);
+    let mut reader = csv::Reader::from_path(&timeline).map_err(|e| FaramirError::HuntRowNotFound(format!("the timeline of the case could not be read ({}): {e}", timeline.display())))?;
+    let headers = reader.headers().map_err(|e| FaramirError::HuntRowNotFound(format!("{}: {e}", timeline.display())))?.clone();
+    let record = number
+        .checked_sub(1)
+        .and_then(|n| reader.records().nth(n))
+        .and_then(Result::ok)
+        .ok_or_else(|| FaramirError::HuntRowNotFound(format!("the timeline has no row {number} ({}); 1 is the first row under the header", timeline.display())))?;
+    let field = |name: &str| headers.iter().position(|h| h == name).and_then(|i| record.get(i)).unwrap_or("");
+    let breakdown = faramir::hunt::explain::breakdown(field("artifact"), field("hunt"), field("hunt_score"), field("hunt_why"));
+    Ok(format!("Row {number} · {} · {} · {}\n{}\n\n{}", field("timestamp"), field("computer"), field("artifact"), field("commandline"), breakdown.text(field("artifact"))))
 }
 
 /// `--live-remove ROW`: the plan of the removal, and with `--yes` the removal.
@@ -1078,6 +1148,9 @@ fn run_case(mut args: Args, alpha_given: bool) -> Result<()> {
     if args.hunt {
         case.settings.no_hunt = false;
     }
+    if let Err(e) = rule_args(&args.rule, &mut case.settings.rules) {
+        case_fatal(json, e);
+    }
     if !args.known_good.is_empty() {
         let none = args.known_good.len() == 1 && args.known_good[0].to_string_lossy().eq_ignore_ascii_case("none");
         case.settings.known_good = if none { Vec::new() } else { args.known_good.iter().map(|p| absolute(&p.to_string_lossy())).collect() };
@@ -1241,6 +1314,7 @@ fn run_case(mut args: Args, alpha_given: bool) -> Result<()> {
         baseline,
         alpha: case.settings.alpha,
         known_good: case.settings.known_good.iter().map(PathBuf::from).collect(),
+        rules: faramir::hunt::rule_settings(&case.settings.rules),
     };
     progress(json, serde_json::json!({"event": "hunting", "rows": all_events.len(), "enabled": hunt_settings.enabled}));
     let (verdicts, report) = hunt_rows(&all_events, &hunt_settings);
@@ -1251,14 +1325,15 @@ fn run_case(mut args: Args, alpha_given: bool) -> Result<()> {
     );
     if !silent && hunt_settings.enabled {
         println!(
-            "🎯 Hunt over the case: {} significant, {} candidate, {} habitual, {} not evaluated ({} host(s), alpha {}{})",
+            "🎯 Hunt over the case: {} significant, {} candidate, {} habitual, {} not evaluated ({} host(s), alpha {}{}{})",
             report.significant,
             report.candidate,
             report.habitual,
             report.not_evaluated,
             report.hosts,
             hunt_settings.alpha,
-            hunt_settings.baseline.map(|b| format!(", baseline {}", b.format("%Y-%m-%d %H:%M:%S"))).unwrap_or_default()
+            hunt_settings.baseline.map(|b| format!(", baseline {}", b.format("%Y-%m-%d %H:%M:%S"))).unwrap_or_default(),
+            if case.settings.rules.is_empty() { String::new() } else { format!(", rules set: {}", case.settings.rules.iter().map(|(id, to)| format!("{id}={to}")).collect::<Vec<_>>().join(" ")) }
         );
     }
     let verdicts: &[faramir::hunt::Verdict] = if hunt_settings.enabled { &verdicts } else { &[] };
@@ -1401,6 +1476,30 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    if args.rules {
+        let mut set = match args.case.as_ref().map(|c| faramir::case::Case::file_for(c)).filter(|p| p.is_file()) {
+            Some(p) => faramir::case::Case::load(&p).map(|c| c.settings.rules).unwrap_or_default(),
+            None => Default::default(),
+        };
+        if let Err(e) = rule_args(&args.rule, &mut set) {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+        print!("{}", list_rules(&set));
+        return Ok(());
+    }
+
+    if let Some(number) = args.why {
+        match why_row(args.case.as_ref().expect("--why requires --case"), number) {
+            Ok(text) => print!("{text}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
+
     if let Some(number) = args.live_remove {
         if let Err(e) = live_remove(args.case.as_ref().expect("--live-remove requires --case"), number, args.yes) {
             eprintln!("{e}");
@@ -1471,6 +1570,8 @@ fn main() -> Result<()> {
                 flagged: args.ui_flagged,
                 select: args.ui_select,
                 removal: args.ui_removal,
+                score: args.ui_score,
+                rules: args.ui_rules,
                 options: args.ui_options,
                 notes: args.ui_notes,
                 about: args.ui_about,
@@ -1486,6 +1587,14 @@ fn main() -> Result<()> {
                     carve: args.carve,
                     no_hunt: args.no_hunt,
                     known_good: args.known_good.iter().map(|p| faramir::case::absolute(&p.to_string_lossy())).collect(),
+                    rules: {
+                        let mut kept = Default::default();
+                        if let Err(e) = rule_args(&args.rule, &mut kept) {
+                            eprintln!("{e}");
+                            std::process::exit(2);
+                        }
+                        kept
+                    },
                 }),
                 shot_after: args.ui_shot_after,
                 on_cpu: false,
@@ -1542,7 +1651,12 @@ fn main() -> Result<()> {
             std::process::exit(1);
         }
     };
-    let hunt_settings = faramir::hunt::HuntSettings { enabled: !args.no_hunt, baseline, alpha, known_good: args.known_good.clone() };
+    let mut rules_set = Default::default();
+    if let Err(e) = rule_args(&args.rule, &mut rules_set) {
+        eprintln!("{e}");
+        std::process::exit(1);
+    }
+    let hunt_settings = faramir::hunt::HuntSettings { enabled: !args.no_hunt, baseline, alpha, known_good: args.known_good.clone(), rules: faramir::hunt::rule_settings(&rules_set) };
 
     if raw_dirs.is_empty() && raw_files.is_empty() {
         eprintln!("{}", faramir::errors::FaramirError::CliNoTarget("at least one directory or file must be provided".into()));

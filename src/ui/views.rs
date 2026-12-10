@@ -1284,6 +1284,9 @@ fn detail(app: &mut App, ui: &mut Ui, row: u32, actions: &mut Vec<Action>) {
                 ui.label(RichText::new(format!("· {} · {}", r.cols[col::HOST], r.cols[col::STATE])).color(theme::DIM));
                 if r.hunt != Hunt::None {
                     ui.label(RichText::new(format!("{}  {}", theme::state_label(data::state_slot(r.hunt)), r.score)).color(c).strong());
+                    if ui.add(egui::Label::new(RichText::new("why this score").font(theme::font(11.0)).color(theme::GOLD)).sense(Sense::click())).on_hover_text("Each rule that fired with the points it added, what the statistical test gave, and how the score comes out of the two.").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        actions.push(Action::Score(row));
+                    }
                 }
             });
             egui::ScrollArea::vertical().id_salt("detail_fields").auto_shrink([false, false]).show(ui, |ui| {
@@ -1438,6 +1441,18 @@ pub(super) fn options(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Acti
             ui.checkbox(&mut hunt, "Hunt the timeline");
             app.opt.no_hunt = !hunt;
         });
+        ui.horizontal(|ui| {
+            let changed = app.opt.rules.len();
+            let off = app.opt.rules.values().filter(|v| v.as_str() == "off").count();
+            let said = match changed {
+                0 => "rules: all as the catalogue has them".to_string(),
+                _ => format!("rules: {off} off, {} at another level", changed - off),
+            };
+            ui.label(RichText::new(said).color(if changed == 0 { theme::DIM } else { theme::AMBER }));
+            if ghost(ui, "Edit the rules…").on_hover_text("Every rule of the hunt with what it is worth: turn one off, or give it another level.").clicked() {
+                app.rules_open = true;
+            }
+        });
 
         if !app.opt_error.is_empty() {
             ui.add_space(8.0);
@@ -1495,6 +1510,184 @@ pub(super) fn notes(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action
     });
     if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         app.notes_open = false;
+    }
+}
+
+/// Why a row has its score: each rule that fired with the points it added,
+/// the ones that count once, what the statistical test gave, and how the
+/// score comes out of the two. What `--why ROW` prints.
+pub(super) fn score(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action>) {
+    use crate::hunt::explain::{breakdown, Breakdown, Counted};
+    let Some(r) = app.score_row.and_then(|row| app.timeline.rows.get(row as usize)).cloned() else {
+        actions.push(Action::CloseScore);
+        return;
+    };
+    let artifact = r.cols[col::ARTIFACT].clone();
+    let b = breakdown(&artifact, &r.cols[col::HUNT], &r.cols[col::SCORE], &r.cols[col::WHY]);
+    let c = theme::state_color(r.hunt);
+    let mut close = false;
+    let frame = egui::Frame::new().fill(theme::CARD).corner_radius(16).inner_margin(egui::Margin::symmetric(30, 26)).stroke(Stroke::new(1.0, tint(c, 0.5)));
+    egui::Modal::new(egui::Id::unique("score")).backdrop_color(Color32::from_black_alpha(170)).frame(frame).show(ctx, |ui| {
+        ui.set_width(680.0);
+        ui.spacing_mut().item_spacing.y = 5.0;
+        let text = |ui: &mut Ui, t: &str, size: f32, color: Color32| {
+            ui.add(egui::Label::new(RichText::new(t).font(theme::font(size)).color(color)).wrap());
+        };
+        let section = |ui: &mut Ui, t: &str| {
+            ui.add_space(12.0);
+            ui.label(RichText::new(t).font(theme::font(10.5)).color(theme::ACCENT));
+        };
+        // the points on the left, in a column of their own, and what gave them beside
+        let line = |ui: &mut Ui, points: &str, color: Color32, what: &str, ink: Color32| {
+            ui.horizontal_top(|ui| {
+                ui.add_sized([44.0, 18.0], egui::Label::new(RichText::new(points).font(theme::mono(13.5)).color(color).strong()));
+                ui.add(egui::Label::new(RichText::new(what).font(theme::font(13.0)).color(ink)).wrap());
+            });
+        };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("Why {} points", b.score)).font(theme::font(20.0)).color(theme::TEXT).strong());
+            if !b.state.is_empty() {
+                ui.label(RichText::new(theme::state_label(data::state_slot(r.hunt))).font(theme::font(13.0)).color(c).strong());
+            }
+        });
+        ui.add(egui::Label::new(RichText::new(format!("{} · {}", r.technique, r.cols[col::COMMAND])).font(theme::mono(11.5)).color(theme::DIM)).truncate());
+
+        section(ui, "RULES THAT FIRED");
+        if b.parts.is_empty() {
+            text(ui, "None.", 13.0, theme::SILVER);
+        }
+        for p in &b.parts {
+            let counted = p.counted == Counted::Yes;
+            let level = match p.level_by_default {
+                Some(d) => format!("{}, {d} by default", p.level),
+                None => p.level.clone(),
+            };
+            line(ui, &if counted { format!("+{}", p.points) } else { "+0".to_string() }, if counted { theme::AMBER } else { theme::FAINT }, &format!("{}  ·  {} ({level})", p.title, p.id), if counted { theme::TEXT } else { theme::DIM });
+            let note = Breakdown::note(p);
+            if !note.is_empty() {
+                line(ui, "", theme::FAINT, &format!("{note}; alone it is worth {}", p.points), theme::DIM);
+            }
+        }
+        if b.parts.iter().filter(|p| p.counted == Counted::Yes).count() > 1 {
+            line(ui, &format!("{}", b.rules_total), theme::TEXT, &format!("the rules, added: {}", b.sum()), theme::SILVER);
+        }
+        if !b.parts.is_empty() {
+            text(ui, &format!("The points of a rule are how rare its pattern is on clean {} machines; they are measured, not chosen.", if artifact.starts_with("linux:") { "Linux" } else { "Windows" }), 12.0, theme::DIM);
+        }
+
+        section(ui, "STATISTICAL TEST");
+        match &b.test {
+            Some(t) => {
+                line(ui, &format!("{}", t.points), theme::AMBER, &t.clause, theme::TEXT);
+                text(ui, &format!("p = {}: the share of reference rows at least as unusual as this one.", t.p), 12.0, theme::DIM);
+            }
+            None => text(ui, "It did not judge this row. It needs something to compare with: a date the investigation starts from, or several hosts.", 13.0, theme::SILVER),
+        }
+
+        if !b.words.is_empty() {
+            section(ui, "ALSO SAID");
+            text(ui, &b.words.join("  ·  "), 13.0, theme::SILVER);
+        }
+
+        section(ui, "THE SCORE");
+        text(ui, &b.conclusion(), 13.5, theme::TEXT);
+        if !b.adds_up {
+            text(ui, "The parts do not add up to the score of the timeline: it was written by another version of faramir or with other settings. Hunt the case again to bring them together.", 12.5, theme::AMBER);
+        }
+        text(ui, "Ten points are ten times rarer: 10 is one clean row in ten, 20 one in a hundred, 30 one in a thousand. The number says how rare the entry is, not that it is malicious.", 12.0, theme::DIM);
+
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            if ghost(ui, "Close").clicked() {
+                close = true;
+            }
+            if app.case.is_some() && ghost(ui, "Change the rules…").on_hover_text("Turn a rule off or give it another level, for this case.").clicked() {
+                actions.push(Action::OpenRules);
+            }
+        });
+    });
+    if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        actions.push(Action::CloseScore);
+    }
+}
+
+/// The rules of the hunt, over the options of the case: every rule with what
+/// it is worth, turned off or given another level. What `--rules` prints and
+/// `--rule` sets; kept with the case when its options are saved.
+pub(super) fn rules(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action>) {
+    use crate::hunt::normalize::Os;
+    let mut close = false;
+    let frame = egui::Frame::new().fill(theme::CARD).corner_radius(16).inner_margin(egui::Margin::symmetric(26, 22)).stroke(Stroke::new(1.0, tint(theme::ACCENT, 0.45)));
+    egui::Modal::new(egui::Id::unique("hunt_rules")).backdrop_color(Color32::from_black_alpha(150)).frame(frame).show(ctx, |ui| {
+        ui.set_width(820.0);
+        ui.label(RichText::new("The rules of the hunt").font(theme::font(20.0)).color(theme::TEXT).strong());
+        ui.add(
+            egui::Label::new(
+                RichText::new("The level of a rule decides the state it gives: high, significant; medium, candidate; low, none by itself. Off, the rule is not run. Its points are not yours to set: they are how rare its pattern is on clean machines (33 on Windows and 29 on Linux when it never fired there), and that is what lets a score be read as \"one clean row in so many\".")
+                    .font(theme::font(12.0))
+                    .color(theme::DIM),
+            )
+            .wrap(),
+        );
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut app.rules_find).hint_text("find: an id, a word of the title, changed").desired_width(300.0));
+            let changed = app.opt.rules.len();
+            ui.label(RichText::new(if changed == 0 { "none changed".to_string() } else { format!("{changed} changed") }).color(if changed == 0 { theme::FAINT } else { theme::AMBER }));
+            if changed > 0 && ghost(ui, "All as the catalogue").clicked() {
+                app.opt.rules.clear();
+            }
+        });
+        ui.add_space(4.0);
+        let find = app.rules_find.trim().to_lowercase();
+        egui::ScrollArea::vertical().id_salt("hunt_rules_list").max_height(430.0).auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            for rule in crate::hunt::rules::all() {
+                let set = app.opt.rules.get(rule.id).cloned();
+                let shown = find.is_empty() || rule.id.to_lowercase().contains(&find) || rule.title.to_lowercase().contains(&find) || (find == "changed" && set.is_some()) || set.as_deref() == Some(find.as_str());
+                if !shown {
+                    continue;
+                }
+                let now = set.clone().unwrap_or_else(|| rule.level.label().to_string());
+                let points = |os: Os| if crate::hunt::measured::counts(rule.id, os) { crate::hunt::measured::points(rule.id, os) } else { 0 };
+                let worth = match &rule.id[..2] {
+                    "H1" => format!("{} pt", points(Os::Windows)),
+                    "H2" => format!("{} pt", points(Os::Linux)),
+                    _ => format!("{} / {} pt", points(Os::Windows), points(Os::Linux)),
+                };
+                ui.horizontal(|ui| {
+                    ui.add_sized([46.0, 20.0], egui::Label::new(RichText::new(rule.id).font(theme::mono(12.0)).color(if set.is_some() { theme::AMBER } else { theme::SILVER })));
+                    for choice in ["off", "low", "medium", "high"] {
+                        let color = match choice {
+                            "off" => theme::FAINT,
+                            "low" => theme::SILVER,
+                            "medium" => theme::AMBER,
+                            _ => theme::EMBER,
+                        };
+                        if chip(ui, choice, now == choice, color) && now != choice {
+                            if choice == rule.level.label() {
+                                app.opt.rules.remove(rule.id);
+                            } else {
+                                app.opt.rules.insert(rule.id.to_string(), choice.to_string());
+                            }
+                        }
+                    }
+                    ui.add_sized([64.0, 20.0], egui::Label::new(RichText::new(worth).font(theme::mono(11.5)).color(theme::DIM))).on_hover_text("What the rule adds to the score: on Windows, on Linux. 0: it fires on more than one clean row in ten there, and does not count.");
+                    let title = if set.is_some() { format!("{}  ({} by default)", rule.title, rule.level.label()) } else { rule.title.to_string() };
+                    ui.add(egui::Label::new(RichText::new(title).font(theme::font(12.5)).color(if now == "off" { theme::FAINT } else { theme::TEXT })).truncate()).on_hover_text(format!("{} · ATT&CK {}", rule.title, rule.attack));
+                });
+            }
+        });
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            if primary(ui, "Done", app.time, app.effects) {
+                close = true;
+            }
+            ui.label(RichText::new("Kept with the case when its options are saved; the hunt then runs again over the rows already read.").font(theme::font(11.5)).color(theme::FAINT));
+        });
+    });
+    if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        actions.push(Action::CloseRules);
     }
 }
 

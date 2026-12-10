@@ -29,6 +29,7 @@
 //! spoke: a rule's clause starts with `rule <id> (<level>): `, the test's
 //! clause is in words. `suspicious` is the analyst's word, in `verdict`.
 
+pub mod explain;
 pub mod known_good;
 pub mod marks;
 pub mod measured;
@@ -143,11 +144,60 @@ pub struct HuntSettings {
     pub baseline: Option<NaiveDateTime>,
     pub alpha: f64,
     pub known_good: Vec<PathBuf>,
+    /// What this run is told about a rule, by id: turned off, or given another level.
+    pub rules: std::collections::BTreeMap<String, RuleSetting>,
+}
+
+/// What a run is told about one rule of the catalogue. Its points are not
+/// among what can be told: they are measured on clean machines, and a number
+/// typed in would stop meaning "one clean row in so many".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleSetting {
+    /// The rule is not run: it gives no clause, no points and no state.
+    Off,
+    /// The rule gives the state of this level (`high`: significant, `medium`: candidate, `low`: none by itself).
+    Level(Level),
+}
+
+impl RuleSetting {
+    pub fn label(self) -> &'static str {
+        match self {
+            RuleSetting::Off => "off",
+            RuleSetting::Level(l) => l.label(),
+        }
+    }
+}
+
+/// `H1002=off`, `H1027=high`, `H3013=default`: the rule and what it is set to
+/// (`None` for `default`, the level of the catalogue). The id in any case.
+pub fn parse_rule_setting(text: &str) -> Result<(String, Option<RuleSetting>), FaramirError> {
+    let invalid = |why: &str| FaramirError::HuntRuleInvalid(format!("{text}: {why}. Write it as H1002=off, H1027=high, H3013=default; --rules lists every rule"));
+    let (id, value) = text.split_once('=').ok_or_else(|| invalid("a rule and what to set it to, with = between"))?;
+    let id = id.trim().to_uppercase();
+    if rules::by_id(&id).is_none() {
+        return Err(invalid("no rule has that id"));
+    }
+    let setting = match value.trim().to_lowercase().as_str() {
+        "off" => Some(RuleSetting::Off),
+        "low" => Some(RuleSetting::Level(Level::Low)),
+        "medium" => Some(RuleSetting::Level(Level::Medium)),
+        "high" => Some(RuleSetting::Level(Level::High)),
+        "default" => None,
+        _ => return Err(invalid("the setting is one of off, low, medium, high, default")),
+    };
+    // (the level the catalogue already gives is not a setting)
+    let same = matches!(setting, Some(RuleSetting::Level(l)) if rules::by_id(&id).is_some_and(|r| r.level == l));
+    Ok((id, if same { None } else { setting }))
+}
+
+/// The settings of a case (`id` to `off`, `low`, `medium`, `high`) as the hunt takes them; what is not understood is left out.
+pub fn rule_settings(kept: &std::collections::BTreeMap<String, String>) -> std::collections::BTreeMap<String, RuleSetting> {
+    kept.iter().filter_map(|(id, value)| parse_rule_setting(&format!("{id}={value}")).ok().and_then(|(id, s)| s.map(|s| (id, s)))).collect()
 }
 
 impl Default for HuntSettings {
     fn default() -> Self {
-        HuntSettings { enabled: true, baseline: None, alpha: DEFAULT_ALPHA, known_good: Vec::new() }
+        HuntSettings { enabled: true, baseline: None, alpha: DEFAULT_ALPHA, known_good: Vec::new(), rules: Default::default() }
     }
 }
 
@@ -249,7 +299,12 @@ pub fn evaluate(events: &[Event], settings: &HuntSettings) -> (Vec<Verdict>, Hun
     let exempt: Vec<bool> = stock.iter().zip(&in_kg).map(|(s, k)| s.is_some() || k.is_some()).collect();
     // vouched for by its folder alone (a service in System32 no clean host and no list knows)
     let by_folder: Vec<bool> = stock.iter().zip(&in_kg).map(|(s, k)| *s == Some(known_good::STOCK_FOLDER) && k.is_none()).collect();
-    let matched: Vec<Vec<&'static Rule>> = rows.iter().map(rules::matching).collect();
+    // what the run was told about the rules: one turned off is not run, one given another level speaks at that level
+    let matched: Vec<Vec<&'static Rule>> = rows.iter().map(|row| rules::matching(row).into_iter().filter(|r| settings.rules.get(r.id) != Some(&RuleSetting::Off)).collect()).collect();
+    let level_of = |r: &Rule| match settings.rules.get(r.id) {
+        Some(RuleSetting::Level(l)) => *l,
+        _ => r.level,
+    };
 
     let (stats, rar) = rarity::rarity(&rows, settings.baseline, &exempt, settings.alpha);
     report.hosts = rar.hosts_windows + rar.hosts_linux;
@@ -278,7 +333,7 @@ pub fn evaluate(events: &[Event], settings: &HuntSettings) -> (Vec<Verdict>, Hun
         // common on this system is noise: its clause stays, it adds no points
         // and does not speak for the state.
         let mut fired = matched[i].clone();
-        fired.sort_by_key(|r| std::cmp::Reverse(r.level));
+        fired.sort_by_key(|r| std::cmp::Reverse(level_of(r)));
         // A deleted value whose key is not known says only that this text was once
         // in the registry: not in which key, nor when. When what it names is a file
         // of an installed program or of the system (Office writes its registrations
@@ -296,7 +351,7 @@ pub fn evaluate(events: &[Event], settings: &HuntSettings) -> (Vec<Verdict>, Hun
             points = rules::points_of(&counting, |id| measured::points(id, row.os));
         }
         for rule in &fired {
-            reasons.push(format!("rule {} ({}): {} [{}]", rule.id, rule.level.label(), rule.title, rule.attack));
+            reasons.push(format!("rule {} ({}): {} [{}]", rule.id, level_of(rule).label(), rule.title, rule.attack));
         }
         let mut ev = Evidence { rule_points: points, ..Default::default() };
         let vouched = exempt[i];
@@ -313,7 +368,7 @@ pub fn evaluate(events: &[Event], settings: &HuntSettings) -> (Vec<Verdict>, Hun
         let system_folder = matches!(row.family, huntscale::paths::DirFamily::System32 | huntscale::paths::DirFamily::SysWow64 | huntscale::paths::DirFamily::WindowsDir);
         let gone_and_stock = row.state != State::Live && (stock[i] == Some(known_good::PER_USER_SERVICE) || stock[i] == Some(known_good::PACKAGE_LEFTOVER) || (stock[i].is_some() && system_folder)) && counting.iter().all(|r| r.id == "H3014");
         let review_floor = (after_baseline && !vouched) || (row.state != State::Live && !clean && !gone_and_stock && !loose_and_quiet);
-        let command_speaks = by_folder[i] && counting.iter().any(|r| r.level == Level::Medium && rules::READS_THE_COMMAND.contains(&r.id));
+        let command_speaks = by_folder[i] && counting.iter().any(|r| level_of(r) == Level::Medium && rules::READS_THE_COMMAND.contains(&r.id));
 
         // what the statistics (and the row's state) say
         let by_test = if st.significant {
@@ -333,7 +388,7 @@ pub fn evaluate(events: &[Event], settings: &HuntSettings) -> (Vec<Verdict>, Hun
         // test judged it gives `candidate`, so a score never comes without a
         // state. An entry the clean reference hosts or the known-good CSV
         // carry is vouched for by identity: no rule changes its state.
-        let strongest = counting.first().map(|r| r.level);
+        let strongest = counting.first().map(|r| level_of(r));
         let by_rule = match strongest {
             _ if clean => None,
             Some(Level::High) => Some(Hunt::Significant),
@@ -609,6 +664,51 @@ mod tests {
         assert_eq!(v[2].hunt, Hunt::Significant, "a scratch folder speaks whatever the key was: {:?}", v[2]);
         assert_eq!(v[3].hunt, Hunt::Candidate, "{:?}", v[3]);
         assert_eq!(v[4].hunt, Hunt::Candidate, "{:?}", v[4]);
+    }
+
+    #[test]
+    fn a_rule_is_turned_off_or_given_another_level_for_a_run() {
+        diag::clear();
+        let events = vec![
+            ev("H", "windows:persistence:scheduled_task", "powershell.exe -WindowStyle Hidden -File D:\\jobs\\backup.ps1", "2026-10-28 12:00:00.000"),
+            ev("H", "windows:persistence:registry_run_key", "mshta http://x/a.hta", "2026-10-28 12:00:00.000"),
+        ];
+        let (v, _) = evaluate(&events, &HuntSettings::default());
+        assert_eq!((v[0].hunt, v[0].score), (Hunt::Candidate, 66), "two medium rules that read different facts: {:?}", v[0]);
+        assert_eq!(v[1].hunt, Hunt::Significant);
+        // one of the two off: its clause, its points and its say are gone
+        let set = |pairs: &[&str]| HuntSettings { rules: pairs.iter().map(|p| parse_rule_setting(p).unwrap()).filter_map(|(id, s)| s.map(|s| (id, s))).collect(), ..Default::default() };
+        let (v, _) = evaluate(&events, &set(&["H1002=off"]));
+        assert_eq!((v[0].hunt, v[0].score), (Hunt::Candidate, 33), "{:?}", v[0]);
+        assert!(!v[0].hunt_why().contains("H1002") && v[0].hunt_why().contains("rule H1027 (medium)"), "{}", v[0].hunt_why());
+        // the other made high: the state follows the level, the points stay what was measured
+        let (v, _) = evaluate(&events, &set(&["h1027=high"]));
+        assert_eq!((v[0].hunt, v[0].score), (Hunt::Significant, 66), "{:?}", v[0]);
+        assert!(v[0].hunt_why().starts_with("rule H1027 (high): "), "the strongest first: {}", v[0].hunt_why());
+        // made low, a rule gives no state by its level: a row nothing else judged is still a candidate
+        let (v, _) = evaluate(&events, &set(&["H1027=low", "H1002=low"]));
+        assert_eq!(v[0].hunt, Hunt::Candidate, "{:?}", v[0]);
+        assert!(v[0].hunt_why().contains("rule H1027 (low)") && v[0].hunt_why().contains("rule H1002 (low)"), "{}", v[0].hunt_why());
+        // both rules of the first row off: nothing speaks of it
+        let (v, _) = evaluate(&events, &set(&["H1002=off", "H1027=off"]));
+        assert_eq!((v[0].hunt, v[0].score), (Hunt::NotEvaluated, 0), "{:?}", v[0]);
+    }
+
+    #[test]
+    fn a_rule_setting_is_a_rule_of_the_catalogue_and_a_level() {
+        assert_eq!(parse_rule_setting("H1002=off").unwrap(), ("H1002".to_string(), Some(RuleSetting::Off)));
+        assert_eq!(parse_rule_setting(" h1027 = High ").unwrap(), ("H1027".to_string(), Some(RuleSetting::Level(Level::High))));
+        assert_eq!(parse_rule_setting("H1027=default").unwrap().1, None);
+        assert_eq!(parse_rule_setting("H1027=medium").unwrap().1, None, "the level it already has is not a setting");
+        for bad in ["H9999=off", "H1002", "H1002=loud", "=off", ""] {
+            let e = parse_rule_setting(bad).unwrap_err();
+            assert_eq!((e.code(), e.error_number()), ("ERR_HUNT_RULE_INVALID", 7015), "{bad}");
+            assert!(e.to_string().contains("--rules lists every rule"), "{e}");
+        }
+        let kept: std::collections::BTreeMap<String, String> = [("H1002", "off"), ("H1027", "high"), ("H0000", "off"), ("H3013", "loud")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        let read = rule_settings(&kept);
+        assert_eq!(read.len(), 2);
+        assert_eq!((read["H1002"].label(), read["H1027"].label()), ("off", "high"));
     }
 
     #[test]

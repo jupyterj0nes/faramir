@@ -26,6 +26,9 @@ faramir [OPTIONS] [ACTION]
 | `--alpha <ALPHA>` | False-discovery rate of the statistical test, the share of `significant` rows allowed to be false alarms. Default `0.05`. |
 | `--carry-marks <CSV>` | An earlier faramir CSV of the same evidence: its `verdict` and `notes` are copied onto every row with the same 14 event columns (the row hash masstin's `--carry-marks` uses, computed over faramir's columns), so marking is not lost when the evidence is parsed again. Repeatable. |
 | `--no-hunt` | Leave `hunt`, `hunt_score` and `hunt_why` empty. |
+| `--rule <ID=SETTING>` | Tell the hunt about one rule: `H1002=off` (not run: no clause, no points, no state), `H1027=high`, `=medium`, `=low` (the state that level gives), `=default` (back to the catalogue), `none` (every setting forgotten). Repeatable. With `--case` the settings are kept with the case and the hunt runs again over its rows. The points of a rule cannot be set: they are measured. See [Why a row has its score](#why-a-row-has-its-score). |
+| `--rules` | List the rules and exit: id, level, what it is set to (with `--case`, what the case keeps), its points on Windows and on Linux, ATT&CK technique, title. |
+| `--why <ROW>` | With `--case`: why that row of the timeline has its `hunt_score`, and exit. Each rule that fired with the points it added, the rules that count once, what the statistical test gave, how the score comes out. |
 | `--jobs <N>` | Targets (disk images, triage archives, directories, files) analysed at the same time, each on its own thread. Default, and 0: every thread the system gives the process (the logical cores, less any affinity or container limit), never more than there are targets. `1` is the sequential run. The rows come back in the order the targets were found, so the CSV is byte for byte the same whatever `N`; the console lines of targets running at the same time interleave. Each job needs about the memory of the largest dirty hive of its host while it is on it, and N images read at once from one mechanical disk get in each other's way: on a machine short of RAM, or with the images on one spinning disk, give a lower `N`. |
 | `--source-evidence <DIR>`, `--csv-output <DIR>` | Legacy Boromir flags, still accepted. |
 | `[ACTION]` | `all` (default), any `get-*` technique from the tables below, `get-deleted-persistence`, `get-linux-persistence`. |
@@ -150,6 +153,52 @@ Three rules keep it safe:
 Entries under HKLM, tasks and services need administrator rights. The registry of a user who is not logged on is not loaded, and is not touched. The row stays in the timeline, with a note saying when it was removed and where the copies are, until the machine is read again.
 
 In a case, this machine is read again each time `--live` is given: it is not what it was. What needs the raw disk is not in a live reading (the deleted files of the volume, `--carve`); the registry entries that were deleted are, since the hives hold them.
+
+## Why a row has its score
+
+The score of a row is not a black box: `--why ROW` lays it out, from the hunt columns of the row and nothing else (nothing is read or hunted again). ROW is the number of the row in the timeline of the case; 1 is the first row under the header.
+
+```
+faramir --case incident-4711 --why 12
+```
+
+```
+Row 12 · 2026-06-07 02:59:50.731 · WS01 · windows:persistence:scheduled_task
+powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "D:\jobs\sync.ps1"
+
+candidate, 66 point(s)
+
+Rules that fired (points: how rare each is on clean Windows machines)
+   +33  H1027 (medium)  Script run from a folder no program is installed in  [T1059]
+   +33  H1002 (medium)  PowerShell with hidden window or policy bypass  [T1059.001]
+  rules: 33 + 33 = 66
+
+Statistical test: did not judge this row (it needs --baseline or several hosts, and a row put to it)
+
+66 points, all from the rules: the statistical test did not judge this row.
+```
+
+A rule that reads the same fact as a heavier one (three rules that all say "it runs from AppData") is shown with `+0` and the reason; so is a rule that is noise on that system, and every rule of a row that is `habitual` or `baseline`, which is 0 whatever fired. When the statistical test spoke, its points are shown beside those of the rules, and the score is the larger of the two, never their sum. In the window: **why this score**, beside the score of the selected row.
+
+`--rules` lists the catalogue with what each rule is worth, and `--rule` changes what the hunt does with one:
+
+```
+faramir --rules
+faramir --case incident-4711 --rule H1002=off --rule H1027=high
+faramir --case incident-4711 --rule H1027=default
+faramir --case incident-4711 --rule none
+faramir -d /cases/triage -o out.csv --rule H3013=off
+```
+
+| Setting | What it does |
+|---|---|
+| `off` | The rule is not run: it leaves no clause in `hunt_why`, adds no points and gives no state. |
+| `high` | A row it fires on is `significant`. |
+| `medium` | A row it fires on is `candidate`, unless the entry is stock or known good. |
+| `low` | It adds its points and by itself changes no state a test or another rule gave. |
+| `default` | The level the catalogue gives it. |
+
+The level is yours to set because it is a claim about your network: a remote-management tool is a `candidate` in general and may be nothing where it is the one the helpdesk uses. The points are not: they are how rare the pattern is on clean machines, and a number typed in would stop meaning "one clean row in so many". A case keeps its settings in its `.faramir` file and says them at every hunt (`rules set: H1002=off H1027=high`); a row whose rule was given another level says both (`H1027 (high, medium by default)`). A rule that is not in the catalogue, or a level that is not one, is `ERR_HUNT_RULE_INVALID` (7015) and nothing is changed; a row the timeline does not have is `ERR_HUNT_ROW_NOT_FOUND` (7016).
 
 ## What a run takes from the machine
 

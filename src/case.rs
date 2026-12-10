@@ -45,11 +45,13 @@ pub struct Settings {
     pub no_hunt: bool,
     /// faramir CSVs of clean hosts (`--known-good`).
     pub known_good: Vec<String>,
+    /// What the hunt of this case is told about a rule (`--rule`): its id, and `off`, `low`, `medium` or `high`.
+    pub rules: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { baseline: None, alpha: crate::hunt::DEFAULT_ALPHA, carve: false, no_hunt: false, known_good: Vec::new() }
+        Settings { baseline: None, alpha: crate::hunt::DEFAULT_ALPHA, carve: false, no_hunt: false, known_good: Vec::new(), rules: Default::default() }
     }
 }
 

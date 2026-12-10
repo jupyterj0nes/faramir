@@ -378,6 +378,10 @@ pub enum FaramirError {
     HuntMarksLoaded(String),
     /// `--carry-marks` file is not a faramir timeline with a `verdict`/`notes` tail (7014)
     HuntMarksNotTimeline(String),
+    /// `--rule` names a rule that is not in the catalogue, or a level that is not one (7015)
+    HuntRuleInvalid(String),
+    /// `--why` was given a row the timeline of the case does not have (7016)
+    HuntRowNotFound(String),
 }
 
 impl FaramirError {
@@ -559,6 +563,8 @@ impl FaramirError {
             Self::HuntMarksOpenFailed(_) => "ERR_HUNT_MARKS_OPEN",
             Self::HuntMarksLoaded(_) => "ERR_HUNT_MARKS_LOADED",
             Self::HuntMarksNotTimeline(_) => "ERR_HUNT_MARKS_NOT_TIMELINE",
+            Self::HuntRuleInvalid(_) => "ERR_HUNT_RULE_INVALID",
+            Self::HuntRowNotFound(_) => "ERR_HUNT_ROW_NOT_FOUND",
         }
     }
 
@@ -740,6 +746,8 @@ impl FaramirError {
             Self::HuntMarksOpenFailed(_) => 7012,
             Self::HuntMarksLoaded(_) => 7013,
             Self::HuntMarksNotTimeline(_) => 7014,
+            Self::HuntRuleInvalid(_) => 7015,
+            Self::HuntRowNotFound(_) => 7016,
         }
     }
 
@@ -1011,7 +1019,9 @@ impl FaramirError {
             | Self::HuntAfterBaseline(s)
             | Self::HuntMarksOpenFailed(s)
             | Self::HuntMarksLoaded(s)
-            | Self::HuntMarksNotTimeline(s) => s,
+            | Self::HuntMarksNotTimeline(s)
+            | Self::HuntRuleInvalid(s)
+            | Self::HuntRowNotFound(s) => s,
         }
     }
 
@@ -1189,6 +1199,8 @@ impl FaramirError {
             Self::HuntMarksOpenFailed(e()),
             Self::HuntMarksLoaded(e()),
             Self::HuntMarksNotTimeline(e()),
+            Self::HuntRuleInvalid(e()),
+            Self::HuntRowNotFound(e()),
         ]
     }
 }
@@ -1372,6 +1384,8 @@ impl fmt::Display for FaramirError {
             Self::HuntMarksOpenFailed(s) => write!(f, "Cannot open the CSV to carry marks from: {}", s),
             Self::HuntMarksLoaded(s) => write!(f, "Marks carried: {}", s),
             Self::HuntMarksNotTimeline(s) => write!(f, "Not a faramir timeline with verdict/notes: {}", s),
+            Self::HuntRuleInvalid(s) => write!(f, "Not a rule setting: {}", s),
+            Self::HuntRowNotFound(s) => write!(f, "No such row: {}", s),
         }
     }
 }

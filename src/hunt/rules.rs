@@ -1347,6 +1347,13 @@ pub fn matching(row: &Row) -> Vec<&'static Rule> {
     RULES.iter().chain(LATER).filter(|r| r.matches(row)).collect()
 }
 
+/// Every rule of the catalogue, by id.
+pub fn all() -> Vec<&'static Rule> {
+    let mut every: Vec<&'static Rule> = RULES.iter().chain(LATER).collect();
+    every.sort_by_key(|r| r.id);
+    every
+}
+
 pub fn by_id(id: &str) -> Option<&'static Rule> {
     RULES.iter().chain(LATER).find(|r| r.id == id)
 }

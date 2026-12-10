@@ -69,6 +69,10 @@ pub struct StartOptions {
     pub select: Option<usize>,
     /// Ask about the removal of the selected row as the window opens.
     pub removal: bool,
+    /// Open on why the selected row has its score.
+    pub score: bool,
+    /// Open on the rules of the hunt.
+    pub rules: bool,
     /// Open the options of the case.
     pub options: bool,
     /// Open the notes of the case.
@@ -194,6 +198,12 @@ pub(crate) enum Action {
     /// Do the removal that is shown.
     DoRemoval,
     CloseRemoval,
+    /// Why this row has its score: each rule, its points, the test, the total.
+    Score(u32),
+    CloseScore,
+    /// The rules of the hunt, to turn one off or give it another level.
+    OpenRules,
+    CloseRules,
     /// Show a folder in the file manager.
     OpenFolder(PathBuf),
     Show(View),
@@ -287,6 +297,12 @@ pub struct App {
     pub(crate) confirm_remove: Option<String>,
     /// The removal of an entry from this machine that is being asked about.
     pub(crate) removal: Option<Removal>,
+    /// The row whose score is being explained.
+    pub(crate) score_row: Option<u32>,
+    /// The rules of the hunt are open, over the options of the case.
+    pub(crate) rules_open: bool,
+    /// What the list of rules is narrowed by.
+    pub(crate) rules_find: String,
     pub(crate) effects: bool,
     pub(crate) time: f64,
     /// When the rows shown last changed: the charts open from there.
@@ -330,6 +346,7 @@ pub struct App {
     shot_done: Arc<AtomicBool>,
     start_select: Option<usize>,
     start_removal: bool,
+    start_score: bool,
 }
 
 impl App {
@@ -380,7 +397,7 @@ impl App {
             slow_since: None,
             last_frame: None,
             calmed: false,
-            options_open: start.options,
+            options_open: start.options || start.rules,
             opt: Settings::default(),
             opt_carve_free: false,
             opt_baseline: String::new(),
@@ -389,6 +406,9 @@ impl App {
             opt_error: String::new(),
             confirm_remove: None,
             removal: None,
+            score_row: None,
+            rules_open: start.rules,
+            rules_find: String::new(),
             effects: !start.still && (!start.on_cpu || start.motion),
             time: 0.0,
             grown_from: 0.0,
@@ -420,6 +440,7 @@ impl App {
             shot_done: Arc::new(AtomicBool::new(false)),
             start_select: start.select,
             start_removal: start.removal,
+            start_score: start.score,
         };
         if let Some(s) = start.search {
             app.filter.text = s;
@@ -814,6 +835,13 @@ impl App {
             a.push("--carve-unallocated".into());
         }
         a.push(if self.opt.no_hunt { "--no-hunt" } else { "--hunt" }.into());
+        // (what the case kept is forgotten first, so a rule put back to its own level goes back)
+        a.push("--rule".into());
+        a.push("none".into());
+        for (id, to) in &self.opt.rules {
+            a.push("--rule".into());
+            a.push(format!("{id}={to}"));
+        }
         if self.opt.known_good.is_empty() {
             a.push("--known-good".into());
             a.push("none".into());
@@ -993,6 +1021,7 @@ impl App {
         }
         self.opt_error.clear();
         self.options_open = false;
+        self.rules_open = false;
         self.do_action(Action::Analyse, ctx);
     }
 
@@ -1139,6 +1168,17 @@ impl App {
                 }
             }
             Action::CloseRemoval => self.removal = None,
+            Action::Score(row) => self.score_row = Some(row),
+            Action::CloseScore => self.score_row = None,
+            Action::OpenRules => {
+                self.score_row = None;
+                if !self.options_open {
+                    self.options_from_case_keep_edits();
+                }
+                self.options_open = true;
+                self.rules_open = true;
+            }
+            Action::CloseRules => self.rules_open = false,
             Action::OpenFolder(folder) => {
                 #[cfg(windows)]
                 if folder.is_dir() {
@@ -1428,6 +1468,9 @@ impl App {
                 if std::mem::take(&mut self.start_removal) {
                     actions.push(Action::AskRemoval(row));
                 }
+                if std::mem::take(&mut self.start_score) {
+                    actions.push(Action::Score(row));
+                }
                 self.scroll_to = Some(n);
             }
         }
@@ -1467,8 +1510,14 @@ impl App {
         if self.options_open {
             views::options(self, &ctx, &mut actions);
         }
+        if self.options_open && self.rules_open {
+            views::rules(self, &ctx, &mut actions);
+        }
         if self.removal.is_some() {
             views::removal(self, &ctx, &mut actions);
+        }
+        if self.score_row.is_some() {
+            views::score(self, &ctx, &mut actions);
         }
         if self.notes_open {
             views::notes(self, &ctx, &mut actions);
