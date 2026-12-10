@@ -244,11 +244,16 @@ pub(crate) fn show(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
         let low = Rect::from_min_max(pos2(area.left(), y), pos2(area.right(), area.bottom() - 44.0));
         let split = low.left() + low.width() * 0.54;
         card(ui, Rect::from_min_max(low.min, pos2(split - 9.0, low.bottom())), "lesson", theme::BORDER, appear(3.0), |ui| {
-            caption(ui, "WHAT IT IS", theme::DIM);
-            said(ui, lesson.what, 18.0, theme::TEXT);
+            let (simple, example) = teach::plain(&lesson);
+            caption(ui, "IN PLAIN WORDS", theme::ACCENT);
+            said(ui, simple, 18.0, theme::TEXT);
             ui.add_space(6.0);
-            caption(ui, "HOW IT IS SET", theme::DIM);
-            said(ui, lesson.set, 16.0, theme::SILVER);
+            caption(ui, "AN EXAMPLE", theme::GOLD);
+            said(ui, example, 16.0, theme::TEXT);
+            ui.add_space(6.0);
+            caption(ui, "MORE PRECISELY", theme::DIM);
+            said(ui, lesson.what, 14.5, theme::SILVER);
+            said(ui, lesson.set, 14.5, theme::SILVER);
             if !known {
                 ui.add_space(6.0);
                 written(ui, &r.cols[col::ARTIFACT], 12.0, theme::FAINT);
