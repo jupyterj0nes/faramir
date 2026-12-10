@@ -724,6 +724,29 @@ fn values_menu(ui: &mut Ui, items: &[(String, usize)], kept: Option<&str>, pick:
     });
 }
 
+/// The column of the table that is `x` to the right of where the first one
+/// starts, as a text filter names it, and what the row has there: what a right
+/// click on a cell offers to ask for. `widths` are those of the columns before
+/// the command, which takes what is left. The state and the score of the hunt
+/// are not texts: a click on them asks of why the hunt said it.
+pub(super) fn cell_at(x: f32, widths: &[f32; 7], r: &data::Row) -> (&'static str, String) {
+    let mut right = 0.0;
+    for (i, w) in widths.iter().enumerate() {
+        right += w;
+        if x < right {
+            return match i {
+                0 => ("time", r.cols[col::TIME].clone()),
+                1 => ("host", r.cols[col::HOST].clone()),
+                2 | 3 => ("why", String::new()),
+                4 => ("technique", r.technique.clone()),
+                5 => ("state", r.cols[col::STATE].clone()),
+                _ => ("user", r.user().to_string()),
+            };
+        }
+    }
+    ("command", r.cols[col::COMMAND].clone())
+}
+
 /// A text asked of one column: a box to type it in, and the two things to
 /// ask (Enter asks for the rows that hold it).
 fn text_in_column(ui: &mut Ui, column: &str, typed: &mut String, actions: &mut Vec<Action>) {
@@ -1183,9 +1206,26 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
             if resp.clicked() {
                 actions.push(Action::Select(if is_selected { None } else { Some(index) }));
             }
-            resp.context_menu(|ui| {
+            // the column the right click fell on, with what the row has there: the menu asks for a text in it
+            let asked_id = egui::Id::unique("cell_asked");
+            if resp.secondary_clicked() {
+                let at = resp.interact_pointer_pos().map_or(f32::MAX, |p| p.x);
+                let (column, text) = cell_at(at - (rect.left() + 14.0), &fixed.map(|c| c.1), r);
+                ui.data_mut(|d| d.insert_temp(asked_id, (column.to_string(), text)));
+            }
+            egui::Popup::context_menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                 ui.set_min_width(250.0);
                 ui.label(RichText::new(format!("{} · {}", r.cols[col::HOST], r.technique)).font(theme::font(11.5)).color(theme::DIM));
+                ui.separator();
+                if r.hunt != Hunt::None && ui.button(RichText::new(format!("Why this score: {}…", r.score)).color(theme::GOLD)).on_hover_text("Each rule that fired with the points it added, what the statistical test gave, and how the score comes out of the two.").clicked() {
+                    actions.push(Action::Score(index));
+                    ui.close();
+                }
+                // a text in the column that was clicked: the rows that hold it, or that do not
+                let (column, mut typed): (String, String) = ui.data(|d| d.get_temp(asked_id)).unwrap_or_else(|| ("command".to_string(), r.cols[col::COMMAND].clone()));
+                ui.label(RichText::new(format!("Rows whose {column}:")).font(theme::font(11.5)).color(theme::DIM));
+                text_in_column(ui, &column, &mut typed, actions);
+                ui.data_mut(|d| d.insert_temp(asked_id, (column, typed)));
                 ui.separator();
                 if ui.button("Copy the command").clicked() {
                     actions.push(Action::Copy(r.cols[col::COMMAND].clone(), "command"));
@@ -1284,7 +1324,7 @@ fn detail(app: &mut App, ui: &mut Ui, row: u32, actions: &mut Vec<Action>) {
                 ui.label(RichText::new(format!("· {} · {}", r.cols[col::HOST], r.cols[col::STATE])).color(theme::DIM));
                 if r.hunt != Hunt::None {
                     ui.label(RichText::new(format!("{}  {}", theme::state_label(data::state_slot(r.hunt)), r.score)).color(c).strong());
-                    if ui.add(egui::Label::new(RichText::new("why this score").font(theme::font(11.0)).color(theme::GOLD)).sense(Sense::click())).on_hover_text("Each rule that fired with the points it added, what the statistical test gave, and how the score comes out of the two.").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    if ui.add(egui::Button::new(RichText::new("Why this score?").font(theme::font(12.0)).color(theme::BG_DEEP).strong()).fill(theme::GOLD).corner_radius(8).small()).on_hover_text("Each rule that fired with the points it added, what the statistical test gave, and how the score comes out of the two.").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         actions.push(Action::Score(row));
                     }
                 }
@@ -2023,6 +2063,28 @@ pub(super) fn overlays(app: &mut App, ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_right_click_asks_of_the_column_it_fell_on() {
+        let widths = [150.0f32, 118.0, 112.0, 64.0, 190.0, 96.0, 110.0];
+        let r = data::Row::from_fields("2026-10-28 12:00:00.000", "WS01", "windows:persistence:registry_run_key", r"C:\Users\Public\a.exe /run", "significant", "33");
+        let at = |x: f32| cell_at(x, &widths, &r);
+        assert_eq!(at(10.0), ("time", "2026-10-28 12:00:00.000".to_string()));
+        assert_eq!(at(151.0), ("host", "WS01".to_string()));
+        // the state and the score of the hunt are not texts: why the hunt said it is
+        assert_eq!(at(270.0), ("why", String::new()));
+        assert_eq!(at(400.0), ("why", String::new()));
+        assert_eq!(at(450.0), ("technique", r.technique.clone()));
+        assert_eq!(at(640.0), ("state", "live".to_string()));
+        assert_eq!(at(735.0).0, "user");
+        // past the last of them, and wherever the pointer was not known: the command
+        assert_eq!(at(840.0), ("command", r"C:\Users\Public\a.exe /run".to_string()));
+        assert_eq!(at(f32::MAX).0, "command");
+        // every name is one a text filter takes
+        for x in [10.0, 151.0, 270.0, 450.0, 640.0, 735.0, 2000.0] {
+            assert!(data::TEXT_COLUMNS.iter().any(|c| c.0 == at(x).0), "{}", at(x).0);
+        }
+    }
 
     #[test]
     fn the_count_of_rows_shown_is_never_written_over_the_chips() {
