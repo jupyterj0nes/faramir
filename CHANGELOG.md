@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### The work on a case, from the command line
+
+What the window does with a case that was read, the command line now does too, on the same case and timeline.
+
+- **`--rows`**, with **`--filter PART`**, **`--search WORDS`**, **`--view NAME`** and **`--by-score`**: the rows as a table, each with its number, narrowed as the window narrows them.
+- **`--mark ROWS --verdict … --note …`**: a verdict or a note on rows, by number, by span, or on every row the filter lets through (`shown`).
+- **`--notes`**, **`--set-notes TEXT`**: the notes of the case.
+- **`--views`**, **`--save-view NAME`**, **`--delete-view NAME`**: the views of the case; each is listed as the options that ask the same.
+- **`--summary`**: the figures of Overview, Chronicle and Explorer: by what the hunt said, host, technique, state, user, score and day.
+- **`--export CSV`**: the rows shown, as a timeline.
+- **`--to-agentc00pr FOLDER`**: the timeline into a case of agentc00pr, and its window on it.
+- New errors: `ERR_CASE_FILTER_INVALID` (8008), `ERR_CASE_MARK_INVALID` (8009), `ERR_CASE_VIEW_NOT_FOUND` (8010), `ERR_CASE_AGENTC00PR` (8011).
+- A build without the window (`cargo build --release`, no `--features ui`) has all of it.
+
 ### The score of a row, laid out, and the rules in your hands
 
 - **`--why ROW`** (with `--case`) and **why this score** in the window: each rule that fired with the points it added, the rules that count once because they read the same fact, what the statistical test gave, and how the score comes out of the two. Worked out from the hunt columns of the row: a timeline written earlier explains itself too.

@@ -6,7 +6,7 @@
 pub mod agent;
 pub mod charts;
 pub mod chronicle;
-pub mod data;
+pub use crate::rows as data;
 pub mod explorer;
 pub mod fx;
 pub mod logo;
@@ -29,8 +29,7 @@ use data::{Filter, SavedView, Timeline};
 
 /// The keys of the case file the window keeps: the analyst's views, the notes
 /// of the case, and how the window was left.
-const KEY_VIEWS: &str = "views";
-const KEY_NOTES: &str = "notes";
+use crate::casework::{KEY_NOTES, KEY_VIEWS};
 const KEY_WINDOW: &str = "window";
 
 /// How the window is started.

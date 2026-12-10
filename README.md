@@ -163,6 +163,8 @@ The four become one figure, compared with the reference rows: 13 points if one r
 
 **No black box.** `faramir --case X --why ROW`, or **why this score** beside any row in the window, lays out the number of that row: each rule with the points it added, the ones that count once, the test, the total. `--rules` lists every rule with what it is worth, and `--rule H1002=off` or `--rule H1027=high` turns one off or gives it another level for your case. [Usage →](docs/usage.md#why-a-row-has-its-score)
 
+**The window and the command line do the same.** What you do with a case in the window (narrow the rows, mark them, keep notes and views, read the figures) has its option: `--rows --filter hunt=significant`, `--mark 12 --verdict suspicious`, `--notes`, `--view`, `--summary`, `--export`. [Usage →](docs/usage.md#working-a-case-from-the-command-line)
+
 Every rule, where each criterion comes from and what was measured: [Hunting →](docs/hunting.md)
 
 The rules are kept honest by a corpus in the repository: 184 persistence rows in the shape attacks leave them and 130 rows of ordinary software that look a little odd. 183 of the 184 are flagged, 12 of the 130 are said to be significant, and a change to a rule that moves a row fails the tests.

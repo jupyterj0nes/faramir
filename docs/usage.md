@@ -29,6 +29,22 @@ faramir [OPTIONS] [ACTION]
 | `--rule <ID=SETTING>` | Tell the hunt about one rule: `H1002=off` (not run: no clause, no points, no state), `H1027=high`, `=medium`, `=low` (the state that level gives), `=default` (back to the catalogue), `none` (every setting forgotten). Repeatable. With `--case` the settings are kept with the case and the hunt runs again over its rows. The points of a rule cannot be set: they are measured. See [Why a row has its score](#why-a-row-has-its-score). |
 | `--rules` | List the rules and exit: id, level, what it is set to (with `--case`, what the case keeps), its points on Windows and on Linux, ATT&CK technique, title. |
 | `--why <ROW>` | With `--case`: why that row of the timeline has its `hunt_score`, and exit. Each rule that fired with the points it added, the rules that count once, what the statistical test gave, how the score comes out. |
+| `--rows` | With `--case`: the rows of its timeline as a table, and exit. `ROW` is the number `--why`, `--mark` and `--live-remove` take. Narrowed by `--filter`, `--search`, `--view`; `--by-score` orders them. See [Working a case from the command line](#working-a-case-from-the-command-line). |
+| `--export <CSV>` | With `--case`: the rows shown, written as a timeline (the same 19 columns), and exit. |
+| `--summary` | With `--case`: the figures of the case and exit: by what the hunt said, by host, technique, state, user, score and day. |
+| `--filter <PART>` | Narrow the rows the options above and below work on. Repeatable. `host=`, `technique=`, `found=`, `user=`, `system=`, `hunt=`, `score=N` or `N-M`, `hour=sat,03`, `contains=COLUMN:TEXT`, `not-contains=COLUMN:TEXT`, `from=`, `to=`, `not-host=`, `not-technique=`, `marked`, `gone`. The parts `--ui-filter` takes. |
+| `--search <WORDS>` | Narrow the rows to the ones that hold every word, in any case. |
+| `--view <NAME>` | Narrow the rows by a view of the case or one every case has (`--views`). |
+| `--by-score` | The rows by what the hunt said and their score, highest first. |
+| `--mark <ROWS>` | With `--case`: mark rows (`12`, `3,7,10-12`, or `shown` for the rows the filter lets through) with `--verdict` and `--note`, and exit. |
+| `--verdict <VERDICT>` | With `--mark`: `suspicious`, `confirmed`, `benign`, or `none` to take it off. |
+| `--note <TEXT>` | With `--mark`: the note of the rows; an empty text takes it off. |
+| `--notes` | With `--case`: print the notes of the case, and exit. |
+| `--set-notes <TEXT>` | With `--case`: write the notes of the case (an empty text takes them off), and exit. |
+| `--views` | With `--case`: list the views, each with the options that ask the same, and exit. |
+| `--save-view <NAME>` | With `--case`: keep what `--filter`, `--search`, `--view` and `--by-score` ask for under a name, and exit. |
+| `--delete-view <NAME>` | With `--case`: forget a view kept in the case, and exit. |
+| `--to-agentc00pr <FOLDER>` | With `--case`: take its timeline into the case of agentc00pr in that folder (made when it is not one yet; `--agentc00pr-name` names it) and open agentc00pr's window on it, on the rows shown when a filter is given. |
 | `--jobs <N>` | Targets (disk images, triage archives, directories, files) analysed at the same time, each on its own thread. Default, and 0: every thread the system gives the process (the logical cores, less any affinity or container limit), never more than there are targets. `1` is the sequential run. The rows come back in the order the targets were found, so the CSV is byte for byte the same whatever `N`; the console lines of targets running at the same time interleave. Each job needs about the memory of the largest dirty hive of its host while it is on it, and N images read at once from one mechanical disk get in each other's way: on a machine short of RAM, or with the images on one spinning disk, give a lower `N`. |
 | `--source-evidence <DIR>`, `--csv-output <DIR>` | Legacy Boromir flags, still accepted. |
 | `[ACTION]` | `all` (default), any `get-*` technique from the tables below, `get-deleted-persistence`, `get-linux-persistence`. |
@@ -153,6 +169,63 @@ Three rules keep it safe:
 Entries under HKLM, tasks and services need administrator rights. The registry of a user who is not logged on is not loaded, and is not touched. The row stays in the timeline, with a note saying when it was removed and where the copies are, until the machine is read again.
 
 In a case, this machine is read again each time `--live` is given: it is not what it was. What needs the raw disk is not in a live reading (the deleted files of the volume, `--carve`); the registry entries that were deleted are, since the hives hold them.
+
+## Working a case from the command line
+
+Everything the window does with a case that was read, the command line does too, on the same case file and the same timeline: a mark made here is the one the window shows, and a view kept there is one `--view` takes. None of these options reads evidence or hunts again; each does its work and exits.
+
+| In the window | On the command line |
+|---|---|
+| The table of the timeline, the search box, the Filter menu, the headers and the right click on a cell | `--rows` with `--filter`, `--search`, `--by-score` |
+| A view picked in Views | `--view NAME` |
+| Views: keep this one, forget it | `--save-view NAME`, `--delete-view NAME`, `--views` |
+| A verdict or a note on a row | `--mark ROWS --verdict … --note …` |
+| Notes | `--notes`, `--set-notes TEXT` |
+| Overview, Chronicle, Explorer | `--summary` |
+| Why this score? | `--why ROW` |
+| explain | `--explain TECHNIQUE` |
+| Options of the case, Edit the rules… | `--baseline`, `--alpha`, `--known-good`, `--carve`, `--no-hunt`, `--rule`, `--rules` |
+| Add files, Add a folder, read again, take a piece out | `-f`, `-d`, `--reanalyse`, `--remove` |
+| This computer | `--live` |
+| Remove from this computer… | `--live-remove ROW --yes` |
+| in agentc00pr, agentc00pr | `--to-agentc00pr FOLDER` |
+| Show timeline file, copy the row | `--export CSV` (or the timeline itself, beside the case) |
+
+Present (the slides) and About are for the eyes and have nothing to print; what a slide says of a technique is `--explain`.
+
+```
+faramir --case incident-4711 --summary
+faramir --case incident-4711 --filter hunt=significant --by-score
+faramir --case incident-4711 --filter technique="scheduled task" --filter not-contains=command:\windows\ --search powershell
+faramir --case incident-4711 --why 2922
+faramir --case incident-4711 --mark 2922 --verdict suspicious --note "task of no known product, ask the owner"
+faramir --case incident-4711 --filter contains=command:sync.ps1 --mark shown --verdict confirmed
+faramir --case incident-4711 --view "What I marked" --export marked.csv
+faramir --case incident-4711 --filter hunt=significant --by-score --save-view "to review"
+faramir --case incident-4711 --set-notes "Entry point: the task of 2026-06-06. Owner asked."
+```
+
+`--rows` prints one row a line: its number, time, host, what the hunt said, score, technique, state, user, verdict and the whole command.
+
+```
+ ROW  TIME (UTC)           HOST  HUNT         SCORE  TECHNIQUE       STATE  USER    VERDICT     COMMAND
+2922  2026-06-06 02:59:02  WS01  significant     66  scheduled task  live   System  suspicious  powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "D:\jobs\sync.ps1"
+1 of 4,071 row(s)
+```
+
+The number of a row is its place in the timeline of the case, 1 for the first row under the header. It holds until the case is run again (`-f`, `-d`, `--reanalyse`, `--rule`): a run writes the timeline anew, so ask `--rows` again before marking. The marks themselves stay on their rows through a run.
+
+`--filter` takes one part each time, and the parts add up; they are the ones the window writes on its chips and `--ui-filter` takes. `--views` writes every view as the options that ask the same, so a view kept in the window can be read, and repeated, here.
+
+| Wrong | Error |
+|---|---|
+| A `--filter` that is no part of a filter | `ERR_CASE_FILTER_INVALID` (8008) |
+| A `--mark` that names no row, a `--verdict` that is not one, a mark with neither verdict nor note | `ERR_CASE_MARK_INVALID` (8009) |
+| A `--view` or `--delete-view` the case does not have | `ERR_CASE_VIEW_NOT_FOUND` (8010) |
+| `--to-agentc00pr` without agentc00pr, or a timeline agentc00pr did not take | `ERR_CASE_AGENTC00PR` (8011) |
+| A case with no timeline yet | `ERR_CASE_UNREADABLE` (8001) |
+
+Nothing is written when one of these is said.
 
 ## Why a row has its score
 

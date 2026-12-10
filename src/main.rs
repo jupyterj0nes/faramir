@@ -285,6 +285,74 @@ struct Args {
     #[arg(long = "why", value_name = "ROW", requires = "case", conflicts_with_all = ["ui", "live", "live_remove"])]
     why: Option<usize>,
 
+    /// The rows of the timeline of the case, as a table, and exit: ROW (the number --why, --mark and --live-remove take), time, host, what the hunt said, score, technique, how it was found, user, verdict and the whole command. Narrowed by --filter, --search and --view, ordered by --by-score: what the table of the window shows with the same filter. Given --filter, --search, --view or --by-score and nothing else to do, the rows are printed too. Nothing is read or hunted again
+    #[arg(long = "rows", requires = "case", conflicts_with_all = WORK_APART)]
+    rows: bool,
+
+    /// Write the rows of the timeline of the case that --filter, --search and --view let through (every row without them) to this CSV, and exit: a timeline as faramir writes one, the same 19 columns, in the order asked (--by-score). It opens with --ui-timeline and is taken by --carry-marks
+    #[arg(long = "export", value_name = "CSV", requires = "case", conflicts_with_all = WORK_APART)]
+    export: Option<PathBuf>,
+
+    /// The figures of the case, and exit: rows by what the hunt said, rows marked, and rows, flagged rows and significant rows by host, by technique, by how the entry was found, by user, by score and by day (the 15 days with most flagged rows). What Overview, Chronicle and Explorer draw in the window. Narrowed by --filter, --search and --view
+    #[arg(long = "summary", requires = "case", conflicts_with_all = WORK_APART)]
+    summary: bool,
+
+    /// Narrow the rows --rows, --export, --summary, --mark shown, --save-view and --to-agentc00pr work on. Repeatable; the parts add up. `host=NAME`, `technique=NAME` (as --rows writes it: `scheduled task`), `found=STATE` (live, deleted, carved…), `user=NAME`, `system=windows|linux`, `hunt=significant|candidate|habitual|baseline|not-evaluated` (several add), `score=N` (N or more) or `score=N-M`, `hour=DAY,HOUR` (`hour=sat,03`, UTC), `contains=COLUMN:TEXT` and `not-contains=COLUMN:TEXT` (COLUMN: command, host, technique, user, process, source, state, why, verdict, notes, time; any case), `from=DATE`, `to=DATE` (`2026-10-26` or `"2026-10-26 14:00:00"`, UTC), `not-host=NAME`, `not-technique=NAME`, `marked` (the rows you marked), `gone` (no longer on the live system). The same parts --ui-filter takes. What is not a part is ERR_CASE_FILTER_INVALID
+    #[arg(long = "filter", value_name = "PART", requires = "case", conflicts_with_all = WORK_APART)]
+    filter: Vec<String>,
+
+    /// Narrow the rows to the ones that hold every one of these words, in any case, in the host, artifact, users, process, command, source, hunt_why, verdict or notes: the search box of the window
+    #[arg(long = "search", value_name = "WORDS", requires = "case", conflicts_with_all = WORK_APART)]
+    search: Option<String>,
+
+    /// Narrow the rows by a view: one kept in the case (--save-view) or one every case has ("Everything", "What the hunt flagged", "Significant only", "No longer on the live system", "What I marked"). --views lists them. Any --filter adds to it. A name that is not a view is ERR_CASE_VIEW_NOT_FOUND
+    #[arg(long = "view", value_name = "NAME", requires = "case", conflicts_with_all = WORK_APART)]
+    view: Option<String>,
+
+    /// Order the rows by what the hunt said and their score, highest first, not by time
+    #[arg(long = "by-score", requires = "case", conflicts_with_all = WORK_APART)]
+    by_score: bool,
+
+    /// Mark rows of the timeline of the case with your verdict or a note, and exit: ROWS are their numbers as --rows writes them (`12`, `3,7,10-12`), or `shown` for every row --filter, --search or --view let through. Say what with --verdict, --note or both; what is not given stays as the row has it. Written to the timeline of the case, in its `verdict` and `notes` columns, as a mark made in the window. A row the timeline does not have is ERR_CASE_MARK_INVALID and nothing is written
+    #[arg(long = "mark", value_name = "ROWS", requires = "case", conflicts_with_all = WORK_APART)]
+    mark: Option<String>,
+
+    /// With --mark: the verdict. `suspicious`, `confirmed`, `benign`, or `none` to take it off
+    #[arg(long = "verdict", value_name = "VERDICT", requires = "mark")]
+    verdict: Option<String>,
+
+    /// With --mark: the note of the rows. An empty text (`--note ""`) takes it off
+    #[arg(long = "note", value_name = "TEXT", requires = "mark")]
+    note: Option<String>,
+
+    /// Print the notes of the case (the ones the Notes button of the window keeps), and exit
+    #[arg(long = "notes", requires = "case", conflicts_with_all = WORK_APART)]
+    notes: bool,
+
+    /// Write the notes of the case, and exit: the whole text, in place of the one it had. An empty text (`--set-notes ""`) takes them off
+    #[arg(long = "set-notes", value_name = "TEXT", requires = "case", conflicts_with_all = WORK_APART)]
+    set_notes: Option<String>,
+
+    /// List the views, and exit: the ones every case has and the ones kept in this case, each with the options that ask the same
+    #[arg(long = "views", requires = "case", conflicts_with_all = WORK_APART)]
+    views: bool,
+
+    /// Keep what --filter, --search, --view and --by-score ask for in the case, under this name, and exit: the Views menu of the window offers it, and --view takes it. A view of that name is replaced
+    #[arg(long = "save-view", value_name = "NAME", requires = "case", conflicts_with_all = WORK_APART)]
+    save_view: Option<String>,
+
+    /// Forget a view kept in the case, and exit. The views every case has cannot be forgotten
+    #[arg(long = "delete-view", value_name = "NAME", requires = "case", conflicts_with_all = WORK_APART)]
+    delete_view: Option<String>,
+
+    /// Take the timeline of the case to agentc00pr and open its window on it, as "agentc00pr" in the window does: FOLDER is the folder of a case of agentc00pr (the timeline is added to it) or a folder that is not one yet (the case is made there, see --agentc00pr-name). With --filter, --search or --view, agentc00pr opens on those rows only (2000 at most). agentc00pr is the one next to faramir, or on the PATH. The case of faramir remembers the case it was taken to. ERR_CASE_AGENTC00PR when agentc00pr is not found or does not take it
+    #[arg(long = "to-agentc00pr", value_name = "FOLDER", requires = "case", conflicts_with_all = WORK_APART)]
+    to_agentc00pr: Option<String>,
+
+    /// With --to-agentc00pr and a folder that is not a case yet: the name of the new case of agentc00pr (the name of the folder when not given)
+    #[arg(long = "agentc00pr-name", value_name = "NAME", requires = "to_agentc00pr")]
+    agentc00pr_name: Option<String>,
+
     /// Earlier faramir CSV of the same evidence: its verdict and notes are
     /// copied onto every row with the same 14 event columns. Repeatable.
     #[arg(long = "carry-marks", value_name = "CSV")]
@@ -492,6 +560,73 @@ fn list_rules(set: &std::collections::BTreeMap<String, String>) -> String {
     }
     out.push_str("\nLEVEL gives the state: high, significant; medium, candidate; low, none by itself. WIN and LINUX are the points a rule adds to hunt_score there: how rare its pattern is on clean machines (33: it never fired on the 2,148 clean Windows rows; 29: never on the 781 Linux ones). Rules that read the same fact of a row count once. Change a rule with --rule ID=off|low|medium|high|default.\n");
     out
+}
+
+/// What the options that work on a case already read cannot be given with:
+/// they read nothing, and exit.
+const WORK_APART: [&str; 6] = ["ui", "live", "live_remove", "directory", "file", "reanalyse"];
+
+/// The work of an analyst on a case already read (`--rows`, `--export`,
+/// `--summary`, `--mark`, `--notes`, `--set-notes`, `--views`, `--save-view`,
+/// `--delete-view`, `--to-agentc00pr`): what the window does with a case,
+/// from the command line. None when none of it was asked for. What changes
+/// the case is done first, then what is printed; each says what it did as it
+/// is done.
+fn case_work(args: &Args) -> Option<Result<(), faramir::errors::FaramirError>> {
+    use faramir::casework as work;
+    let asked = work::Asked { filters: args.filter.clone(), search: args.search.clone(), view: args.view.clone(), by_score: args.by_score };
+    let other = args.export.is_some() || args.summary || args.mark.is_some() || args.notes || args.set_notes.is_some() || args.views || args.save_view.is_some() || args.delete_view.is_some() || args.to_agentc00pr.is_some();
+    if !(args.rows || other || asked.narrows() || asked.by_score) {
+        return None;
+    }
+    let rows_wanted = args.rows || !other;
+    let run = || -> Result<(), faramir::errors::FaramirError> {
+        let (case_path, mut case) = work::case_of(args.case.as_ref().expect("these options require --case"))?;
+        if let Some(text) = &args.set_notes {
+            print!("{}", work::set_notes(&case_path, text)?);
+            case = work::case_of(&case_path)?.1;
+        }
+        let (filter, by_score) = work::narrowing(&asked, &case)?;
+        if let Some(name) = &args.save_view {
+            print!("{}", work::save_view(&case_path, &case, name, filter.clone(), by_score)?);
+            case = work::case_of(&case_path)?.1;
+        }
+        if let Some(name) = &args.delete_view {
+            print!("{}", work::delete_view(&case_path, &case, name)?);
+            case = work::case_of(&case_path)?.1;
+        }
+        if args.notes {
+            print!("{}", work::notes(&case));
+        }
+        if args.views {
+            print!("{}", work::views_text(&case));
+        }
+        if args.mark.is_some() || args.summary || rows_wanted || args.export.is_some() || args.to_agentc00pr.is_some() {
+            let (timeline_path, mut timeline) = work::timeline_of(&case_path, &case)?;
+            let narrowed = asked.narrows();
+            if let Some(spec) = &args.mark {
+                let shown = narrowed.then(|| work::shown(&timeline, &filter, by_score));
+                let which = work::rows_named(spec, timeline.rows.len(), shown.as_deref())?;
+                print!("{}", work::mark(&mut timeline, &timeline_path, &which, args.verdict.as_deref(), args.note.as_deref())?);
+            }
+            let shown = work::shown(&timeline, &filter, by_score);
+            if args.summary {
+                let said = narrowed.then(|| work::asked_said(&filter, by_score));
+                print!("{}", work::summary(&case.name, &timeline, &shown, said.as_deref()));
+            }
+            if rows_wanted {
+                print!("{}", work::rows_table(&timeline, &shown));
+            }
+            if let Some(to) = &args.export {
+                print!("{}", work::export(&timeline, &shown, to)?);
+            }
+            if let Some(folder) = &args.to_agentc00pr {
+                print!("{}", work::to_agent(&case_path, &timeline_path, &timeline, narrowed.then_some(&shown[..]), folder, args.agentc00pr_name.as_deref())?);
+            }
+        }
+        Ok(())
+    };
+    Some(run())
 }
 
 /// `--why ROW`: the score of a row of the case, laid out.
@@ -1496,6 +1631,14 @@ fn main() -> Result<()> {
                 eprintln!("{e}");
                 std::process::exit(1);
             }
+        }
+        return Ok(());
+    }
+
+    if let Some(done) = case_work(&args) {
+        if let Err(e) = done {
+            eprintln!("{e}");
+            std::process::exit(1);
         }
         return Ok(());
     }

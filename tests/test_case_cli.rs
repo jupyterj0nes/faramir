@@ -550,3 +550,136 @@ fn a_row_says_why_it_has_its_score_and_a_rule_is_set_for_the_case() {
     assert_eq!(code, 0, "{out}");
     assert!(rows(&csv).iter().all(|r| !r[16].contains("H3001")), "{:?}", rows(&csv));
 }
+
+/// What the window does with a case that was read, from the command line:
+/// the rows a filter lets through, marks, notes, views, figures, an export.
+#[test]
+fn the_work_on_a_case_is_done_from_the_command_line() {
+    let d = TempDir::new("case_work");
+    let a = host(&d, "WS01", r"C:\Users\Public\agent.exe");
+    let case = s(&d.join("lab.faramir"));
+    let (code, out, _) = run(&["--case", &case, "-d", &s(&a)]);
+    assert_eq!(code, 0, "{out}");
+    let timeline = d.join("lab.csv");
+    let all = rows(&timeline);
+    let at = all.iter().position(|r| r[12].contains(r"Public\agent.exe")).expect("the row of the scratch folder") + 1;
+    let before = std::fs::read(&timeline).unwrap();
+
+    // the rows: a table with the number of each, narrowed as the window narrows
+    let (code, table, err) = run(&["--case", &case, "--rows"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(table.lines().next().unwrap().trim_start().starts_with("ROW  TIME (UTC)"), "{table}");
+    assert!(table.trim_end().ends_with(&format!("{0} of {0} row(s)", all.len())), "{table}");
+    let (code, table, err) = run(&["--case", &case, "--filter", "hunt=significant", "--filter", "contains=command:public"]);
+    assert_eq!(code, 0, "{err}");
+    let line = table.lines().nth(1).unwrap();
+    assert!(line.trim_start().starts_with(&format!("{at}  ")) && line.contains("significant") && line.ends_with(r"C:\Users\Public\agent.exe"), "{table}");
+    assert!(table.trim_end().ends_with(&format!("1 of {} row(s)", all.len())), "{table}");
+    let (_, table, _) = run(&["--case", &case, "--search", "PUBLIC agent", "--by-score"]);
+    assert!(table.contains(r"Public\agent.exe") && table.contains("1 of "), "{table}");
+    // reading changes nothing
+    assert_eq!(std::fs::read(&timeline).unwrap(), before);
+
+    // what is not a filter, a view or a row says so with its code and changes nothing
+    for (args, said) in [
+        (vec!["--filter", "colour=red"], "Not a filter of rows: --filter colour=red"),
+        (vec!["--view", "nothing"], "Not a view of the case: nothing"),
+        (vec!["--mark", "99999", "--verdict", "benign"], "Not a mark: --mark 99999"),
+        (vec!["--mark", "1", "--verdict", "bad"], "Not a mark: --verdict bad"),
+        (vec!["--mark", "1"], "Not a mark: --mark says which rows"),
+        (vec!["--mark", "shown", "--verdict", "benign"], "`shown` needs something that narrows"),
+        (vec!["--delete-view", "nothing"], "Not a view of the case: nothing"),
+    ] {
+        let mut full = vec!["--case", case.as_str()];
+        full.extend(args.iter().copied());
+        let (code, _, err) = run(&full);
+        assert_eq!(code, 1, "{args:?}: {err}");
+        assert!(err.contains(said), "{args:?}: {err}");
+    }
+    assert_eq!(std::fs::read(&timeline).unwrap(), before);
+
+    // a mark: by number, and on every row a filter lets through
+    let (code, out, err) = run(&["--case", &case, "--mark", &at.to_string(), "--verdict", "suspicious", "--note", "runs from Public, ask the owner"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.starts_with("1 row(s): marked suspicious, note written."), "{out}");
+    let now = rows(&timeline);
+    assert_eq!((now[at - 1][17].as_str(), now[at - 1][18].as_str()), ("suspicious", "runs from Public, ask the owner"));
+    assert_eq!(now.len(), all.len());
+    for (i, r) in now.iter().enumerate().filter(|(i, _)| *i != at - 1) {
+        assert_eq!(r, &all[i], "row {} changed", i + 1);
+    }
+    let (_, table, _) = run(&["--case", &case, "--view", "What I marked"]);
+    assert!(table.contains("suspicious") && table.trim_end().ends_with(&format!("1 of {} row(s)", all.len())), "{table}");
+    let (code, out, err) = run(&["--case", &case, "--filter", "marked", "--mark", "shown", "--verdict", "confirmed"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("1 row(s): marked confirmed"), "{out}");
+    let now = rows(&timeline);
+    assert_eq!((now[at - 1][17].as_str(), now[at - 1][18].as_str()), ("confirmed", "runs from Public, ask the owner"));
+
+    // the figures say it
+    let (code, sum, err) = run(&["--case", &case, "--summary"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(sum.starts_with(&format!("Case lab: {} row(s), 1 host(s)", all.len())), "{sum}");
+    assert!(sum.contains("Marked by the analyst: 1 (suspicious 0, confirmed 1, benign 0, a note only 0)") && sum.contains("HOST") && sum.contains("TECHNIQUE") && sum.contains("WS01"), "{sum}");
+    let (_, sum, _) = run(&["--case", &case, "--summary", "--filter", "hunt=significant"]);
+    assert!(sum.contains("Narrowed by --filter hunt=significant: ") && !sum.contains("ROW  TIME"), "{sum}");
+
+    // an export: a timeline of the rows shown, which carries its marks
+    let out_csv = d.join("marked.csv");
+    let (code, out, err) = run(&["--case", &case, "--filter", "marked", "--export", &s(&out_csv)]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.starts_with("1 of "), "{out}");
+    let exported = rows(&out_csv);
+    assert_eq!(exported, vec![now[at - 1].clone()]);
+    assert_eq!(std::fs::read_to_string(&out_csv).unwrap().lines().next(), std::fs::read_to_string(&timeline).unwrap().lines().next());
+
+    // the notes of the case
+    let (_, out, _) = run(&["--case", &case, "--notes"]);
+    assert!(out.starts_with("The case has no notes"), "{out}");
+    let (code, out, err) = run(&["--case", &case, "--set-notes", "Public\\agent.exe is the lead", "--notes"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.starts_with("Notes kept in the case") && out.trim_end().ends_with("Public\\agent.exe is the lead"), "{out}");
+    assert_eq!(faramir::case::get_key(&PathBuf::from(&case), "notes"), Some(serde_json::json!("Public\\agent.exe is the lead")));
+
+    // a view: kept, listed, asked for, forgotten
+    let (code, out, err) = run(&["--case", &case, "--filter", "hunt=significant", "--by-score", "--save-view", "the lead"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.trim_end(), "View \"the lead\" kept in the case: --filter hunt=significant --by-score");
+    let (_, list, _) = run(&["--case", &case, "--views"]);
+    assert!(list.contains("\"What the hunt flagged\"") && list.contains("\"the lead\"") && list.contains("--filter hunt=significant --by-score"), "{list}");
+    let (code, table, err) = run(&["--case", &case, "--view", "the lead", "--filter", "contains=command:public"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(table.contains(r"Public\agent.exe") && table.trim_end().ends_with(&format!("1 of {} row(s)", all.len())), "{table}");
+    let (code, out, _) = run(&["--case", &case, "--delete-view", "The Lead"]);
+    assert_eq!((code, out.trim_end()), (0, "View \"the lead\" forgotten."));
+    // the notes and the settings of the case outlive it all
+    let kept = Case::load(&PathBuf::from(&case)).unwrap();
+    assert_eq!(kept.evidence.len(), 1);
+    assert_eq!(faramir::case::get_key(&PathBuf::from(&case), "notes"), Some(serde_json::json!("Public\\agent.exe is the lead")));
+
+    // the marks outlive a run of the case: the hunt runs again and the row keeps them
+    let (code, out, _) = run(&["--case", &case, "--rule", "H3013=off"]);
+    assert_eq!(code, 0, "{out}");
+    let again = rows(&timeline);
+    let row = again.iter().find(|r| r[12].contains(r"Public\agent.exe")).expect("the row, after the run");
+    assert_eq!((row[17].as_str(), row[18].as_str()), ("confirmed", "runs from Public, ask the owner"));
+
+    // these options work on a case, and not while evidence is read
+    let (code, _, err) = run(&["--rows"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("--case"), "{err}");
+    let (code, _, err) = run(&["--case", &case, "-d", &s(&a), "--rows"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("cannot be used with"), "{err}");
+
+    // on to agentc00pr, when there is none: said with its code, the case untouched
+    let empty = d.join("nothing-here");
+    std::fs::create_dir_all(&empty).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_faramir")).args(["--case", &case, "--to-agentc00pr", &s(&d.join("agent-case"))]).env("PATH", &empty).env_remove("AGENTC00PR_EXE").output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    if !std::path::Path::new(env!("CARGO_BIN_EXE_faramir")).with_file_name(if cfg!(windows) { "agentc00pr.exe" } else { "agentc00pr" }).is_file() {
+        assert_eq!(out.status.code(), Some(1), "{err}");
+        assert!(err.contains("On to agentc00pr: agentc00pr was not found"), "{err}");
+        assert_eq!(faramir::case::get_key(&PathBuf::from(&case), "agentc00pr"), None);
+    }
+}

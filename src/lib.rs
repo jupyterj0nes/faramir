@@ -15,5 +15,12 @@ pub mod progress;
 pub mod teach;
 pub mod live;
 pub mod remove;
+/// The rows of a timeline, what narrows them and what is counted of them: the
+/// window and the command line read a case through it.
+#[path = "ui/data.rs"]
+pub mod rows;
+#[cfg_attr(not(feature = "ui"), allow(dead_code))]
+pub mod agentlink;
+pub mod casework;
 #[cfg(feature = "ui")]
 pub mod ui;

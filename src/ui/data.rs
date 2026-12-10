@@ -854,7 +854,7 @@ mod tests {
         std::fs::write(&f, format!("{}\n{row}\n", csv_out::HEADER)).unwrap();
         let mut t = Timeline::load(&f).unwrap();
         assert_eq!(t.rows[0].cols[col::COMMAND], "-enc ZQBj");
-        assert_eq!(crate::ui::agent::event_of_row(&t.rows[0]).as_deref(), Some("2026-01-03 00:00:00.000,alice,,A,windows:persistence:registry_run_key,-enc ZQBj"));
+        assert_eq!(crate::agentlink::event_of_row(&t.rows[0]).as_deref(), Some("2026-01-03 00:00:00.000,alice,,A,windows:persistence:registry_run_key,-enc ZQBj"));
         for _ in 0..2 {
             t.mark(0, "confirmed", "");
             t.save_file(&f, None).unwrap();

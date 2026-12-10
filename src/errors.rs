@@ -343,6 +343,14 @@ pub enum FaramirError {
     UiUnavailable(String),
     /// A `--ui-filter` that names no part of a filter, or gives it a value it cannot take (8007)
     UiFilterInvalid(String),
+    /// A `--filter` that names no part of a filter, or gives it a value it cannot take (8008)
+    CaseFilterInvalid(String),
+    /// A `--mark` that names no row of the timeline, a `--verdict` that is not one, or a mark that says nothing of the rows (8009)
+    CaseMarkInvalid(String),
+    /// A view that the case does not have, or a view without a name (8010)
+    CaseViewNotFound(String),
+    /// `--to-agentc00pr`: agentc00pr was not found, or did not take the timeline into its case (8011)
+    CaseAgentFailed(String),
     // ─── 9000..9999: The machine faramir runs on (`--live`) ────────────────
     /// `--live` on a system faramir cannot read while it runs (9001)
     LiveUnsupported(String),
@@ -546,6 +554,10 @@ impl FaramirError {
             Self::CaseEvidenceMissing(_) => "ERR_CASE_EVIDENCE_MISSING",
             Self::UiUnavailable(_) => "ERR_CASE_UI_UNAVAILABLE",
             Self::UiFilterInvalid(_) => "ERR_CASE_UI_FILTER",
+            Self::CaseFilterInvalid(_) => "ERR_CASE_FILTER_INVALID",
+            Self::CaseMarkInvalid(_) => "ERR_CASE_MARK_INVALID",
+            Self::CaseViewNotFound(_) => "ERR_CASE_VIEW_NOT_FOUND",
+            Self::CaseAgentFailed(_) => "ERR_CASE_AGENTC00PR",
             Self::LiveUnsupported(_) => "ERR_LIVE_UNSUPPORTED",
             Self::LiveNotElevated(_) => "ERR_LIVE_NOT_ELEVATED",
             Self::LiveSnapshotFailed(_) => "ERR_LIVE_SNAPSHOT",
@@ -729,6 +741,10 @@ impl FaramirError {
             Self::CaseEvidenceMissing(_) => 8005,
             Self::UiUnavailable(_) => 8006,
             Self::UiFilterInvalid(_) => 8007,
+            Self::CaseFilterInvalid(_) => 8008,
+            Self::CaseMarkInvalid(_) => 8009,
+            Self::CaseViewNotFound(_) => 8010,
+            Self::CaseAgentFailed(_) => 8011,
             Self::LiveUnsupported(_) => 9001,
             Self::LiveNotElevated(_) => 9002,
             Self::LiveSnapshotFailed(_) => 9003,
@@ -1003,6 +1019,10 @@ impl FaramirError {
             | Self::CaseEvidenceMissing(s)
             | Self::UiUnavailable(s)
             | Self::UiFilterInvalid(s)
+            | Self::CaseFilterInvalid(s)
+            | Self::CaseMarkInvalid(s)
+            | Self::CaseViewNotFound(s)
+            | Self::CaseAgentFailed(s)
             | Self::LiveUnsupported(s)
             | Self::LiveNotElevated(s)
             | Self::LiveSnapshotFailed(s)
@@ -1182,6 +1202,10 @@ impl FaramirError {
             Self::CaseEvidenceMissing(e()),
             Self::UiUnavailable(e()),
             Self::UiFilterInvalid(e()),
+            Self::CaseFilterInvalid(e()),
+            Self::CaseMarkInvalid(e()),
+            Self::CaseViewNotFound(e()),
+            Self::CaseAgentFailed(e()),
             Self::LiveUnsupported(e()),
             Self::LiveNotElevated(e()),
             Self::LiveSnapshotFailed(e()),
@@ -1367,6 +1391,10 @@ impl fmt::Display for FaramirError {
             Self::CaseEvidenceMissing(s) => write!(f, "Evidence of the case not found where it was: {}", s),
             Self::UiUnavailable(s) => write!(f, "The window could not be opened: {}", s),
             Self::UiFilterInvalid(s) => write!(f, "Not a filter of the window: {}", s),
+            Self::CaseFilterInvalid(s) => write!(f, "Not a filter of rows: {}", s),
+            Self::CaseMarkInvalid(s) => write!(f, "Not a mark: {}", s),
+            Self::CaseViewNotFound(s) => write!(f, "Not a view of the case: {}", s),
+            Self::CaseAgentFailed(s) => write!(f, "On to agentc00pr: {}", s),
             Self::LiveUnsupported(s) => write!(f, "This machine cannot be read while it runs: {}", s),
             Self::LiveNotElevated(s) => write!(f, "Administrator rights are needed: {}", s),
             Self::LiveSnapshotFailed(s) => write!(f, "No shadow copy of this machine: {}", s),
