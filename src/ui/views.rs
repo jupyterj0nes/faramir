@@ -782,7 +782,7 @@ fn narrowing_chips(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
         }
     }
     if let (Some(a), Some(b)) = (app.filter.from, app.filter.to) {
-        if chip(ui, &format!("{} → {}  ×", data::format_time(a, true), data::format_time(b, true)), true, theme::SILVER) {
+        if chip(ui, &format!("{}  to  {}  ×", data::format_time(a, true), data::format_time(b, true)), true, theme::SILVER) {
             app.filter.from = None;
             app.filter.to = None;
             app.refilter();
