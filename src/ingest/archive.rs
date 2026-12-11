@@ -134,6 +134,8 @@ pub fn is_relevant_artifact(entry_name: &str) -> bool {
         || file_name == "policies.json"
         || file_name == "scripts.ini"
         || file_name == "psscripts.ini"
+        // (the configuration of IIS and the copies it keeps of it: inetsrv\config, inetpub\history)
+        || file_name == "applicationhost.config"
         || (file_name == "manifest.json" && lower.contains("/extensions/"))
         || lower.contains("/policies/managed/")
         || lower.contains("/start menu/programs/startup/")

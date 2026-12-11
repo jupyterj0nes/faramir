@@ -134,6 +134,45 @@ const WINDOWS_STOCK: &[Stock] = &[
     Stock { technique: "print_monitor_dll", image: "pjlmon.dll", families: SYS_BARE },
     Stock { technique: "print_monitor_dll", image: "lprmon.dll", families: SYS_BARE },
     Stock { technique: "print_monitor_dll", image: "msxpsinc.dll", families: SYS_BARE },
+    // the native modules IIS installs: in System32\inetsrv, and the ASP.NET engine in the .NET Framework folders
+    Stock { technique: "iis_module", image: "authanon.dll", families: SYS },
+    Stock { technique: "iis_module", image: "authbas.dll", families: SYS },
+    Stock { technique: "iis_module", image: "authcert.dll", families: SYS },
+    Stock { technique: "iis_module", image: "authmap.dll", families: SYS },
+    Stock { technique: "iis_module", image: "authmd5.dll", families: SYS },
+    Stock { technique: "iis_module", image: "authsspi.dll", families: SYS },
+    Stock { technique: "iis_module", image: "cachfile.dll", families: SYS },
+    Stock { technique: "iis_module", image: "cachhttp.dll", families: SYS },
+    Stock { technique: "iis_module", image: "cachtokn.dll", families: SYS },
+    Stock { technique: "iis_module", image: "cachuri.dll", families: SYS },
+    Stock { technique: "iis_module", image: "cgi.dll", families: SYS },
+    Stock { technique: "iis_module", image: "compdyn.dll", families: SYS },
+    Stock { technique: "iis_module", image: "compstat.dll", families: SYS },
+    Stock { technique: "iis_module", image: "custerr.dll", families: SYS },
+    Stock { technique: "iis_module", image: "defdoc.dll", families: SYS },
+    Stock { technique: "iis_module", image: "diprestr.dll", families: SYS },
+    Stock { technique: "iis_module", image: "dirlist.dll", families: SYS },
+    Stock { technique: "iis_module", image: "filter.dll", families: SYS },
+    Stock { technique: "iis_module", image: "iis_ssi.dll", families: SYS },
+    Stock { technique: "iis_module", image: "iisetw.dll", families: SYS },
+    Stock { technique: "iis_module", image: "iisfcgi.dll", families: SYS },
+    Stock { technique: "iis_module", image: "iisfreb.dll", families: SYS },
+    Stock { technique: "iis_module", image: "iisreqs.dll", families: SYS },
+    Stock { technique: "iis_module", image: "iiswsock.dll", families: SYS },
+    Stock { technique: "iis_module", image: "iprestr.dll", families: SYS },
+    Stock { technique: "iis_module", image: "isapi.dll", families: SYS },
+    Stock { technique: "iis_module", image: "logcust.dll", families: SYS },
+    Stock { technique: "iis_module", image: "loghttp.dll", families: SYS },
+    Stock { technique: "iis_module", image: "modrqflt.dll", families: SYS },
+    Stock { technique: "iis_module", image: "protsup.dll", families: SYS },
+    Stock { technique: "iis_module", image: "redirect.dll", families: SYS },
+    Stock { technique: "iis_module", image: "static.dll", families: SYS },
+    Stock { technique: "iis_module", image: "urlauthz.dll", families: SYS },
+    Stock { technique: "iis_module", image: "validcfg.dll", families: SYS },
+    Stock { technique: "iis_module", image: "warmup.dll", families: SYS },
+    Stock { technique: "iis_module", image: "webdav.dll", families: SYS },
+    Stock { technique: "iis_module", image: "webengine.dll", families: SYS },
+    Stock { technique: "iis_module", image: "webengine4.dll", families: SYS },
     // netsh helpers
     Stock { technique: "netsh_helper_dll", image: "", families: SYS_BARE },
     // SSODL / misc
@@ -1124,6 +1163,13 @@ pub fn sudoers_file_of_an_image(row: &Row) -> bool {
     !known || named(&row.raw_lower) || named(&row.location)
 }
 
+/// A managed module of IIS is a .NET type, not a file: the ones ASP.NET puts in
+/// the configuration are `System.Web.*` and `System.ServiceModel.*` (forms
+/// authentication, session state, URL routing...).
+fn managed_iis_module_of_the_framework(row: &Row) -> bool {
+    row.technique == "iis_module" && !row.command_lower.contains('\\') && ["system.web.", "system.servicemodel."].iter().any(|ns| row.command_lower.starts_with(ns))
+}
+
 /// Why a row counts as stock, or none.
 pub fn stock_reason(row: &Row) -> Option<&'static str> {
     match row.os {
@@ -1132,6 +1178,9 @@ pub fn stock_reason(row: &Row) -> Option<&'static str> {
             let technique = if row.technique.starts_with("lsa_") && row.technique.ends_with(['s', '_']) && row.technique.contains("_packages") { "lsa_packages" } else { row.technique.as_str() };
             if per_user_service_instance(row) {
                 return Some(PER_USER_SERVICE);
+            }
+            if managed_iis_module_of_the_framework(row) {
+                return Some("stock Windows entry");
             }
             let mut by_folder = false;
             for s in WINDOWS_STOCK {
@@ -1379,6 +1428,13 @@ mod tests {
         assert!(stock_reason(&row("windows:persistence:print_monitor_dll", "localspl.dll", "")).is_some());
         assert!(stock_reason(&row("windows:persistence:print_monitor_dll", "C:\\ProgramData\\mon.dll", "")).is_none());
         assert!(stock_reason(&row("windows:persistence:netsh_helper_dll", "ifmon.dll", "")).is_some());
+        // the modules IIS installs are stock where it installs them; the same name elsewhere, or another name, is not
+        assert!(stock_reason(&row("windows:persistence:iis_module", "%windir%\\System32\\inetsrv\\cachuri.dll", "")).is_some());
+        assert!(stock_reason(&row("windows:persistence:iis_module", "%windir%\\Microsoft.NET\\Framework64\\v4.0.30319\\webengine4.dll", "")).is_some());
+        assert!(stock_reason(&row("windows:persistence:iis_module", "C:\\ProgramData\\iis\\cachuri.dll", "")).is_none());
+        assert!(stock_reason(&row("windows:persistence:iis_module", "C:\\ProgramData\\iis\\cache64.dll", "")).is_none());
+        assert!(stock_reason(&row("windows:persistence:iis_module", "System.Web.Security.FormsAuthenticationModule", "")).is_some());
+        assert!(stock_reason(&row("windows:persistence:iis_module", "Contoso.Web.Hooks.RequestTap, Contoso.Web.Hooks", "")).is_none());
         assert!(stock_reason(&row("windows:persistence:netsh_helper_dll", "C:\\Users\\Public\\h.dll", "")).is_none());
     }
 

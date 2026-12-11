@@ -404,6 +404,8 @@ pub enum TechniqueId {
     PerformanceCounterDlls,
     MsdtcLibraries,
     DiskCleanupHandlers,
+    /// The modules IIS loads into its worker processes, read from `applicationHost.config`.
+    IisModules,
     /// The jobs of the BITS queue, read from its files (see `windows::bits`).
     BitsJobs,
     /// Deleted keys/values recovered from free hive cells (see `windows::deleted`).
@@ -411,7 +413,7 @@ pub enum TechniqueId {
 }
 
 impl TechniqueId {
-    pub const ALL: [TechniqueId; 73] = [
+    pub const ALL: [TechniqueId; 74] = [
         TechniqueId::Run,
         TechniqueId::RunOnce,
         TechniqueId::RunEx,
@@ -483,6 +485,7 @@ impl TechniqueId {
         TechniqueId::PerformanceCounterDlls,
         TechniqueId::MsdtcLibraries,
         TechniqueId::DiskCleanupHandlers,
+        TechniqueId::IisModules,
         TechniqueId::BitsJobs,
         TechniqueId::DeletedRegistry,
     ];
@@ -560,6 +563,7 @@ impl TechniqueId {
             TechniqueId::PerformanceCounterDlls => "Performance Counter DLL",
             TechniqueId::MsdtcLibraries => "MSDTC Oracle Library",
             TechniqueId::DiskCleanupHandlers => "Disk Cleanup Handler",
+            TechniqueId::IisModules => "IIS Module",
             TechniqueId::BitsJobs => "BITS Job",
             TechniqueId::DeletedRegistry => "Deleted Registry Persistence",
         }
@@ -639,6 +643,7 @@ impl TechniqueId {
             TechniqueId::PerformanceCounterDlls => SYSTEM_ONLY,
             TechniqueId::MsdtcLibraries => MSDTC_ROOTS,
             TechniqueId::DiskCleanupHandlers => DISK_CLEANUP_ROOTS,
+            TechniqueId::IisModules => &[],
             TechniqueId::BitsJobs => &[],
             TechniqueId::DeletedRegistry => &[],
         }
@@ -2003,6 +2008,155 @@ pub fn get_terminal_profile_start_on_user_login(settings_files: &[PathBuf]) -> V
     result
 }
 
+// ─── IIS modules ────────────────────────────────────────────────────────────
+
+/// The file IIS reads its configuration from, in `Windows\System32\inetsrv\config`.
+pub const IIS_CONFIG_FILE: &str = "applicationHost.config";
+
+/// A module of IIS, as `applicationHost.config` declares it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IisModule {
+    /// A native module is a DLL (`globalModules`); a managed one is a .NET class (`modules`).
+    pub native: bool,
+    pub name: String,
+    /// The image of a native module, the type of a managed one, as written.
+    pub runs: String,
+    /// The `location path` a managed module is declared for; empty for the whole server.
+    pub location: String,
+}
+
+impl IisModule {
+    /// Where the module is declared inside the file.
+    pub fn place(&self) -> String {
+        match (self.native, self.location.is_empty()) {
+            (true, _) => format!("globalModules\\{}", self.name),
+            (false, true) => format!("modules\\{}", self.name),
+            (false, false) => format!("modules\\{} (location {})", self.name, self.location),
+        }
+    }
+
+    /// The same module: its kind, its name, what it loads and where it is declared.
+    fn same(&self, other: &IisModule) -> bool {
+        self.native == other.native && self.name.eq_ignore_ascii_case(&other.name) && self.runs.eq_ignore_ascii_case(&other.runs) && self.location.eq_ignore_ascii_case(&other.location)
+    }
+}
+
+/// The modules a configuration of IIS declares: every `<add name image>` of
+/// `globalModules` (a native module, a DLL), and every `<add name type>` of a
+/// `modules` section (a managed module, a .NET class). An `<add name>` of
+/// `modules` with no `type` only turns a native module on: it is not a row.
+pub fn iis_modules_of(text: &str) -> Result<Vec<IisModule>, String> {
+    let doc = roxmltree::Document::parse(text.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
+    let mut found = Vec::new();
+    for node in doc.descendants().filter(|n| n.is_element() && n.tag_name().name() == "add") {
+        let Some(parent) = node.parent().filter(|p| p.is_element()) else { continue };
+        let name = node.attribute("name").unwrap_or("").trim().to_string();
+        let written = |attribute: &str| node.attribute(attribute).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+        match parent.tag_name().name() {
+            "globalModules" => {
+                if let Some(image) = written("image") {
+                    found.push(IisModule { native: true, name, runs: image, location: String::new() });
+                }
+            }
+            "modules" => {
+                if let Some(class) = written("type") {
+                    let location = node.ancestors().find(|a| a.is_element() && a.tag_name().name() == "location").and_then(|a| a.attribute("path")).unwrap_or("").trim().to_string();
+                    found.push(IisModule { native: false, name, runs: class, location });
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(found)
+}
+
+/// The entry of `dir` with this name, whatever its case.
+fn child_named(dir: &Path, name: &str) -> Option<PathBuf> {
+    std::fs::read_dir(dir).ok()?.flatten().find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name)).map(|e| e.path())
+}
+
+/// The copies IIS keeps of its configuration (`inetpub\history\CFGHISTORY_<n>`,
+/// one each time the configuration changed, ten by default), oldest first, each
+/// with the modules it declares. They are looked for on the volume the
+/// configuration is on: `<volume>\Windows\System32\inetsrv\config`.
+fn iis_history_of(config: &Path) -> Vec<(PathBuf, Vec<IisModule>)> {
+    let Some(history) = config.ancestors().nth(5).and_then(|volume| child_named(volume, "inetpub")).and_then(|p| child_named(&p, "history")) else { return Vec::new() };
+    let mut copies: Vec<(u64, PathBuf, Vec<IisModule>)> = Vec::new();
+    for entry in std::fs::read_dir(&history).into_iter().flatten().flatten() {
+        let folder = entry.file_name().to_string_lossy().to_uppercase();
+        let Some(number) = folder.strip_prefix("CFGHISTORY_").and_then(|n| n.parse::<u64>().ok()) else { continue };
+        let Some(file) = child_named(&entry.path(), IIS_CONFIG_FILE) else { continue };
+        // (a copy that cannot be read says nothing: the others still do)
+        let Ok(bytes) = std::fs::read(&file) else { continue };
+        if let Ok(modules) = iis_modules_of(&task_xml_text(&bytes)) {
+            copies.push((number, file, modules));
+        }
+    }
+    copies.sort_by_key(|c| c.0);
+    copies.into_iter().map(|(_, file, modules)| (file, modules)).collect()
+}
+
+/// The modules of IIS. The file has no date for each module, so the date of a
+/// row is taken from the copies IIS keeps of its configuration: the time of
+/// the first copy that has the module. A module that is already in the oldest
+/// copy was there before the history that is kept, and one of a server with no
+/// history has nothing to be dated by: both are rows with no date. A module no
+/// copy has was added after the last one: it is dated by the file itself.
+pub fn get_iis_modules(config_files: &[PathBuf]) -> Vec<Persistence> {
+    out!("+ Checking the modules IIS loads into its worker processes (applicationHost.config).");
+    let technique = TechniqueId::IisModules.label();
+    let mut result = Vec::new();
+    for file in config_files {
+        // the configuration of a server is tens of KiB of XML: what is far larger is not one
+        if file.metadata().map(|m| m.len() > 64 << 20).unwrap_or(true) {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(file) else { continue };
+        let modules = match iis_modules_of(&task_xml_text(&bytes)) {
+            Ok(m) => m,
+            Err(e) => {
+                diag::record(FaramirError::TaskXmlParseError(format!("{}: {e}", file.display())));
+                continue;
+            }
+        };
+        let history = iis_history_of(file);
+        for module in modules {
+            let first = history.iter().position(|(_, had)| had.iter().any(|h| h.same(&module)));
+            let when = match first {
+                _ if history.is_empty() => String::new(),
+                Some(0) => String::new(),
+                Some(i) => file_mtime_string(&history[i].0, false),
+                None => file_mtime_string(file, false),
+            };
+            out!("\t{}: {}", module.name, module.runs);
+            let mut p = persist(when, technique, module.place(), module.runs.clone(), "System");
+            p.origin = file.to_string_lossy().to_string();
+            result.push(p);
+        }
+    }
+    result
+}
+
+/// The `applicationHost.config` IIS reads, under `source`: the one in a folder
+/// `inetsrv\config`. The copies of the history are not rows of their own.
+pub fn get_iis_config_files(source: &Path) -> Vec<PathBuf> {
+    out!("+ Searching for the configuration of IIS...");
+    let named = |dir: Option<&Path>, name: &str| dir.and_then(|p| p.file_name()).map(|n| n.to_string_lossy().eq_ignore_ascii_case(name)).unwrap_or(false);
+    let mut files = Vec::new();
+    for entry in WalkDir::new(source).into_iter().flatten() {
+        if !entry.file_name().to_string_lossy().eq_ignore_ascii_case(IIS_CONFIG_FILE) {
+            continue;
+        }
+        let path = entry.path();
+        let folder = path.parent();
+        if path.is_file() && named(folder, "config") && named(folder.and_then(|p| p.parent()), "inetsrv") {
+            out!("\tFound {}", path.display());
+            files.push(path.to_path_buf());
+        }
+    }
+    files
+}
+
 // ─── File discovery ─────────────────────────────────────────────────────────
 
 pub fn get_settings_json_files(source: &Path) -> Vec<PathBuf> {
@@ -2136,6 +2290,10 @@ pub fn run_technique(id: TechniqueId, set: &mut HiveSet, source: Option<&Path>) 
         TechniqueId::PerformanceCounterDlls => super::rest::get_performance_counter_dlls(set),
         TechniqueId::MsdtcLibraries => super::rest::get_msdtc_libraries(set),
         TechniqueId::DiskCleanupHandlers => super::rest::get_disk_cleanup_handlers(set),
+        TechniqueId::IisModules => {
+            let files = source.map(get_iis_config_files).unwrap_or_default();
+            get_iis_modules(&files)
+        }
         TechniqueId::BitsJobs => super::bits::get_bits_jobs(source),
         TechniqueId::DeletedRegistry => super::deleted::scan_set(set),
     }

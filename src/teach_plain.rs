@@ -361,6 +361,11 @@ pub(super) const PLAIN: &[(&str, &str, &str)] = &[
         r#"Windows runs Disk Cleanup by itself from time to time. A helper that points at `C:\ProgramData\dc.dll` is loaded each time it does."#,
     ),
     (
+        "IIS module",
+        r#"IIS loads a list of modules into every worker process (`w3wp.exe`). Each module is a DLL or a .NET class, and it sees every request the server receives. The list is in `applicationHost.config`."#,
+        r#"After exploiting a web application, an attacker runs `appcmd install module /name:CacheX /image:C:\ProgramData\iis\cache64.dll`. From then on that DLL runs inside IIS and answers the requests that carry the attacker's password, with no web shell on disk."#,
+    ),
+    (
         "BITS transfer job",
         r#"BITS is the background transfer service used by Windows Update. A job can define a command to run when the transfer completes or fails, and jobs persist across reboots for up to 90 days."#,
         r#"An attacker creates a job that tries to download a file that does not exist and to run `C:\ProgramData\b.exe` on completion or error. The job retries for weeks and runs the program each time, surviving reboots."#,

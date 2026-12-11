@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 (2026-12-11)
+
+### IIS modules
+
+- **A new technique, `get-iis-modules`** (`windows:persistence:iis_module`, T1505.004): the modules IIS loads into every worker process, read from `Windows\System32\inetsrv\config\applicationHost.config`. Native modules (`globalModules`, a DLL each) and managed ones (`modules`, a .NET class each). The file is taken out of disk images, triage packages and the machine read with `--live`.
+- **Dated by the history IIS keeps.** The file has no date for each module; IIS keeps a copy of its configuration each time it changes (`inetpub\history\CFGHISTORY_<n>`). The date of a row is the time of the first copy that has the module. A module already in the oldest copy, or on a server with no history, has no date, and one that no copy has is dated by the file itself.
+- **In the hunt:** the modules IIS installs (in `System32\inetsrv`, the ASP.NET engine in the .NET Framework folders, the `System.Web.*` types) are habitual; a native module anywhere else is flagged by `H1008` (a DLL slot pointing outside the system folders).
 
 ### A review before the release
 
@@ -55,7 +61,7 @@ What the window does with a case that was read, the command line now does too, o
 
 A timeline says that a host has a `com_treatas_redirect` or a `systemd:generator`; it did not say what that is. Now faramir does, for whoever reads the case and for whoever it is shown to.
 
-- **A lesson for each technique** (`src/teach.rs`): first in short and with an example, a legitimate use and a planted one (`src/teach_plain.rs`); then what it is and what the system has it for, where it is configured, what is written there to make it run something, when it runs and as whom, and what tells a planted entry from a legitimate one, with its place in ATT&CK. One for each of the 73 Windows techniques (a technique added without its lesson does not compile) and 46 for the Linux artifacts; the states of a row (`deleted`, `carved`, `removed_since_vss`…) are each said in a sentence.
+- **A lesson for each technique** (`src/teach.rs`): first in short and with an example, a legitimate use and a planted one (`src/teach_plain.rs`); then what it is and what the system has it for, where it is configured, what is written there to make it run something, when it runs and as whom, and what tells a planted entry from a legitimate one, with its place in ATT&CK. One for each of the 74 Windows techniques (a technique added without its lesson does not compile) and 46 for the Linux artifacts; the states of a row (`deleted`, `carved`, `removed_since_vss`…) are each said in a sentence.
 - **`--explain TECHNIQUE`** prints a lesson and exits, by the name the `artifact` column has or in words; `--explain list` names them all. A name no technique has: `ERR_CLI_EXPLAIN_UNKNOWN` (6005).
 - **Present** (the button, `F5`, `--ui-present`): the rows told one by one, each a slide. Three steps drawn in turn (when it runs, where it is set, what it runs on this host), the technique told, and what this host has: why it was flagged, how it was found, your note. It tells the rows shown when they are a choice, and what the hunt flagged otherwise.
 - **explain**, in the detail of a row, opens the presentation on that row.
@@ -82,7 +88,7 @@ A timeline says that a host has a `com_treatas_redirect` or a `systemd:generator
 
 Between the start and the end of a piece of evidence a run said nothing, and reading is what takes longest: the window showed a ring turning.
 
-- **`--progress-json` says the reading.** Two new lines between `target_start` and `target_done`, each naming its `evidence`. `step`: what is being done, with a `phase` (`opening`, `image`, `volume`, `shadow_copy`, `gone_files`, `linux_volume`, `journal`, `unpacking`, `host`, `linux`, `deleted_registry`, `past`, `event_logs`), a `detail` in words, and `n` of `of` where the number is known (the volumes and shadow copies of an image, the hives searched for deleted keys). `technique`: a technique has been read, named as the `artifact` column names it, with the `rows` it gave and `done` of `of`; `pass` is `carved` for hives carved out of raw bytes. On Windows the 73 techniques are read one by one and each is said as it ends; on Linux the files are read in one walk, and the techniques that gave rows are said when it ends. A run with no `--progress-json` says none of it and pays nothing for it.
+- **`--progress-json` says the reading.** Two new lines between `target_start` and `target_done`, each naming its `evidence`. `step`: what is being done, with a `phase` (`opening`, `image`, `volume`, `shadow_copy`, `gone_files`, `linux_volume`, `journal`, `unpacking`, `host`, `linux`, `deleted_registry`, `past`, `event_logs`), a `detail` in words, and `n` of `of` where the number is known (the volumes and shadow copies of an image, the hives searched for deleted keys). `technique`: a technique has been read, named as the `artifact` column names it, with the `rows` it gave and `done` of `of`; `pass` is `carved` for hives carved out of raw bytes. On Windows the 74 techniques are read one by one and each is said as it ends; on Linux the files are read in one walk, and the techniques that gave rows are said when it ends. A run with no `--progress-json` says none of it and pays nothing for it.
 - **The window draws it.** While evidence is read: the techniques as tiles that light up as each is read, with its rows, and the one being read now marked; a bar of the techniques read (before any, of the volumes and shadow copies copied out), and a light going along it when the run has said no total, never a percentage made up; the rows so far, the time taken, and the last things the run said with the time of each. Under a case that already has rows it is a band at the bottom. `--ui-demo read` shows it with no run going on.
 - Tests: the lines a run says and their order (`the_reading_of_a_piece_is_said_step_by_step`), what says them (`progress`), and what the window makes of them (`ui::reading`).
 

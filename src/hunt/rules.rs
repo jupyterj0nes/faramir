@@ -220,6 +220,8 @@ const DLL_TECHNIQUES: &[&str] = &[
     "print_monitor_dll",
     "time_provider_dll",
     "netsh_helper_dll",
+    // (a native module of IIS is a DLL in every worker process of the web server)
+    "iis_module",
     "servicedll_hijacking",
     "group_policy_extension_dll",
     "shellserviceobjectdelayload",
@@ -1563,6 +1565,10 @@ mod tests {
     #[test]
     fn dll_slots() {
         assert!(ids("windows:persistence:appinit_dlls", "C:\\Users\\bob\\AppData\\Roaming\\hook.dll").contains(&"H1008"));
+        // a native module of IIS outside the folders IIS installs its modules in
+        assert!(ids("windows:persistence:iis_module", "C:\\ProgramData\\iis\\cache64.dll").contains(&"H1008"));
+        assert!(!ids("windows:persistence:iis_module", "%windir%\\System32\\inetsrv\\cachuri.dll").contains(&"H1008"));
+        assert!(!ids("windows:persistence:iis_module", "System.Web.Security.FormsAuthenticationModule").contains(&"H1008"));
         assert!(ids("windows:persistence:com_object_hijacking", "C:\\Users\\bob\\AppData\\Local\\x\\x.dll").contains(&"H1008"));
         assert!(!ids("windows:persistence:print_monitor_dll", "localspl.dll").contains(&"H1008"));
         assert!(!ids("windows:persistence:shell_extension___bho", "C:\\Program Files\\7-Zip\\7-zip.dll").contains(&"H1008"));

@@ -139,7 +139,7 @@ enum Kind {
 }
 
 /// Kinds faramir does not remove yet, and whose removal would not harm Windows.
-const HARMLESS_BUT_NOT_YET: [&str; 7] = ["browser_extension", "bits_job", "wmi_event_subscription", "office_add-in", "outlook_home_page_or_macro", "powershell_profile_script", "windows_terminal_startonuserlogin"];
+const HARMLESS_BUT_NOT_YET: [&str; 8] = ["iis_module", "browser_extension", "bits_job", "wmi_event_subscription", "office_add-in", "outlook_home_page_or_macro", "powershell_profile_script", "windows_terminal_startonuserlogin"];
 
 fn kind_of(slug: &str) -> Option<Kind> {
     Some(match slug {

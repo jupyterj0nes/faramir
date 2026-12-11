@@ -22,10 +22,10 @@ Faramir is the Rust successor of [Boromir](https://github.com/Alexgpsec/Persiste
 ## From the evidence to the persistence
 
 1. **The evidence, as it comes.** A disk image (E01, raw, VMDK, VHD/VHDX, QCOW2), a triage package (KAPE, Velociraptor, Cortex XDR, CyLR, UAC), a mounted volume or a single hive. Faramir finds the volumes, takes out the registry hives and the Linux configuration it needs, and rebuilds dirty hives from their transaction logs. [Supported evidence →](docs/evidence.md)
-2. **Every place persistence hides.** 73 Windows techniques, each read from the hive it lives in, and the Linux ones: cron and `at`, systemd and SysV init, shell profiles, the scripts run at login and when a network comes up, SSH, sudoers, PAM, polkit, udev, kernel modules, git hooks, what an initramfs runs. WMI subscriptions and BITS jobs are read from their own files. [Detected techniques →](docs/techniques.md)
+2. **Every place persistence hides.** 74 Windows techniques, each read from the hive it lives in, and the Linux ones: cron and `at`, systemd and SysV init, shell profiles, the scripts run at login and when a network comes up, SSH, sudoers, PAM, polkit, udev, kernel modules, git hooks, what an initramfs runs. WMI subscriptions and BITS jobs are read from their own files. [Detected techniques →](docs/techniques.md)
 3. **What was deleted, too.** Keys and values recovered from freed hive cells, what a Volume Shadow Copy still has, tasks and Startup entries from the `$MFT` and the change journal, the services and tasks the event logs saw installed, and with `--carve` the hives and log chunks no file system points to any more. [How it works →](docs/how-it-works.md)
 4. **It says what to look at.** Every row gets a state: a catalogue of what known-bad persistence looks like, and a statistical test that asks how unusual the entry is among the hosts of the case. No rules to write; the only date it asks for is when the investigation starts. [Hunting →](docs/hunting.md)
-5. **A window to read the case in.** Charts, a chronicle of every host over time, a map of the hosts where each one opens into everything that persists on it, and the table. Your verdicts and notes go into the timeline, and a row opens in agentc00pr and back. [The window →](docs/window.md)
+5. **A window to read the case in.** Charts, a chronicle of every host over time, a map of the hosts where each one opens into everything that persists on it, and the table. Your verdicts and notes go into the timeline, and a row opens in agentc00pr (the case workbench of the same family, not public yet) and back. [The window →](docs/window.md)
 
 The long version, with walkthroughs, is at [weinvestigateanything.com](https://weinvestigateanything.com/en/tools/faramir-persistence/) ([en español](https://weinvestigateanything.com/es/tools/faramir-persistence/)).
 
@@ -70,22 +70,35 @@ One file, no installer, no runtime to install. Get the one for your system from 
 | File | Platform |
 |---|---|
 | `faramir-<version>-windows.exe` | Windows 10/11, Server 2016+ |
-| `faramir-<version>-linux` | Linux x86_64 (glibc) |
+| `faramir-<version>-linux` | Linux x86_64, built on Ubuntu 24.04 (glibc 2.39); on an older distribution, build from source |
 | `faramir-<version>-macos-arm64` | macOS on Apple Silicon |
 | `faramir-<version>-macos-x86_64` | macOS on Intel |
 
-On Windows a double click opens the window: drop the evidence on it. On Linux and macOS, `chmod +x` first. Everything the window does is on the command line too:
+**Windows** (PowerShell, in the folder you downloaded to):
+
+```powershell
+Rename-Item faramir-v1.0.0-windows.exe faramir.exe
+.\faramir.exe                                          # the window: drop the evidence on it
+.\faramir.exe -f D:\cases\HRSERVER.E01 -o hrserver.csv   # or straight to a timeline
+.\faramir.exe --live --ui                                # this computer, as it is now (asks for administrator rights)
+```
+
+A double click on the file opens the window too. The binary is not code-signed: SmartScreen may ask once (**More info**, then **Run anyway**).
+
+**Linux and macOS**:
 
 ```bash
-# one piece of evidence -> one timeline
-faramir -f /cases/HRSERVER.E01 -o hrserver.csv
+mv faramir-v1.0.0-linux faramir && chmod +x faramir     # macOS: also  xattr -d com.apple.quarantine faramir
+./faramir -f /cases/HRSERVER.E01 -o hrserver.csv
+sudo ./faramir -d / -o this-host.csv                    # the machine you are on
+```
 
-# a case: evidence that arrives over days, each piece read once, the hunt over all of it
+A case, for evidence that arrives over days: each piece is read once, and the hunt runs over all of it. Everything the window does is on the command line too.
+
+```bash
 faramir --case acme -f SRV01.E01 --baseline 2026-10-20
 faramir --case acme -f DC01-triage.zip -d mounted/WS07
-
-# the window, on that case
-faramir --ui --case acme
+faramir --ui --case acme        # the window, on that case
 ```
 
 From source, on stable Rust: `cargo build --release` (the command line), `cargo build --release --features ui` (with the window).
@@ -96,11 +109,19 @@ From source, on stable Rust: `cargo build --release` (the command line), `cargo 
 |---|---|
 | **Disk images** | E01, raw and split raw, VMDK, VHD / VHDX, QCOW2, cloud snapshots with no extension (known by their content). NTFS, ext4 and XFS, LVM included; BitLocker reported. Every Volume Shadow Copy is read and compared with the live volume. |
 | **Triage packages** | KAPE, Velociraptor, Cortex XDR (the offline collector and the online triage), CyLR, UAC, plain zips and tarballs nested in each other. |
-| **Windows** | `SOFTWARE`, `SYSTEM`, every `NTUSER.DAT`, `DEFAULT` and `UsrClass.dat`, with their transaction logs replayed; scheduled tasks, Startup folders, Group Policy scripts, the WMI repository, the BITS queue, the event logs, browser extensions and policies. |
+| **Windows** | `SOFTWARE`, `SYSTEM`, every `NTUSER.DAT`, `DEFAULT` and `UsrClass.dat`, with their transaction logs replayed; scheduled tasks, Startup folders, Group Policy scripts, the WMI repository, the BITS queue, the IIS configuration with the history IIS keeps of it, the event logs, browser extensions and policies. |
 | **Linux** | cron, systemd, shell profiles, SSH, sudoers, PAM, udev, kernel modules, package hooks, `ld.so.preload`; on ext4, deleted and rewritten files through the journal. |
 | **Raw bytes** (`--carve`) | Registry hives, hive bins, `$MFT` records and event log chunks in an image, a pagefile or a memory dump; the text of Linux units, crontabs and SSH keys in the free space. |
 
 Everything lands in one CSV of 19 columns, the same verticals as [masstin](https://github.com/jupyterj0nes/masstin)'s timeline, so a persistence timeline and a lateral-movement one line up column by column. [The columns →](docs/output.md)
+
+## What it touches
+
+- **The evidence is never written.** Images, packages and hives are opened for reading; what has to be parsed is copied to a temporary folder (`--temp`) and deleted when the run ends. The files faramir writes are its timeline (`.csv`) and its case file (`.faramir`).
+- **No network, no telemetry.** faramir opens no connection and checks for no update. It runs on an analysis machine with no network.
+- **`--live` reads the Windows it runs on** through a Volume Shadow Copy that it creates and removes; its working copy goes under `%LOCALAPPDATA%\faramir\live` and is deleted after the reading. Both use free room of the system drive while the reading lasts: on a machine you mean to image, image first.
+- **`--live-remove` is the only thing that changes a system**, and only with `--yes` (or the **Remove** button): one value of a Run key or one file of a Startup folder, copied first, with the command that puts it back.
+- Found a bug, or a technique it misses? [Open an issue](https://github.com/jupyterj0nes/faramir/issues).
 
 ## Does it find it?
 

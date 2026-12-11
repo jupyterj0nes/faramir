@@ -743,6 +743,99 @@ fn terminal_profile_start_on_user_login() {
     assert!(diag::has("ERR_WIN_TERMINAL_JSON_PARSE"));
 }
 
+/// The configuration of IIS a test server has: `planted` and `scoped` are lines
+/// added to `globalModules` and as a `location` of their own.
+fn iis_config(planted: &str, scoped: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+  <system.webServer>
+    <globalModules>
+      <add name="UriCacheModule" image="%windir%\System32\inetsrv\cachuri.dll" />
+      <add name="FileCacheModule" image="%windir%\System32\inetsrv\cachfile.dll" />
+      <add name="ManagedEngineV4.0_64bit" image="%windir%\Microsoft.NET\Framework64\v4.0.30319\webengine4.dll" preCondition="integratedMode,runtimeVersionv4.0,bitness64" />
+      {planted}
+    </globalModules>
+  </system.webServer>
+  <location path="" overrideMode="Allow">
+    <system.webServer>
+      <modules>
+        <add name="UriCacheModule" lockItem="true" />
+        <add name="FormsAuthentication" type="System.Web.Security.FormsAuthenticationModule" preCondition="managedHandler" />
+      </modules>
+    </system.webServer>
+  </location>
+  {scoped}
+</configuration>
+"#
+    )
+}
+
+/// Writes a file of the evidence and gives it a modification time.
+fn write_at(d: &TempDir, rel: &str, text: &str, seconds: u64) {
+    d.write(rel, text.as_bytes());
+    let file = std::fs::OpenOptions::new().write(true).open(d.join(rel)).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds)).unwrap();
+}
+
+#[test]
+fn the_modules_of_iis_are_read_and_dated_by_the_history_iis_keeps() {
+    const PLANTED: &str = r#"<add name="CacheX" image="C:\ProgramData\iis\cache64.dll" />"#;
+    const SCOPED: &str = r#"<location path="Default Web Site/api"><system.webServer><modules><add name="RequestTap" type="Contoso.Web.Hooks.RequestTap, Contoso.Web.Hooks" /></modules></system.webServer></location>"#;
+    let d = TempDir::new("t_iis");
+    // three copies of the history: the planted module is in the third one only,
+    // and the module of one application in none (it was added after the last copy)
+    write_at(&d, "C/inetpub/history/CFGHISTORY_0000000001/applicationHost.config", &iis_config("", ""), 1_700_000_000);
+    write_at(&d, "C/inetpub/history/CFGHISTORY_0000000002/applicationHost.config", &iis_config("", ""), 1_700_100_000);
+    write_at(&d, "C/inetpub/history/CFGHISTORY_0000000003/applicationHost.config", &iis_config(PLANTED, ""), 1_700_200_000);
+    write_at(&d, "C/Windows/System32/inetsrv/config/applicationHost.config", &iis_config(PLANTED, SCOPED), 1_700_300_000);
+    diag::clear();
+    let mut set = HiveSet::empty();
+    let p = run_technique(TechniqueId::IisModules, &mut set, Some(&d.path));
+    // the copies of the history are not rows of their own; a line of `modules` with no type is not one either
+    assert_eq!(p.len(), 6, "{p:?}");
+    assert!(p.iter().all(|x| x.technique == "IIS Module" && x.access_gained == "System" && x.origin.ends_with("applicationHost.config")));
+    let row = |path: &str| p.iter().find(|x| x.path == path).unwrap_or_else(|| panic!("no row at {path}: {p:?}"));
+    // what IIS installs was there before the history that is kept: no date is made up for it
+    for (path, value) in [
+        (r"globalModules\UriCacheModule", r"%windir%\System32\inetsrv\cachuri.dll"),
+        (r"globalModules\FileCacheModule", r"%windir%\System32\inetsrv\cachfile.dll"),
+        (r"globalModules\ManagedEngineV4.0_64bit", r"%windir%\Microsoft.NET\Framework64\v4.0.30319\webengine4.dll"),
+        (r"modules\FormsAuthentication", "System.Web.Security.FormsAuthenticationModule"),
+    ] {
+        assert_eq!(row(path).value, value);
+        assert_eq!(row(path).timestamp, "", "{path}");
+    }
+    // the planted module is dated by the first copy that has it
+    let planted = row(r"globalModules\CacheX");
+    assert_eq!(planted.value, r"C:\ProgramData\iis\cache64.dll");
+    assert_eq!(planted.timestamp, "2023-11-17 05:46:40.000");
+    // a module no copy has was added after the last one: the file itself dates it
+    let scoped = row(r"modules\RequestTap (location Default Web Site/api)");
+    assert_eq!(scoped.value, "Contoso.Web.Hooks.RequestTap, Contoso.Web.Hooks");
+    assert_eq!(scoped.timestamp, "2023-11-18 09:33:20.000");
+    assert!(!diag::has("ERR_WIN_TASK_XML_PARSE"));
+}
+
+#[test]
+fn a_server_with_no_history_gives_its_modules_with_no_date_and_a_broken_file_gives_none() {
+    let d = TempDir::new("t_iis_plain");
+    write_at(&d, "C/Windows/System32/inetsrv/config/applicationHost.config", &iis_config(r#"<add name="CacheX" image="C:\ProgramData\iis\cache64.dll" />"#, ""), 1_700_300_000);
+    // (a file of that name anywhere else is not the configuration IIS reads)
+    d.write("C/backup/applicationHost.config", iis_config("", "").as_bytes());
+    let mut set = HiveSet::empty();
+    let p = run_technique(TechniqueId::IisModules, &mut set, Some(&d.path));
+    assert_eq!(p.len(), 5, "{p:?}");
+    assert!(p.iter().all(|x| x.timestamp.is_empty()), "{p:?}");
+
+    let broken = TempDir::new("t_iis_broken");
+    broken.write("C/Windows/System32/inetsrv/config/applicationHost.config", b"<configuration><system.webServer><globalModules><add name=");
+    diag::clear();
+    assert!(run_technique(TechniqueId::IisModules, &mut set, Some(&broken.path)).is_empty());
+    assert!(diag::has("ERR_WIN_TASK_XML_PARSE"));
+    assert!(run_technique(TechniqueId::IisModules, &mut set, None).is_empty());
+}
+
 #[test]
 fn filesystem_techniques_without_source_return_nothing() {
     let mut set = HiveSet::empty();
@@ -940,9 +1033,9 @@ fn run_all_with_empty_set_runs_only_filesystem_techniques() {
 
 #[test]
 fn technique_catalogue_is_complete_and_unique() {
-    assert_eq!(TechniqueId::ALL.len(), 73);
+    assert_eq!(TechniqueId::ALL.len(), 74);
     let labels: std::collections::HashSet<&str> = TechniqueId::ALL.iter().map(|t| t.label()).collect();
-    assert_eq!(labels.len(), 73);
+    assert_eq!(labels.len(), 74);
 }
 
 #[test]

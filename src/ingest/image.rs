@@ -351,6 +351,13 @@ fn stage_windows(fs: &dyn FileSystem, part_dir: &Path, snapshot: bool) -> usize 
     for rel in machine_trees {
         total += copy_tree(fs, &format!("/{}", rel.join("/")), &rel.iter().fold(part_dir.to_path_buf(), |p, c| p.join(c)), 0);
     }
+    // the configuration of IIS, and the copies IIS keeps of it each time it changes
+    // (inetpub\history\CFGHISTORY_<n>): the modules it loads, and since when
+    let iis_config = |name: &str| name.eq_ignore_ascii_case(crate::windows::techniques::IIS_CONFIG_FILE);
+    total += copy_matching(fs, "/Windows/System32/inetsrv/config", &["Windows", "System32", "inetsrv", "config"].iter().fold(part_dir.to_path_buf(), |p, c| p.join(c)), iis_config);
+    for (name, kept) in listing(fs, "/inetpub/history").into_iter().filter(|(_, e)| e.kind == EntryKind::Dir) {
+        total += copy_matching(fs, &kept.path, &part_dir.join("inetpub").join("history").join(&name), iis_config);
+    }
     for rel in [&["Program Files", "Google", "Chrome", "Application"][..], &["Program Files (x86)", "Google", "Chrome", "Application"][..], &["Program Files (x86)", "Microsoft", "Edge", "Application"][..]] {
         total += copy_matching(fs, &format!("/{}", rel.join("/")), &rel.iter().fold(part_dir.to_path_buf(), |p, c| p.join(c)), |name| name.to_lowercase().ends_with("external_extensions.json"));
     }

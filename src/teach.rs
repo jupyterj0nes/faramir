@@ -685,6 +685,15 @@ pub fn windows(id: TechniqueId) -> Lesson {
             "When Disk Cleanup runs: by hand, or from the SilentCleanup scheduled task, which runs with the highest rights of the user.",
             "A handler whose DLL is outside the Windows folder, and any handler that has a command.",
         ),
+        T::IisModules => l(
+            "IIS module",
+            "T1505.004",
+            "IIS, the web server of Windows, is built out of modules: each handles one part of a request (authentication, compression, logging). A native module is a DLL; a managed module is a .NET class. IIS loads them into every worker process (`w3wp.exe`), and a module sees every request and every response of the sites it serves.",
+            r"C:\Windows\System32\inetsrv\config\applicationHost.config: a native module is an `<add name image>` line under `globalModules` (stock: `%windir%\System32\inetsrv\cachuri.dll`), a managed one an `<add name type>` line under `modules`. IIS keeps a copy of the file each time it changes, in C:\inetpub\history.",
+            r"`appcmd install module /name:X /image:C:\ProgramData\x.dll`, the IIS Manager, or the file edited by hand. It needs administrator rights on the server.",
+            "Each time a worker process starts, which is at the first request to a site after a start or a recycle. The code runs inside `w3wp.exe` as the identity of the application pool, and answers requests from the network: a planted module is a backdoor that needs no file in the web root and no process of its own.",
+            r"A native module whose DLL is outside `System32\inetsrv` and the .NET Framework folders (`C:\ProgramData`, `C:\Windows\Temp`, a profile), or is unsigned; a managed type that is not `System.Web.*`. Compare the date of the row with the logs of the web server: a module added minutes after a strange request was put there by it.",
+        ),
         T::BitsJobs => l(
             "BITS transfer job",
             "T1197",
