@@ -159,6 +159,63 @@ pub(crate) struct Queued {
     pub is_dir: bool,
 }
 
+/// What a run said it found under a piece of evidence before reading it (the
+/// `inventory` line of `--progress-json`): how many of each kind, and what it left out.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Inventory {
+    /// `5 disk images · 1 package`, or `nothing faramir reads`.
+    pub(crate) line: String,
+    /// What was left out, each with why.
+    pub(crate) left_out: Vec<(String, String)>,
+    /// Why the folder was not walked whole, when it was not.
+    pub(crate) truncated: Option<String>,
+}
+
+impl Inventory {
+    pub(crate) fn of(v: &serde_json::Value) -> Inventory {
+        let count = |k: &str| v.get(k).and_then(|x| x.as_array()).map(|a| a.len() as u64).unwrap_or(0);
+        let mut parts: Vec<String> = Vec::new();
+        for (key, one) in [("images", "disk image"), ("archives", "package"), ("folders", "folder"), ("files", "file")] {
+            if count(key) > 0 {
+                parts.push(views::plural(count(key), one));
+            }
+        }
+        let left_out: Vec<(String, String)> = v
+            .get("left_out")
+            .and_then(|x| x.as_array())
+            .into_iter()
+            .flatten()
+            .map(|o| {
+                let s = |k: &str| o.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+                (s("name"), s("why"))
+            })
+            .collect();
+        if !left_out.is_empty() {
+            parts.push(format!("{} left out", left_out.len()));
+        }
+        Inventory {
+            line: if parts.is_empty() { "nothing faramir reads".to_string() } else { parts.join(" · ") },
+            left_out,
+            truncated: v.get("truncated").and_then(|x| x.as_str()).map(str::to_string),
+        }
+    }
+
+    /// The lines of the hover: what was found, and each thing left out with its why.
+    pub(crate) fn tip(&self) -> String {
+        let mut t = format!("found: {}", self.line);
+        for (name, why) in self.left_out.iter().take(8) {
+            t.push_str(&format!("\nleft out: {name} ({why})"));
+        }
+        if self.left_out.len() > 8 {
+            t.push_str(&format!("\n… and {} more left out", self.left_out.len() - 8));
+        }
+        if let Some(why) = &self.truncated {
+            t.push_str(&format!("\nnot walked whole: {why}"));
+        }
+        t
+    }
+}
+
 /// Where a piece of evidence is in the run going on.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Live {
@@ -282,6 +339,8 @@ pub struct App {
     pub(crate) queued: Vec<Queued>,
     pub(crate) run: Option<runner::Run>,
     pub(crate) live: HashMap<String, Live>,
+    /// What the last run said it found under each piece, by its path.
+    pub(crate) inventory: HashMap<String, Inventory>,
     pub(crate) run_said: Vec<String>,
     pub(crate) run_phase: String,
     /// What the run going on has said of the reading of each piece: its steps, its techniques.
@@ -409,6 +468,7 @@ impl App {
             queued: Vec::new(),
             run: None,
             live: HashMap::new(),
+            inventory: HashMap::new(),
             run_said: Vec::new(),
             run_phase: String::new(),
             run_waiting: None,
@@ -1000,6 +1060,7 @@ impl App {
             args.retain(|a| a != "--carve" && a != "--carve-unallocated" && a != "--no-carve");
         }
         self.live.clear();
+        self.inventory.clear();
         self.run_said.clear();
         self.reading = Default::default();
         self.run_phase = "starting".into();
@@ -1033,6 +1094,9 @@ impl App {
                                 self.live.insert(p.to_string(), Live::Waiting);
                             }
                             self.run_phase = if self.live.is_empty() { "hunting".into() } else { format!("reading {} of evidence", views::plural(self.live.len() as u64, "piece")) };
+                        }
+                        "inventory" => {
+                            self.inventory.insert(s("evidence"), Inventory::of(&v));
                         }
                         "target_start" => {
                             self.live.insert(s("evidence"), Live::Reading(s("target")));
@@ -1932,6 +1996,19 @@ pub fn run(start: StartOptions) -> Result<(), String> {
 #[cfg(test)]
 mod kept_tests {
     use super::*;
+
+    #[test]
+    fn what_a_run_found_under_a_piece_is_said_in_a_line_and_what_it_left_out_with_why() {
+        let v = serde_json::json!({"event": "inventory", "evidence": "D:\\intake", "images": ["a.E01", "b.vmdk"], "archives": ["t.zip"], "folders": [], "files": [],
+            "left_out": [{"name": "old.7z", "why": "7z is not opened"}], "truncated": null});
+        let i = Inventory::of(&v);
+        assert_eq!(i.line, "2 disk images · 1 package · 1 left out");
+        assert_eq!(i.left_out, vec![("old.7z".to_string(), "7z is not opened".to_string())]);
+        assert!(i.tip().contains("left out: old.7z (7z is not opened)"), "{}", i.tip());
+        assert_eq!(Inventory::of(&serde_json::json!({"event": "inventory"})).line, "nothing faramir reads");
+        let cut = Inventory::of(&serde_json::json!({"folders": ["x"], "truncated": "more than 200,000 files"}));
+        assert!(cut.tip().contains("not walked whole: more than 200,000 files"), "{}", cut.tip());
+    }
 
     /// One view this faramir cannot read does not empty the list, and is written
     /// back as it was with the others.

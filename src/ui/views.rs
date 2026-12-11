@@ -371,8 +371,8 @@ pub(super) fn evidence(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                 let name = Path::new(&path).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| path.clone());
                 let (rect, resp) = ui.allocate_exact_size(vec2(w, 60.0), Sense::hover());
                 let (color, line) = match (live, ev) {
-                    (Some(Live::Reading(_)), _) => (theme::ACCENT, "reading…".to_string()),
-                    (Some(Live::Waiting), _) => (theme::STEEL, "waiting for a worker".to_string()),
+                    (Some(Live::Reading(_)), _) => (theme::ACCENT, app.inventory.get(&path).map(|i| format!("reading · {}", i.line)).unwrap_or_else(|| "reading…".to_string())),
+                    (Some(Live::Waiting), _) => (theme::STEEL, app.inventory.get(&path).map(|i| format!("waiting · {}", i.line)).unwrap_or_else(|| "waiting for a worker".to_string())),
                     (Some(Live::Done(rows)), _) => (theme::ACCENT, format!("{} read", plural(*rows, "row"))),
                     (Some(Live::Failed), _) => (theme::EMBER, "could not be read".to_string()),
                     (None, Some(e)) if e.status == Status::Failed => (theme::EMBER, format!("failed · {}", e.diagnostics.iter().find(|d| d.severity == "error").map(|d| d.code.as_str()).unwrap_or("see the diagnostics"))),
@@ -407,6 +407,10 @@ pub(super) fn evidence(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                 }
                 // what it is and what was said of it, on hover
                 let mut tip = path.clone();
+                if let Some(i) = app.inventory.get(&path) {
+                    tip.push('\n');
+                    tip.push_str(&i.tip());
+                }
                 if let Some(e) = ev {
                     if !e.analysed.is_empty() {
                         tip.push_str(&format!("\nread {} in {} s", e.analysed, e.seconds));

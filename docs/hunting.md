@@ -100,7 +100,7 @@ Every row gets a state in `hunt`: the same column, in the same place, with the s
 | `H3013` random-looking name | The file a BITS job downloads, named by its server with a hash. | Only what a job runs. |
 | Deleted values of no known key | An icon (`wordicon.exe,1`), the message file of an event source and the file of a type library were rows; and every such value was a `candidate` for being gone, some 1,500 on that machine, nearly all of Office. | A resource is not a row. A value that names a file of an installed program is `not_evaluated` unless a rule speaks of what it runs: with no key and no date, being gone says nothing. In a folder users write to it is flagged as before. |
 
-**Read again after 1.0.0 (December 2026).** A review of the catalogue against ordinary command lines, each change with its test:
+**Read again for 1.0.0 (December 2026).** A review of the catalogue against ordinary command lines, each change with its test:
 
 | Rule | What it did | What it does now |
 |---|---|---|

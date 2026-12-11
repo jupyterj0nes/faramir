@@ -129,6 +129,18 @@ pub enum FaramirError {
     EventLogUnreadable(String),
     /// WMI: the repository, or a part of it, could not be read (2044)
     WmiRepositoryUnreadable(String),
+    /// A folder or a file given as evidence holds nothing faramir knows how to read (2045)
+    EvidenceNothingRecognised(String),
+    /// The walk of a folder of evidence stopped at a limit: what lies beyond was not looked at (2046)
+    EvidenceWalkTruncated(String),
+    /// A folder under the evidence could not be listed (permissions, a broken link) and was left out (2047)
+    EvidenceUnreadableFolder(String),
+    /// An archive of a kind faramir does not open (.tar.xz, .tar.bz2, .tar.zst, .cab...) was left out (2048)
+    ArchiveKindNotOpened(String),
+    /// A disk image inside an archive could not be taken out (no room, or the copy failed) and was not read (2049)
+    ImageInsideArchive(String),
+    /// A file could not be copied out of the evidence into the staging folder (2050)
+    StagingWriteFailed(String),
 
     // ─── 3000..3999: Windows Registry & Persistence ─────────────────────────
     /// Failed to open registry hive (3001)
@@ -449,6 +461,12 @@ impl FaramirError {
             Self::XfsParseError(_) => "ERR_ING_XFS_PARSE",
             Self::EventLogUnreadable(_) => "ERR_ING_EVENT_LOG_UNREADABLE",
             Self::WmiRepositoryUnreadable(_) => "ERR_ING_WMI_REPOSITORY_UNREADABLE",
+            Self::EvidenceNothingRecognised(_) => "ERR_ING_NOTHING_RECOGNISED",
+            Self::EvidenceWalkTruncated(_) => "ERR_ING_WALK_TRUNCATED",
+            Self::EvidenceUnreadableFolder(_) => "ERR_ING_FOLDER_UNREADABLE",
+            Self::ArchiveKindNotOpened(_) => "ERR_ING_ARCHIVE_KIND_NOT_OPENED",
+            Self::ImageInsideArchive(_) => "ERR_ING_IMAGE_INSIDE_ARCHIVE",
+            Self::StagingWriteFailed(_) => "ERR_ING_STAGING_WRITE_FAILED",
 
             Self::HiveOpenFailed(_) => "ERR_WIN_HIVE_OPEN",
             Self::HiveCorrupt(_) => "ERR_WIN_HIVE_CORRUPT",
@@ -637,6 +655,12 @@ impl FaramirError {
             Self::XfsParseError(_) => 2042,
             Self::EventLogUnreadable(_) => 2043,
             Self::WmiRepositoryUnreadable(_) => 2044,
+            Self::EvidenceNothingRecognised(_) => 2045,
+            Self::EvidenceWalkTruncated(_) => 2046,
+            Self::EvidenceUnreadableFolder(_) => 2047,
+            Self::ArchiveKindNotOpened(_) => 2048,
+            Self::ImageInsideArchive(_) => 2049,
+            Self::StagingWriteFailed(_) => 2050,
 
             Self::HiveOpenFailed(_) => 3001,
             Self::HiveCorrupt(_) => 3002,
@@ -799,6 +823,10 @@ impl FaramirError {
             | Self::CarveReadError(_)
             | Self::EventLogUnreadable(_)
             | Self::WmiRepositoryUnreadable(_)
+            | Self::EvidenceWalkTruncated(_)
+            | Self::EvidenceUnreadableFolder(_)
+            | Self::ArchiveKindNotOpened(_)
+            | Self::ImageInsideArchive(_)
             | Self::CarveReadStalled(_)
             | Self::CarveHiveTruncated(_)
             | Self::CarveHiveRejected(_)
@@ -922,6 +950,12 @@ impl FaramirError {
             | Self::XfsParseError(s)
             | Self::EventLogUnreadable(s)
             | Self::WmiRepositoryUnreadable(s)
+            | Self::EvidenceNothingRecognised(s)
+            | Self::EvidenceWalkTruncated(s)
+            | Self::EvidenceUnreadableFolder(s)
+            | Self::ArchiveKindNotOpened(s)
+            | Self::ImageInsideArchive(s)
+            | Self::StagingWriteFailed(s)
             | Self::HiveOpenFailed(s)
             | Self::HiveCorrupt(s)
             | Self::HiveDirtyNoLogs(s)
@@ -1106,6 +1140,12 @@ impl FaramirError {
             Self::XfsParseError(e()),
             Self::EventLogUnreadable(e()),
             Self::WmiRepositoryUnreadable(e()),
+            Self::EvidenceNothingRecognised(e()),
+            Self::EvidenceWalkTruncated(e()),
+            Self::EvidenceUnreadableFolder(e()),
+            Self::ArchiveKindNotOpened(e()),
+            Self::ImageInsideArchive(e()),
+            Self::StagingWriteFailed(e()),
             Self::HiveOpenFailed(e()),
             Self::HiveCorrupt(e()),
             Self::HiveDirtyNoLogs(e()),
@@ -1291,6 +1331,12 @@ impl fmt::Display for FaramirError {
             Self::XfsParseError(e) => write!(f, "Cannot read XFS volume: {}", e),
             Self::EventLogUnreadable(e) => write!(f, "Event log not read in full: {}", e),
             Self::WmiRepositoryUnreadable(e) => write!(f, "WMI repository not read in full: {}", e),
+            Self::EvidenceNothingRecognised(e) => write!(f, "Nothing faramir knows how to read in: {}", e),
+            Self::EvidenceWalkTruncated(e) => write!(f, "The folder of evidence was not walked whole: {}", e),
+            Self::EvidenceUnreadableFolder(e) => write!(f, "Folder of the evidence not read: {}", e),
+            Self::ArchiveKindNotOpened(e) => write!(f, "Archive of a kind faramir does not open, left out: {}", e),
+            Self::ImageInsideArchive(e) => write!(f, "Disk image inside an archive not read: {}", e),
+            Self::StagingWriteFailed(e) => write!(f, "Could not copy out of the evidence (disk full?): {}", e),
 
             Self::HiveOpenFailed(p) => write!(f, "Failed to open hive: {}", p),
             Self::HiveCorrupt(p) => write!(f, "Registry hive is corrupt: {}", p),

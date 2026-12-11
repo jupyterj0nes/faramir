@@ -1,6 +1,6 @@
 [package]
 name = "faramir"
-version = "1.0.1"
+version = "1.0.0"
 edition = "2021"
 authors = ["Alejandro Gamboa", "Toño Díaz (jupyterj0nes)"]
 license = "AGPL-3.0-only"

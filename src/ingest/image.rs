@@ -49,22 +49,15 @@ pub fn is_primary_image_segment(path: &Path) -> bool {
         }
     }
     if let Some(stem) = filename.strip_suffix(".vmdk") {
-        if stem.ends_with("-flat") || stem.ends_with("-ctk") {
+        if stem.ends_with("-ctk") {
             return false;
         }
-        if let Some(pos) = stem.rfind("-s") {
-            let a = &stem[pos + 2..];
-            if !a.is_empty() && a.chars().all(|c| c.is_ascii_digit()) {
-                return false;
-            }
-        }
-        if let Some(pos) = stem.rfind("-0") {
-            let a = &stem[pos + 1..];
-            if a.as_bytes().get(..6).is_some_and(|d| d.iter().all(u8::is_ascii_digit)) {
-                return false;
-            }
-        }
-        return true;
+        // a part of a disk is read through the disk it is a part of; when that disk
+        // is not beside it, the part is all there is and is read for what it holds
+        return match vmdk_part_of(stem) {
+            Some((base, first)) => first && path.is_file() && !path.with_file_name(format!("{base}.vmdk")).exists() && !path.with_file_name(format!("{base}.VMDK")).exists(),
+            None => true,
+        };
     }
     if filename.ends_with(".vhd") || filename.ends_with(".vhdx") {
         return true;
@@ -79,11 +72,57 @@ pub fn is_primary_image_segment(path: &Path) -> bool {
     false
 }
 
+/// The disk a VMDK file is a part of, from its name alone (lower case, without
+/// `.vmdk`), and whether the part is one a reader can start from when the disk
+/// itself is not there: `web-flat` and `web-s001` are parts of `web` that hold its
+/// start, `web-s002` one that does not, `web-000001` a snapshot of `web` (the
+/// reader says it needs its parent). `None` for a name that is a disk of its own.
+pub fn vmdk_part_of(stem: &str) -> Option<(&str, bool)> {
+    if let Some(base) = stem.strip_suffix("-flat") {
+        return Some((base, true));
+    }
+    if let Some(pos) = stem.rfind("-s") {
+        let a = &stem[pos + 2..];
+        if !a.is_empty() && a.chars().all(|c| c.is_ascii_digit()) {
+            return Some((&stem[..pos], a.trim_start_matches('0') == "1"));
+        }
+    }
+    if let Some(pos) = stem.rfind("-0") {
+        let a = &stem[pos + 1..];
+        if a.as_bytes().get(..6).is_some_and(|d| d.iter().all(u8::is_ascii_digit)) {
+            return Some((&stem[..pos], true));
+        }
+    }
+    None
+}
+
+/// Extensions of files that are never read as a disk image, whatever their first
+/// bytes look like: disks of kinds no reader here opens (a differencing `.avhdx`,
+/// `.iso`, `.vdi`), memory and its saved states, captures, logs, archives, media,
+/// documents, programs. Their content is not looked at.
+const NOT_IMAGES: [&str; 76] = [
+    "avhdx", "avhd", "iso", "vdi", "hdd", "mem", "dmp", "mdmp", "hdmp", "vmem", "vmsn", "vmss", "vmsd", "vmx", "vmxf", "nvram", "lime", "pcap", "pcapng", "cap", "evtx", "evt", "etl", "log", "txt",
+    "csv", "tsv", "json", "jsonl", "xml", "yaml", "yml", "zip", "7z", "rar", "gz", "tgz", "tar", "xz", "bz2", "zst", "cab", "jar", "apk", "msi", "exe", "dll", "sys", "mp4", "mkv", "avi", "mov", "wmv",
+    "mp3", "wav", "flac", "jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "webp", "heic", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pdf", "odt", "ods", "pst", "ost",
+];
+
+/// A file whose name says it is something else than a disk image: its content
+/// is never sniffed (a 4 GB memory dump or a `.avhdx` would otherwise be opened,
+/// and fail as an image).
+pub fn never_an_image(path: &Path) -> bool {
+    let Some(name) = path.file_name().map(|n| n.to_string_lossy().to_lowercase()) else { return true };
+    match name.rsplit_once('.') {
+        Some((_, ext)) => NOT_IMAGES.contains(&ext),
+        None => false,
+    }
+}
+
 /// Checks if a file path is a supported forensic disk image (first segment
 /// only): by its name, or, for a file whose name is not an image name (no
 /// extension, as cloud snapshots come, or another one), by its content.
+/// A name on the list of what is never an image is not looked into.
 pub fn is_supported_image(path: &Path) -> bool {
-    is_primary_image_segment(path) || (!is_image_file(path) && sniff_image_kind(path).is_some())
+    is_primary_image_segment(path) || (!is_image_file(path) && !never_an_image(path) && sniff_image_kind(path).is_some())
 }
 
 pub use evidencefs::source::ImageKind;
@@ -207,12 +246,72 @@ fn listing(fs: &dyn FileSystem, dir: &str) -> Vec<(String, Entry)> {
         .collect()
 }
 
+/// What could not be copied out of the image being read on this thread: the files
+/// the staging folder refused (no room, a path it does not take), the files the
+/// volume would not give whole, and whether the first refusal was said already.
+#[derive(Default)]
+struct NotCopied {
+    not_written: usize,
+    not_read: usize,
+    first_unread: Option<String>,
+}
+
+thread_local! {
+    static NOT_COPIED: std::cell::RefCell<NotCopied> = std::cell::RefCell::new(NotCopied::default());
+}
+
+/// Whether an error of the copy is of the writing side: the folder or the file
+/// could not be made, or the temporary disk has no room left for it.
+fn is_write_failure(code_name: &str, dest: &Path, size: u64) -> bool {
+    if matches!(code_name, "EXTRACT_DEST_CREATE" | "EXTRACT_WRITE") {
+        return true;
+    }
+    // (a copy that stops half-way on a full disk is reported by the reader of the source)
+    let near = dest.ancestors().find(|p| p.is_dir());
+    near.and_then(crate::resources::free_and_total).is_some_and(|(free, _)| free < size.saturating_add(1 << 20))
+}
+
+/// A copy that failed is counted. The first one the staging folder refused is a
+/// diagnostic at once (a run that then dies has said why); the rest are summed
+/// up when the image is done.
+fn note_not_copied(what: &str, dest: &Path, size: u64, code_name: &str, error: &str) {
+    let write = is_write_failure(code_name, dest, size);
+    let first = NOT_COPIED.with(|c| {
+        let mut c = c.borrow_mut();
+        if write {
+            c.not_written += 1;
+            c.not_written == 1
+        } else {
+            c.not_read += 1;
+            if c.first_unread.is_none() {
+                c.first_unread = Some(format!("{what}: {error}"));
+            }
+            false
+        }
+    });
+    if first {
+        let free = dest.ancestors().find(|p| p.is_dir()).and_then(crate::resources::free_and_total).map(|(f, _)| format!(", {} free there", crate::resources::human(f))).unwrap_or_default();
+        crate::windows::diag::record(crate::errors::FaramirError::StagingWriteFailed(format!("{what} -> {}: {error}{free}", dest.display())));
+    }
+}
+
+/// What was not copied since the last call, and the count starts again.
+fn take_not_copied() -> NotCopied {
+    NOT_COPIED.with(|c| std::mem::take(&mut *c.borrow_mut()))
+}
+
 /// One file of the volume into the staging folder, with the times it had.
 fn copy_out(fs: &dyn FileSystem, entry: &Entry, dest: &Path) -> bool {
     if entry.kind != EntryKind::File || entry.size > MAX_WINDOWS_FILE_BYTES {
         return false;
     }
-    evidencefs::extract_file(fs, &entry.path, None, dest, true, None).is_ok()
+    match evidencefs::extract_file(fs, &entry.path, None, dest, true, None) {
+        Ok(_) => true,
+        Err(e) => {
+            note_not_copied(&entry.path, dest, entry.size, e.code.name, &e.to_string());
+            false
+        }
+    }
 }
 
 /// The files of one folder whose name passes `wanted`.
@@ -400,6 +499,7 @@ pub fn unpack_disk_image(image_path: &Path, dest_staging: &Path, silent: bool) -
     let stem = image_path.file_stem().and_then(|s| s.to_str()).unwrap_or("disk_image");
     let out_dir = dest_staging.join(stem);
     fs::create_dir_all(&out_dir)?;
+    let _ = take_not_copied();
 
     use crate::progress::{self, Phase};
     let file_name = image_path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -438,13 +538,20 @@ pub fn unpack_disk_image(image_path: &Path, dest_staging: &Path, silent: bool) -
         match v.kind {
             VolumeKind::Luks => drop(diag::record(F::LuksEncrypted(what))),
             VolumeKind::Btrfs | VolumeKind::F2fs => drop(diag::record(F::LinuxFsUnsupported(what))),
-            VolumeKind::BitLocker => log_message(silent, &format!("  ⚠️ {what} is BitLocker encrypted (skipping)")),
+            VolumeKind::BitLocker => {
+                log_message(silent, &format!("  ⚠️ {what} is BitLocker encrypted (skipping)"));
+                diag::record(F::BitLockerEncrypted(format!("{}: {what}: not read; unlock it and give the unlocked volume or an image of it", image_path.display())));
+            }
             VolumeKind::Lvm => {
                 let lvs = ev.mounts.iter().filter(|m| matches!(&m.source, MountSource::LogicalVolume { volume, .. } if volume.index == v.index)).count();
                 log_message(silent, &format!("  ├─ {what}: LVM, {lvs} logical volume(s) read"));
             }
             _ => {}
         }
+    }
+    // a disk whose only volumes are locked gave nothing: said as that, not as a disk read
+    if let Some(why) = only_locked(&ev.volumes.iter().map(|v| v.kind).collect::<Vec<_>>()) {
+        return Err(F::BitLockerEncrypted(format!("{}: {why}", image_path.display())).to_string().into());
     }
     if windows.is_empty() && linux.is_empty() {
         let seen: Vec<String> = ev.volumes.iter().map(|v| format!("{} at {:#x}", v.kind.label(), v.offset)).collect();
@@ -562,8 +669,45 @@ pub fn unpack_disk_image(image_path: &Path, dest_staging: &Path, silent: bool) -
     }
     // a logical volume with no file system faramir reads (swap, data): said
     let _ = evidencefs::diag::drain();
+    // what could not be copied out, summed up: never a hive missing and nothing said
+    let missed = take_not_copied();
+    if let Some(text) = not_copied_summary(&image_path.display().to_string(), &missed) {
+        log_message(silent, &format!("  ⚠️ {text}"));
+        if missed.not_written > 0 {
+            diag::record(F::StagingWriteFailed(text));
+        }
+    }
     log_message(silent, &format!("  └─ Disk image extraction completed. Total staged artifacts: {total}"));
     Ok(out_dir)
+}
+
+/// The line that sums up what an image did not give, or none when all was copied.
+fn not_copied_summary(image: &str, missed: &NotCopied) -> Option<String> {
+    let mut parts = Vec::new();
+    if missed.not_written > 0 {
+        parts.push(format!("{} file(s) could not be written to the temporary folder (no room, or a path it does not take): what they hold is missing from the timeline", missed.not_written));
+    }
+    if missed.not_read > 0 {
+        parts.push(format!("{} file(s) could not be read whole out of the volume{}", missed.not_read, missed.first_unread.as_deref().map(|f| format!(" (first: {f})")).unwrap_or_default()));
+    }
+    (!parts.is_empty()).then(|| format!("{image}: {}", parts.join("; ")))
+}
+
+/// Why a disk gives nothing when every volume faramir could read on it is locked:
+/// BitLocker volumes and no NTFS, ext, XFS or LVM volume beside them.
+fn only_locked(kinds: &[evidencefs::VolumeKind]) -> Option<String> {
+    use evidencefs::VolumeKind as K;
+    let locked = kinds.iter().filter(|k| matches!(k, K::BitLocker)).count();
+    let readable = kinds.iter().any(|k| matches!(k, K::Ntfs | K::Ext | K::Xfs | K::Lvm));
+    (locked > 0 && !readable).then(|| format!("{locked} BitLocker volume(s) and no volume that can be read: nothing was read. Unlock the disk (manage-bde, dislocker) and give the unlocked volume or an image of it"))
+}
+
+/// What a BitLocker volume starts with: the boot sector's OEM name, at byte 3.
+pub const BITLOCKER_SIGNATURE: &[u8; 8] = b"-FVE-FS-";
+
+/// Whether the first sector of a volume is BitLocker's.
+pub fn is_bitlocker_boot_sector(sector: &[u8]) -> bool {
+    sector.get(3..11) == Some(&BITLOCKER_SIGNATURE[..])
 }
 
 /// A volume the readers could not open, under the code of what it is.
@@ -651,4 +795,121 @@ fn recover_from_volume(reader: evidencefs::SharedReader, out_dir: &Path, dir: &s
         ),
     );
     written
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use evidencefs::VolumeKind as K;
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("faramir_image_rs_{name}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_disk_with_only_bitlocker_volumes_is_said_as_locked_and_not_as_read() {
+        assert!(only_locked(&[K::BitLocker]).unwrap().contains("1 BitLocker volume(s)"));
+        assert!(only_locked(&[K::BitLocker, K::BitLocker]).unwrap().contains("nothing was read"));
+        // a volume that can be read beside it: the disk is read, the locked one is a diagnostic
+        assert_eq!(only_locked(&[K::Ntfs, K::BitLocker]), None);
+        assert_eq!(only_locked(&[K::BitLocker, K::Ext]), None);
+        assert_eq!(only_locked(&[K::Ntfs]), None);
+        assert_eq!(only_locked(&[]), None);
+    }
+
+    #[test]
+    fn a_bitlocker_volume_is_known_by_what_its_boot_sector_starts_with() {
+        let mut sector = [0u8; 512];
+        sector[..3].copy_from_slice(&[0xEB, 0x58, 0x90]);
+        sector[3..11].copy_from_slice(b"-FVE-FS-");
+        assert!(is_bitlocker_boot_sector(&sector));
+        sector[3..11].copy_from_slice(b"NTFS    ");
+        assert!(!is_bitlocker_boot_sector(&sector));
+        assert!(!is_bitlocker_boot_sector(&sector[..8]));
+    }
+
+    #[test]
+    fn a_name_that_says_something_else_is_never_sniffed_as_a_disk() {
+        let d = scratch("never");
+        // what a raw disk starts with (an NTFS boot sector), under names that are not disks
+        let mut body = vec![0u8; SNIFF_MIN_SIZE as usize + 4096];
+        body[..3].copy_from_slice(&[0xEB, 0x52, 0x90]);
+        body[3..11].copy_from_slice(b"NTFS    ");
+        body[510] = 0x55;
+        body[511] = 0xAA;
+        for name in ["memory.dmp", "host.vmem", "snap.avhdx", "cd.iso", "disk.vdi", "ram.mem", "net.pcapng", "Security.evtx", "triage.zip", "film.mp4", "report.docx"] {
+            let p = d.join(name);
+            fs::write(&p, &body).unwrap();
+            assert!(never_an_image(&p), "{name}");
+            assert!(!is_supported_image(&p), "{name}");
+        }
+        // a name that says nothing is still looked into, and a name of an image is one
+        assert!(!never_an_image(&d.join("snapshot")));
+        assert!(!never_an_image(&d.join("disk.bin")));
+        assert!(is_supported_image(Path::new("disk.E01")));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_part_of_a_vmdk_is_the_image_only_when_its_disk_is_not_beside_it() {
+        assert_eq!(vmdk_part_of("web-flat"), Some(("web", true)));
+        assert_eq!(vmdk_part_of("web-s001"), Some(("web", true)));
+        assert_eq!(vmdk_part_of("web-s002"), Some(("web", false)));
+        assert_eq!(vmdk_part_of("host-000001"), Some(("host", true)));
+        assert_eq!(vmdk_part_of("web"), None);
+        assert_eq!(vmdk_part_of("my-server"), None);
+
+        let d = scratch("vmdk");
+        for name in ["lone-flat.vmdk", "lone-s001.vmdk", "lone-s002.vmdk", "snap-000001.vmdk", "whole.vmdk", "whole-flat.vmdk", "whole-s001.vmdk", "x-ctk.vmdk"] {
+            fs::write(d.join(name), b"x").unwrap();
+        }
+        // no `lone.vmdk`: the part that holds the start of the disk is what there is
+        assert!(is_primary_image_segment(&d.join("lone-flat.vmdk")));
+        assert!(is_primary_image_segment(&d.join("lone-s001.vmdk")));
+        assert!(!is_primary_image_segment(&d.join("lone-s002.vmdk")));
+        assert!(is_primary_image_segment(&d.join("snap-000001.vmdk")));
+        // `whole.vmdk` is there: its parts are read through it
+        assert!(is_primary_image_segment(&d.join("whole.vmdk")));
+        assert!(!is_primary_image_segment(&d.join("whole-flat.vmdk")));
+        assert!(!is_primary_image_segment(&d.join("whole-s001.vmdk")));
+        assert!(!is_primary_image_segment(&d.join("x-ctk.vmdk")));
+        // a name alone (an entry of an archive, a path that is not there) is a part
+        assert!(!is_primary_image_segment(Path::new("nowhere-flat.vmdk")));
+        assert!(!is_primary_image_segment(Path::new("nowhere-000001.vmdk")));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_file_the_staging_folder_refuses_is_counted_and_said_once() {
+        let d = scratch("notcopied");
+        let _ = take_not_copied();
+        note_not_copied("/Windows/System32/config/SOFTWARE", &d.join("SOFTWARE"), 10, "EXTRACT_WRITE", "no space left on device");
+        note_not_copied("/Windows/System32/config/SYSTEM", &d.join("SYSTEM"), 10, "EXTRACT_DEST_CREATE", "no space left on device");
+        note_not_copied("/Users/bob/NTUSER.DAT", &d.join("NTUSER.DAT"), 10, "NTFS_RECORD_DAMAGED", "bad fixup");
+        let missed = take_not_copied();
+        assert_eq!((missed.not_written, missed.not_read), (2, 1));
+        let text = not_copied_summary("disk.E01", &missed).unwrap();
+        assert!(text.starts_with("disk.E01: 2 file(s) could not be written"), "{text}");
+        assert!(text.contains("1 file(s) could not be read whole") && text.contains("NTUSER.DAT: bad fixup"), "{text}");
+        // the count starts again for the next image, and nothing missed says nothing
+        let again = take_not_copied();
+        assert_eq!((again.not_written, again.not_read), (0, 0));
+        assert_eq!(not_copied_summary("disk.E01", &again), None);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_error_of_the_copy_is_of_the_writing_side_by_its_code() {
+        let d = scratch("side");
+        assert!(is_write_failure("EXTRACT_WRITE", &d.join("a"), 1));
+        assert!(is_write_failure("EXTRACT_DEST_CREATE", &d.join("a"), 1));
+        // a damaged record of the source, on a disk with room for the file
+        assert!(!is_write_failure("NTFS_RECORD_DAMAGED", &d.join("a"), 1));
+        // a file no disk has room for
+        assert!(is_write_failure("EXTRACT_READ", &d.join("a"), u64::MAX));
+        let _ = fs::remove_dir_all(&d);
+    }
 }

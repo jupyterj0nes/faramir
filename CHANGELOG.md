@@ -1,10 +1,10 @@
 # Changelog
 
-## 1.0.1 (2026-12-11)
+## 1.0.0 (2026-12-11)
 
 ### Removal
 
-- **Scheduled tasks, services and registry entries are removed again, each compared with the system first.** 1.0.0 removed only Run values and Startup files, the two kinds it compared with the running system. Now every kind is read again before anything is planned, and removed only if it still runs what the row said: a registry value by its data, a key by the values it has and those under it, an entry that names a class by the library the class loads now, a service by its `ImagePath`, a task by the actions of the XML `schtasks /query /xml` gives. An entry that is gone or runs something else is refused, and the refusal says what is there now. The plan shows what the entry runs now.
+- **Scheduled tasks, services and registry entries are removed only after they are compared with the system.** Every kind is read again before anything is planned, and removed only if it still runs what the row said: a registry value by its data, a key by the values it has and those under it, an entry that names a class by the library the class loads now, a service by its `ImagePath`, a task by the actions of the XML `schtasks /query /xml` gives. An entry that is gone or runs something else is refused, and the refusal says what is there now. The plan shows what the entry runs now.
 - **A service of Windows is refused by what the registry says, not by the row.** A driver by its `Type`, a service that starts with the boot by its `Start`, and a service hosted by `svchost.exe` or whose `ImagePath` or `ServiceDll` is under `System32` or `SysWOW64` are refused. Before, only the text of the row was looked at (`.sys`, `\drivers\`).
 - **The display name after a service's name never reaches another service.** A row names a service as `Name (Display name)`. The name is the key's exact name; the note is taken off only when no service has the whole text for a name and the service of the shorter name has that very display name.
 - **A registry row is followed only below the keys its technique is read from.** Each technique has the list of keys it reads and the shape of its rows below them; a row that points anywhere else, or to one of those keys itself, is refused. No step deletes under `Winlogon`, `Session Manager` or `Control\Lsa`, a whole `Services\<name>` key, a whole `Run` key, or a key next to the root of a hive, whatever the row says. Group Policy extensions, which are under `Winlogon`, are no longer removed.
@@ -14,7 +14,14 @@
 - **The copies of one removal are never written over by another.** The backup folder is made for one removal alone (two in the same second get different folders), and `what-was-removed.txt` now records each step as it is done, or the one that failed.
 - The plan says that importing a `.reg` writes the whole key back as it was when it was copied.
 
-### The hunt rules, read again after the release
+### Evidence: what was found is said, and what was left out
+
+- **What was found under a folder is said before anything is read**: how many disk images, packages, folders and files, and what was left out with why. `--verbose` names each piece; `--progress-json` gives it as an `inventory` line for each piece of evidence, and the window shows it on the card of the piece while it is read, with what was left out on hover.
+- **Nothing recognised is an error, not an empty timeline.** A folder, a package or a file with no disk image, no registry hive and no Windows or Linux tree in it is `ERR_ING_NOTHING_RECOGNISED`: in a case the piece is kept as failed, and a run without a case in which nothing could be read ends with exit code 1. A folder that is evidence and holds no persistence is still a success with 0 rows.
+- **A run without a case ends by saying what it read**: `N piece(s) read, M left out or failed`, and under it each piece that was not read with the code of its own error.
+- `-d E:\` on the root of a mounted volume says that its shadow copies are read by giving the volume as a device (`-f \\.\E:`).
+
+### The hunt rules, read again against ordinary command lines
 
 - **A command is read for what it runs, not for what it is given.** After `cmd /c`, a command of cmd itself (`del`, `echo`, `copy`, `move`, `type`, `set`, `net`, `findstr`...) is not taken for the program: the next command after `&` or `|` is read. A switch (`/NC`, `-e`) is no longer taken for a tool's name, so `robocopy ... /NC` is not netcat.
 - **Programs that start what they are given are followed to it.** `forfiles /c`, `pcalua -a`, `odbcconf /a {REGSVR ...}`, `cmstp /s`, `msxsl`, `installutil`, `regasm`, `regsvcs`, `msbuild` and `ftp -s:` give the file they are handed as the image, so its folder speaks (`H3001`) where before the row was only a candidate.
@@ -42,12 +49,10 @@
 - **A saved view that cannot be read does not take the others with it:** it is kept as it is and written back untouched.
 - The name of the active view is cut to the room the chips leave, with the whole name on hover. The columns that sort carry a triangle and the ones that filter a diamond, lit when in use. `host=` and `technique=` in a filter take any case. Keys do nothing under an open dialog, and a click on a full-window picture does not reach what is under it. A live read that was stopped leaves no staged copy behind. Counts are said in full ("1 row", "3 rows").
 
-### IIS modules, the rest
+### IIS modules, in the sites too
 
 - **The modules a site adds in its `web.config`** are rows too: one per managed module of `modules`, in a `web.config` up to four folders under `inetpub`, dated by the file. They are copied out of an image and of the running machine, and accepted from a triage package.
 - **A configuration of IIS that is not XML has its own code**, `ERR_WIN_IIS_CONFIG_PARSE` (3056), instead of the one of a task.
-
-## 1.0.0 (2026-12-11)
 
 ### IIS modules
 

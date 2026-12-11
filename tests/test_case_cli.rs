@@ -144,12 +144,12 @@ fn a_piece_already_in_the_case_is_not_read_again() {
     assert_eq!(code, 0, "{out}");
     let ev = events(&out);
     let names: Vec<&str> = ev.iter().map(|e| e["event"].as_str().unwrap()).collect();
-    assert_eq!(names, vec!["start", "target_start", "target_done", "evidence_done", "hunting", "hunt", "written", "end"], "{out}");
+    assert_eq!(names, vec!["start", "inventory", "target_start", "target_done", "evidence_done", "hunting", "hunt", "written", "end"], "{out}");
     assert_eq!((ev[0]["evidence"].as_u64(), ev[0]["added"].as_u64(), ev[0]["to_read"].as_array().map(|a| a.len())), (Some(2), Some(1), Some(1)));
     assert!(ev[0]["to_read"][0].as_str().unwrap().ends_with("WS02"));
-    assert_eq!((ev[3]["rows"].as_u64(), ev[3]["status"].as_str()), (Some(2), Some("done")));
-    assert_eq!((ev[4]["rows"].as_u64(), ev[5]["rows"].as_u64(), ev[5]["hosts"].as_u64()), (Some(4), Some(4), Some(2)));
-    assert_eq!(ev[7]["ok"].as_bool(), Some(true));
+    assert_eq!((ev[4]["rows"].as_u64(), ev[4]["status"].as_str()), (Some(2), Some("done")));
+    assert_eq!((ev[5]["rows"].as_u64(), ev[6]["rows"].as_u64(), ev[6]["hosts"].as_u64()), (Some(4), Some(4), Some(2)));
+    assert_eq!(ev[8]["ok"].as_bool(), Some(true));
 
     // nothing new: nothing is read, the timeline is hunted and written again
     let (code, out, _) = run(&["--case", &case, "--progress-json"]);

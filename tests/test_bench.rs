@@ -333,8 +333,10 @@ fn bench_negative_what_is_not_evidence_is_refused_without_a_panic() {
         let _ = std::fs::remove_file(&out);
         let o = faramir(&["-f", path.to_str().unwrap(), "-o", out.to_str().unwrap(), "--silent"]);
         let err = String::from_utf8_lossy(&o.stderr);
-        if err.contains("panicked") || o.status.code().is_none() || o.status.code() == Some(101) {
-            bad.push(format!("{what}: exit {:?}: {}", o.status.code(), err.lines().find(|l| l.contains("panicked")).unwrap_or("")));
+        // (a parser that panicked and was caught is said as such, with its code, in the
+        // summary of what was left out: that is a refusal. A panic that got out says "panicked at".)
+        if err.contains("panicked at") || o.status.code().is_none() || o.status.code() == Some(101) {
+            bad.push(format!("{what}: exit {:?}: {}", o.status.code(), err.lines().find(|l| l.contains("panicked at")).unwrap_or("")));
         } else if out.exists() && rows_of(&out).iter().any(|r| matches!(r.get(14).map(String::as_str), Some("significant" | "candidate"))) {
             bad.push(format!("{what}: something was flagged out of nothing"));
         }
@@ -342,7 +344,7 @@ fn bench_negative_what_is_not_evidence_is_refused_without_a_panic() {
     // the same, all of it at once as a folder
     let out = d.join("neg_all.csv");
     let o = faramir(&["-d", d.path.to_str().unwrap(), "-o", out.to_str().unwrap(), "--silent"]);
-    if String::from_utf8_lossy(&o.stderr).contains("panicked") || o.status.code() == Some(101) {
+    if String::from_utf8_lossy(&o.stderr).contains("panicked at") || o.status.code() == Some(101) {
         bad.push("the folder of them all: panicked".to_string());
     }
     println!("BENCH negative | inputs {} | refused cleanly {} | panics {}", cases.len() + 1, cases.len() + 1 - bad.len(), bad.len());

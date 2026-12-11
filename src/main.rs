@@ -1073,6 +1073,88 @@ fn carve_and_process(
     }
 }
 
+/// Whether a folder holds anything faramir reads: a Linux tree or volume, registry
+/// hives, or the other traces of a Windows volume. Asked only of a folder that gave
+/// no rows, to tell "nothing persists here" from "this is not evidence".
+fn recognises(path: &Path) -> bool {
+    let linux_volume = std::fs::read_dir(path)
+        .map(|rd| rd.flatten().any(|e| e.path().is_dir() && ingest::linux_image::is_linux_volume_dir(&e.file_name().to_string_lossy())))
+        .unwrap_or(false);
+    linux_volume || parsers::linux::is_linux_target(path) || !HiveSet::discover(path).is_empty() || windows_without_hives(path) || windows::traces::any(path)
+}
+
+/// What was found under what was given, said before anything is read: the line of
+/// `Found::summary`, and with `--verbose` each piece and each thing left out with its why.
+fn say_found(found: &ingest::Found, of: Option<&str>, silent: bool, verbose: bool) {
+    if silent {
+        return;
+    }
+    match of {
+        Some(name) => println!("🔎 {name}: {}", found.summary()),
+        None => println!("🔎 {}", found.summary()),
+    }
+    if verbose {
+        for p in &found.images {
+            println!("     disk image     {}", p.display());
+        }
+        for p in &found.archives {
+            println!("     package        {}", p.display());
+        }
+        for p in &found.dirs {
+            println!("     folder         {}", p.display());
+        }
+        for p in &found.files {
+            println!("     file           {}", p.display());
+        }
+    }
+    // (what is left out is said always: it is evidence the analyst believes was read)
+    for n in &found.notes {
+        if verbose || found.notes.len() <= 8 {
+            println!("     left out       {}: {}", n.path.display(), n.why);
+        }
+    }
+    if !verbose && found.notes.len() > 8 {
+        println!("     {} left out (--verbose names each, with why)", found.notes.len());
+    }
+    if let Some(why) = &found.truncated {
+        println!("     the folder was not walked whole: {why}");
+    }
+}
+
+/// The `inventory` line of `--progress-json`: what `Found::json` gives, and the piece it is of.
+fn inventory_event(found: &ingest::Found, evidence: Option<&str>) -> serde_json::Value {
+    let mut v = found.json();
+    if !v.is_object() {
+        v = serde_json::json!({});
+    }
+    v["event"] = serde_json::json!("inventory");
+    if let Some(e) = evidence {
+        v["evidence"] = serde_json::json!(e);
+    }
+    v
+}
+
+/// `-d E:\`: the root of a volume that is not the one Windows runs from. It is read as
+/// a folder; its shadow copies are on the volume itself, which is read as a device.
+fn mounted_volume_note(dirs: &[String], silent: bool) {
+    if silent || !cfg!(windows) {
+        return;
+    }
+    let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into()).to_ascii_uppercase();
+    for d in dirs {
+        let t = d.trim_end_matches(['\\', '/']);
+        let b = t.as_bytes();
+        if b.len() == 2 && b[1] == b':' && b[0].is_ascii_alphabetic() && t.to_ascii_uppercase() != system {
+            println!("💡 {d} is read as a folder: what is on the volume now. Its shadow copies are read by giving the volume as a device (-f \\\\.\\{t}, from an elevated prompt)");
+        }
+    }
+}
+
+/// Whether a target that gave no rows was not read: an error says why, or nothing in it was recognised.
+fn not_read(events: usize, diagnostics: &[faramir::errors::FaramirError]) -> bool {
+    events == 0 && diagnostics.iter().any(|d| d.severity() == faramir::errors::Severity::Error || matches!(d, faramir::errors::FaramirError::EvidenceNothingRecognised(_)))
+}
+
 /// One unit of work for the workers: a piece of evidence analysed on its
 /// own. The index is the one the sequential run used for the staging folder
 /// and the "[i/N]" line.
@@ -1135,7 +1217,11 @@ fn process_target(target: &Target, args: &Args, counts: Counts) -> TargetResult 
                     (Some(extracted), live)
                 }
                 Err(e) => {
-                    diag::record(faramir::errors::FaramirError::ImageOpenFailed(format!("{}: {e}", img.display())));
+                    // (an error that already has its code keeps it)
+                    match e.downcast::<faramir::errors::FaramirError>() {
+                        Ok(own) => diag::record(*own),
+                        Err(e) => diag::record(faramir::errors::FaramirError::ImageOpenFailed(format!("{}: {e}", img.display()))),
+                    };
                     (None, Vec::new())
                 }
             };
@@ -1172,8 +1258,14 @@ fn process_target(target: &Target, args: &Args, counts: Counts) -> TargetResult 
             );
             match ingest::archive::unpack_archive_recursive(archive, &staging, args.silent) {
                 Ok(extracted_dirs) => {
-                    for dir in extracted_dirs {
-                        process_target_directory(&dir, &args.action, args.silent, &mut events, triage_host.as_deref());
+                    for dir in &extracted_dirs {
+                        process_target_directory(dir, &args.action, args.silent, &mut events, triage_host.as_deref());
+                    }
+                    if events.is_empty() && !extracted_dirs.iter().any(|d| recognises(d)) {
+                        diag::record(faramir::errors::FaramirError::EvidenceNothingRecognised(format!(
+                            "{}: the package holds nothing faramir reads (no registry hives, no Windows or Linux tree)",
+                            archive.display()
+                        )));
                     }
                 }
                 Err(e) => {
@@ -1184,6 +1276,14 @@ fn process_target(target: &Target, args: &Args, counts: Counts) -> TargetResult 
         }
         Target::Dir(dir) => {
             process_target_directory(dir, &args.action, args.silent, &mut events, None);
+            // (a folder with images or packages in it is also given as a folder, for the
+            // loose files beside them: it is not an error that those are no evidence)
+            if events.is_empty() && counts.images + counts.archives == 0 && !recognises(dir) {
+                diag::record(faramir::errors::FaramirError::EvidenceNothingRecognised(format!(
+                    "{}: no disk image, no package, no registry hives and no Windows or Linux tree under it",
+                    dir.display()
+                )));
+            }
         }
         Target::File(idx, file) => {
             let idx = *idx;
@@ -1217,6 +1317,11 @@ fn process_target(target: &Target, args: &Args, counts: Counts) -> TargetResult 
                     for p in &persistences {
                         events.push(windows::persistence_to_event_in(p, hostname, Some(&parent)));
                     }
+                } else {
+                    diag::record(faramir::errors::FaramirError::EvidenceNothingRecognised(format!(
+                        "{}: not a disk image, a package or a registry hive (--carve reads any file for what is in its bytes)",
+                        path.display()
+                    )));
                 }
             }
         }
@@ -1365,7 +1470,7 @@ fn marks_left_behind(marks: &faramir::hunt::Marks, events: &[event::Event], repl
 /// is read, the rows of the whole case are hunted and the timeline written.
 fn run_case(mut args: Args, alpha_given: bool, carve_given: bool) -> Result<()> {
     use faramir::case::{absolute, Case, RunSummary, Status};
-    use faramir::errors::{FaramirError, Severity};
+    use faramir::errors::FaramirError;
 
     let json = args.progress_json;
     if json {
@@ -1481,10 +1586,18 @@ fn run_case(mut args: Args, alpha_given: bool, carve_given: bool) -> Result<()> 
     let mut targets: Vec<Target> = Vec::new();
     let mut owner: Vec<usize> = Vec::new();
     let (mut n_images, mut n_archives, mut n_files) = (0usize, 0usize, 0usize);
+    // what was found under each piece: said once the run has said it starts
+    let mut inventories: Vec<(usize, ingest::Found)> = Vec::new();
+    let mut nothing_in: Vec<usize> = Vec::new();
     for &i in &todo {
         let e = &case.evidence[i];
         let one = [e.path.clone()];
-        let (d_dirs, d_files, archives, images) = if e.is_dir { ingest::discover_evidence_targets(Some(&one), None) } else { ingest::discover_evidence_targets(None, Some(&one)) };
+        let found = if e.is_dir { ingest::find_evidence(Some(&one), None) } else { ingest::find_evidence(None, Some(&one)) };
+        if found.is_empty() {
+            nothing_in.push(i);
+        }
+        let (d_dirs, d_files, archives, images) = (found.dirs.clone(), found.files.clone(), found.archives.clone(), found.images.clone());
+        inventories.push((i, found));
         let before = targets.len();
         for p in images {
             targets.push(Target::Image(n_images, p));
@@ -1522,6 +1635,12 @@ fn run_case(mut args: Args, alpha_given: bool, carve_given: bool) -> Result<()> 
         serde_json::json!({"event": "start", "case": case_path.to_string_lossy(), "evidence": case.evidence.len(), "added": added,
             "to_read": todo.iter().map(|&i| case.evidence[i].path.clone()).collect::<Vec<_>>(), "targets": targets.len()}),
     );
+    for (i, found) in &inventories {
+        let e = &case.evidence[*i];
+        say_found(found, Some(&e.name()), silent, args.verbose);
+        progress(json, inventory_event(found, Some(&e.path)));
+    }
+    mounted_volume_note(&todo.iter().filter(|&&i| case.evidence[i].is_dir).map(|&i| case.evidence[i].path.clone()).collect::<Vec<_>>(), silent);
 
     args.carve = case.settings.carve || args.carve_unallocated;
     let counts = Counts { images: n_images, archives: n_archives };
@@ -1561,11 +1680,25 @@ fn run_case(mut args: Args, alpha_given: bool, carve_given: bool) -> Result<()> 
             }
         }
     }
+    // a piece under which nothing was found has no target to say so
+    for i in nothing_in {
+        if let Some(r) = read.get_mut(&i) {
+            r.diagnostics.push(FaramirError::EvidenceNothingRecognised(format!(
+                "{}: no disk image, no package, no registry hives and no Windows or Linux tree in it",
+                case.evidence[i].path
+            )));
+        }
+    }
     // pieces that could not be read in this run (the ones not found count too)
     let mut failed = case.evidence.iter().enumerate().filter(|(i, e)| e.status == Status::Failed && !todo.contains(i)).count();
     for (i, r) in read {
-        // nothing came out and an error says why: the piece was not read
-        let is_failed = r.panicked || (r.events.is_empty() && r.diagnostics.iter().any(|d| d.severity() == Severity::Error));
+        // nothing came out and an error says why, or nothing in it was recognised: the piece was not read
+        let is_failed = r.panicked || not_read(r.events.len(), &r.diagnostics);
+        if is_failed && !silent {
+            for d in r.diagnostics.iter().filter(|d| matches!(d, FaramirError::EvidenceNothingRecognised(_))) {
+                eprintln!("{d}");
+            }
+        }
         failed += is_failed as usize;
         let e = &mut case.evidence[i];
         e.set_result(&r.events, &r.diagnostics, is_failed, args.carve, r.seconds);
@@ -1982,10 +2115,22 @@ fn main() -> Result<()> {
     }
 
     prepare_machine(&args, Some(&out_file));
-    let (direct_dirs, direct_files, archives, images) = ingest::discover_evidence_targets(
+    let found = ingest::find_evidence(
         if raw_dirs.is_empty() { None } else { Some(&raw_dirs) },
         if raw_files.is_empty() { None } else { Some(&raw_files) },
     );
+    // what was found is said before anything is read, and what was left out with it
+    say_found(&found, None, args.silent, args.verbose);
+    progress(args.progress_json, inventory_event(&found, None));
+    mounted_volume_note(&raw_dirs, args.silent);
+    let nothing_found = found.is_empty();
+    if nothing_found {
+        let given = raw_dirs.iter().chain(raw_files.iter()).cloned().collect::<Vec<_>>().join(", ");
+        let e = faramir::errors::FaramirError::EvidenceNothingRecognised(format!("{given}: no disk image, no package, no registry hives and no Windows or Linux tree in it"));
+        eprintln!("{e}");
+        diag::record(e);
+    }
+    let (direct_dirs, direct_files, archives, images) = (found.dirs, found.files, found.archives, found.images);
 
     let jobs = match args.jobs {
         Some(0) | None => faramir::jobs::default_jobs(),
@@ -2026,16 +2171,29 @@ fn main() -> Result<()> {
     let mut all_events: Vec<event::Event> = Vec::new();
     let mut carved_any_file = false;
     let mut panicked = 0usize;
+    // the pieces that were not read, each with what says why
+    let mut left_out: Vec<(String, Vec<String>)> = Vec::new();
     for (target, outcome) in targets.iter().zip(outcomes) {
         match outcome {
             faramir::jobs::Outcome::Done(r) => {
+                if not_read(r.events.len(), &r.diagnostics) {
+                    let whys = r
+                        .diagnostics
+                        .iter()
+                        .filter(|d| d.severity() == faramir::errors::Severity::Error || matches!(d, faramir::errors::FaramirError::EvidenceNothingRecognised(_)))
+                        .map(|d| d.to_string())
+                        .collect();
+                    left_out.push((target.label(), whys));
+                }
                 all_events.extend(r.events);
                 diag::absorb(r.diagnostics);
                 carved_any_file |= r.carved_file;
             }
             faramir::jobs::Outcome::Panicked(msg, diagnostics) => {
                 diag::absorb(diagnostics);
-                diag::record(faramir::errors::FaramirError::WorkerPanicked(format!("{}: {msg}", target.label())));
+                let e = faramir::errors::FaramirError::WorkerPanicked(format!("{}: {msg}", target.label()));
+                left_out.push((target.label(), vec![e.to_string()]));
+                diag::record(e);
                 panicked += 1;
             }
         }
@@ -2105,9 +2263,25 @@ fn main() -> Result<()> {
     if let Err(e) = csv_out::export_timeline(&all_events, verdicts, &marks, &out_file, args.silent) {
         refuse(faramir::errors::FaramirError::OutCsvWriteError(format!("{}: {e}", out_file.display())));
     }
+    // what was read and what was not, piece by piece
+    if !args.silent && (!left_out.is_empty() || targets.len() > 1) {
+        println!("🧾 {} piece(s) read, {} left out or failed", targets.len() - left_out.len(), left_out.len());
+    }
+    for (label, whys) in &left_out {
+        eprintln!("  ✖ {label}");
+        for w in whys {
+            eprintln!("      {w}");
+        }
+    }
     if panicked > 0 {
         eprintln!("{panicked} target(s) could not be analysed (ERR_CLI_WORKER_PANIC above); their rows are missing from {}", out_file.display());
         std::process::exit(2);
+    }
+    // nothing of what was given was read: the timeline is there, with its header alone,
+    // and the run says it failed (1: understood, and not done)
+    if nothing_found || (!targets.is_empty() && left_out.len() == targets.len()) {
+        eprintln!("nothing of what was given could be read: {} has no rows", out_file.display());
+        std::process::exit(1);
     }
     Ok(())
 }

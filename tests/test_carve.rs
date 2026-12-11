@@ -1111,7 +1111,7 @@ fn ingest_error_numbers_are_dense_up_to_the_carving_codes() {
     let mut nums: Vec<u32> = FaramirError::catalog().iter().map(|e| e.error_number()).filter(|n| (2000..3000).contains(n)).collect();
     nums.sort_unstable();
     nums.dedup();
-    assert_eq!(nums, (2001..=2044).collect::<Vec<_>>());
+    assert_eq!(nums, (2001..=2050).collect::<Vec<_>>());
 }
 
 // ─── the real binary ─────────────────────────────────────────────────────────
@@ -1167,7 +1167,8 @@ fn cli_without_carve_flag_never_carves() {
     let img = d.write("disk.raw", &disk(3 * MB, &[(MB, &sw)]));
     let out = d.join("plain.csv");
     let (ok, stdout, stderr) = run_cli(&["-f".as_ref(), img.as_os_str(), "-o".as_ref(), out.as_os_str(), "--verbose".as_ref()]);
-    assert!(ok, "{stderr}");
+    // (the only piece has no file system: nothing was read, and the run says so with 1)
+    assert!(!ok, "{stdout}");
     assert!(!stdout.contains("Carving"), "{stdout}");
     assert!(!stderr.contains("CARVE"), "{stderr}");
     assert!(csv_rows(&out).is_empty(), "no file system, no findings");
