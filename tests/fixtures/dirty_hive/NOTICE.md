@@ -2,7 +2,7 @@
 
 `NewDirtyHive`, `NewDirtyHive.LOG1` and `NewDirtyHive.LOG2` are the Windows 10
 dirty-hive test vectors shipped with the `nt_hive2` crate
-(https://codeberg.org/janstarke/nt_hive2, GPL-3.0, `tests/data/NewDirtyHive1`).
+(https://crates.io/crates/nt_hive2, GPL-3.0, `tests/data/NewDirtyHive1`).
 They are used here only as test fixtures to prove that Faramir locates and
 replays real transaction logs produced by Windows.
 

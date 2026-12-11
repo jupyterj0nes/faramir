@@ -166,7 +166,16 @@ pub fn slug_of(artifact: &str) -> Option<&str> {
 /// Can faramir remove the entry of this row itself? (Whether it is still on
 /// the system is found out by [`plan`].)
 pub fn removable(artifact: &str) -> bool {
-    slug_of(artifact).and_then(kind_of).is_some()
+    slug_of(artifact).and_then(kind_of).is_some_and(released)
+}
+
+/// The kinds faramir removes by itself in this version: a value of a Run key,
+/// found by what it runs and compared with the system as it is now, and a file
+/// of a Startup folder, which is moved and not deleted. A task, a service and a
+/// registry key are found by their name alone: until what is there now is
+/// compared with what the row said, they are left to a person.
+fn released(kind: Kind) -> bool {
+    matches!(kind, Kind::RunValue(_) | Kind::StartupFile)
 }
 
 fn refused(why: impl Into<String>) -> FaramirError {
@@ -276,6 +285,18 @@ pub fn backup_folder(slug: &str) -> PathBuf {
 /// Finds the entry of `row` on the running system and says what removing it
 /// takes. Nothing is changed.
 pub fn plan(row: Row<'_>, sys: &dyn System, backup: &Path) -> Result<Plan, FaramirError> {
+    if let Some(slug) = slug_of(row.artifact) {
+        if kind_of(slug).is_some_and(|k| !released(k)) {
+            let name = slug.replace('_', " ");
+            let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+            return Err(refused(format!("faramir does not remove a {name} by itself in this version: it removes values of the Run keys and files of the Startup folders. Remove it by hand. It is at {}", row.source)));
+        }
+    }
+    plan_any(row, sys, backup)
+}
+
+/// The plan for any kind faramir knows how to remove, released or not.
+fn plan_any(row: Row<'_>, sys: &dyn System, backup: &Path) -> Result<Plan, FaramirError> {
     let slug = slug_of(row.artifact).ok_or_else(|| refused("this entry is not on the system any more (it was deleted, or only a log mentions it): there is nothing to remove"))?;
     let kind = kind_of(slug).ok_or_else(|| {
         let name = slug.replace('_', " ");
@@ -702,7 +723,7 @@ mod tests {
     #[test]
     fn a_run_value_is_found_by_what_it_runs_and_copied_before_it_goes() {
         let sys = Fake::default().ana().key("HKU\\S-1-5-21-1-2-3-1001\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", &[("OneDrive", "\"C:\\od.exe\" /background"), ("Updater", "C:\\Users\\Public\\u.exe")]);
-        let p = plan(row("windows:persistence:registry_run_key", "partition_0\\Users\\ana_NTUSER.DAT", "C:\\Users\\Public\\u.exe"), &sys, &b()).unwrap();
+        let p = plan_any(row("windows:persistence:registry_run_key", "partition_0\\Users\\ana_NTUSER.DAT", "C:\\Users\\Public\\u.exe"), &sys, &b()).unwrap();
         let key = "HKU\\S-1-5-21-1-2-3-1001\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run".to_string();
         assert_eq!(p.steps, [Step::ExportKey { key: key.clone(), file: b().join("key.reg") }, Step::DeleteValue { key: key.clone(), value: "Updater".into() }]);
         assert!(!p.steps[0].changes() && p.steps[1].changes(), "the copy comes first and changes nothing");
@@ -713,7 +734,7 @@ mod tests {
     #[test]
     fn a_run_value_of_the_machine_is_looked_for_in_both_views() {
         let sys = Fake::default().key("HKLM\\SOFTWARE\\Wow6432Node\\Microsoft\\Windows\\CurrentVersion\\Run", &[("x", "x.exe")]);
-        let p = plan(row("windows:persistence:registry_run_key", "partition_0\\config\\SOFTWARE", "x.exe"), &sys, &b()).unwrap();
+        let p = plan_any(row("windows:persistence:registry_run_key", "partition_0\\config\\SOFTWARE", "x.exe"), &sys, &b()).unwrap();
         assert_eq!(p.place, "HKLM\\SOFTWARE\\Wow6432Node\\Microsoft\\Windows\\CurrentVersion\\Run\\x");
     }
 
@@ -721,8 +742,8 @@ mod tests {
     fn what_is_not_found_exactly_once_is_not_removed() {
         let run = "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run";
         let r = row("windows:persistence:registry_run_key", "partition_0\\config\\SOFTWARE", "x.exe");
-        assert!(why(plan(r, &Fake::default().key(run, &[("x", "y.exe")]), &b())).contains("removed or changed since"));
-        assert!(why(plan(r, &Fake::default().key(run, &[("a", "x.exe"), ("b", "x.exe")]), &b())).contains("2 values run exactly this"));
+        assert!(why(plan_any(r, &Fake::default().key(run, &[("x", "y.exe")]), &b())).contains("removed or changed since"));
+        assert!(why(plan_any(r, &Fake::default().key(run, &[("a", "x.exe"), ("b", "x.exe")]), &b())).contains("2 values run exactly this"));
     }
 
     #[test]
@@ -730,9 +751,9 @@ mod tests {
         let mut sys = Fake::default();
         sys.profiles.push(("S-1-5-21-9".into(), "C:\\Users\\bob".into()));
         let r = row("windows:persistence:registry_run_key", "partition_0\\Users\\bob_NTUSER.DAT", "x.exe");
-        assert!(why(plan(r, &sys, &b())).contains("not loaded"));
+        assert!(why(plan_any(r, &sys, &b())).contains("not loaded"));
         let nobody = row("windows:persistence:registry_run_key", "partition_0\\Users\\eve_NTUSER.DAT", "x.exe");
-        assert!(why(plan(nobody, &sys, &b())).contains("no profile"));
+        assert!(why(plan_any(nobody, &sys, &b())).contains("no profile"));
     }
 
     #[test]
@@ -741,15 +762,15 @@ mod tests {
             .key("HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\evil.exe", &[])
             .key("HKLM\\SOFTWARE\\Wow6432Node\\Microsoft\\NetSh", &[("2", "ifmon.dll"), ("9", "n.dll")])
             .key("HKLM\\SYSTEM\\CurrentControlSet\\Services\\Spooler", &[("FailureCommand", "f.exe")]);
-        let key = plan(row("windows:persistence:app_paths", "partition_0\\config\\SOFTWARE:Microsoft\\Windows\\CurrentVersion\\App Paths\\evil.exe", "e"), &sys, &b()).unwrap();
+        let key = plan_any(row("windows:persistence:app_paths", "partition_0\\config\\SOFTWARE:Microsoft\\Windows\\CurrentVersion\\App Paths\\evil.exe", "e"), &sys, &b()).unwrap();
         assert_eq!(key.steps[1], Step::DeleteKey { key: "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\evil.exe".into() });
-        let value = plan(row("windows:persistence:netsh_helper_dll", "partition_0\\config\\SOFTWARE:Wow6432Node\\Microsoft\\NetSh\\9", "n.dll"), &sys, &b()).unwrap();
+        let value = plan_any(row("windows:persistence:netsh_helper_dll", "partition_0\\config\\SOFTWARE:Wow6432Node\\Microsoft\\NetSh\\9", "n.dll"), &sys, &b()).unwrap();
         assert_eq!(value.steps[1], Step::DeleteValue { key: "HKLM\\SOFTWARE\\Wow6432Node\\Microsoft\\NetSh".into(), value: "9".into() });
         // the control set the hive names is the one in use on the running system
-        let failure = plan(row("windows:persistence:service_failure_command", "partition_0\\config\\SYSTEM:ControlSet001\\Services\\Spooler\\FailureCommand", "f.exe"), &sys, &b()).unwrap();
+        let failure = plan_any(row("windows:persistence:service_failure_command", "partition_0\\config\\SYSTEM:ControlSet001\\Services\\Spooler\\FailureCommand", "f.exe"), &sys, &b()).unwrap();
         assert_eq!(failure.steps[1], Step::DeleteValue { key: "HKLM\\SYSTEM\\CurrentControlSet\\Services\\Spooler".into(), value: "FailureCommand".into() });
         let gone = row("windows:persistence:app_paths", "partition_0\\config\\SOFTWARE:Microsoft\\Windows\\CurrentVersion\\App Paths\\other.exe", "e");
-        assert!(why(plan(gone, &sys, &b())).contains("neither a key nor a value"));
+        assert!(why(plan_any(gone, &sys, &b())).contains("neither a key nor a value"));
     }
 
     #[test]
@@ -759,12 +780,12 @@ mod tests {
         sys.files.insert(PathBuf::from("C:\\Windows").join("System32").join("Tasks").join("Updates\\Sync"));
         let cache = "partition_0\\config\\SOFTWARE:Microsoft\\Windows NT\\CurrentVersion\\Schedule\\TaskCache\\Tasks\\{70244735-7694-4238-9E33-CC84690935BB} (\\Updates\\Sync)";
         for source in [cache, "partition_0\\System32_Tasks\\Updates\\Sync"] {
-            let p = plan(row(if source == cache { "windows:persistence:scheduled_task" } else { "windows:persistence:scheduled_task__xml_" }, source, "p.exe"), &sys, &b()).unwrap();
+            let p = plan_any(row(if source == cache { "windows:persistence:scheduled_task" } else { "windows:persistence:scheduled_task__xml_" }, source, "p.exe"), &sys, &b()).unwrap();
             assert!(matches!(&p.steps[0], Step::CopyFile { to, .. } if *to == b().join("task.xml")), "{source}");
             assert_eq!(p.steps[1], Step::DeleteTask { name: "\\Updates\\Sync".into() }, "{source}");
             assert!(p.undo.starts_with("schtasks /create /tn \"\\Updates\\Sync\" /xml"));
         }
-        assert!(why(plan(row("windows:persistence:scheduled_task__xml_", "partition_0\\System32_Tasks\\Gone", "p.exe"), &sys, &b())).contains("not there now"));
+        assert!(why(plan_any(row("windows:persistence:scheduled_task__xml_", "partition_0\\System32_Tasks\\Gone", "p.exe"), &sys, &b())).contains("not there now"));
     }
 
     #[test]
@@ -772,7 +793,7 @@ mod tests {
         let mut sys = Fake::default();
         sys.services.insert("WinUpdateSvc".into());
         sys.services.insert("amdgpio2".into());
-        let p = plan(row("windows:persistence:windows_service", "partition_0\\config\\SYSTEM:Services\\WinUpdateSvc (Windows Update Helper)", "C:\\ProgramData\\w.exe"), &sys, &b()).unwrap();
+        let p = plan_any(row("windows:persistence:windows_service", "partition_0\\config\\SYSTEM:Services\\WinUpdateSvc (Windows Update Helper)", "C:\\ProgramData\\w.exe"), &sys, &b()).unwrap();
         assert_eq!(
             p.steps,
             [
@@ -782,7 +803,7 @@ mod tests {
             ]
         );
         let driver = row("windows:persistence:windows_service", "partition_0\\config\\SYSTEM:Services\\amdgpio2 (@amdgpio2.inf,%GPIO.SvcDesc%;AMD GPIO Client Driver)", "\\SystemRoot\\System32\\drivers\\amdgpio2.sys");
-        assert!(why(plan(driver, &sys, &b())).contains("will not remove drivers"));
+        assert!(why(plan_any(driver, &sys, &b())).contains("will not remove drivers"));
     }
 
     #[test]
@@ -790,10 +811,10 @@ mod tests {
         let mut sys = Fake::default();
         let file = PathBuf::from("C:\\Users\\ana\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\u.lnk");
         sys.files.insert(file.clone());
-        let p = plan(row("windows:persistence:startup_folder", "partition_0\\Users\\ana\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\u.lnk", "u"), &sys, &b()).unwrap();
+        let p = plan_any(row("windows:persistence:startup_folder", "partition_0\\Users\\ana\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\u.lnk", "u"), &sys, &b()).unwrap();
         assert_eq!(p.steps, [Step::MoveFile { from: file, to: b().join("u.lnk") }]);
         let elsewhere = row("windows:persistence:startup_folder", "partition_0\\Users\\ana\\Documents\\u.lnk", "u");
-        assert!(why(plan(elsewhere, &sys, &b())).contains("not a file of a Startup folder"));
+        assert!(why(plan_any(elsewhere, &sys, &b())).contains("not a file of a Startup folder"));
     }
 
     #[test]
@@ -802,22 +823,43 @@ mod tests {
         for slug in ["winlogon_userinit_property", "winlogon_shell_property", "boot_execute", "lsa_packages", "appinit_dlls", "servicedll_hijacking", "network_provider_dll", "credential_provider", "file_association_hijack"] {
             let artifact = format!("windows:persistence:{slug}");
             assert!(!removable(&artifact), "{slug}");
-            assert!(why(plan(row(&artifact, "partition_0\\config\\SOFTWARE:x", "c"), &sys, &b())).contains("stop Windows from starting"), "{slug}");
+            assert!(why(plan_any(row(&artifact, "partition_0\\config\\SOFTWARE:x", "c"), &sys, &b())).contains("stop Windows from starting"), "{slug}");
         }
         // what would do no harm and is not removed yet says so, and not that Windows is at risk
-        let said = why(plan(row("windows:persistence:browser_extension", "partition_0\\Users\\ana\\x", "c"), &sys, &b()));
+        let said = why(plan_any(row("windows:persistence:browser_extension", "partition_0\\Users\\ana\\x", "c"), &sys, &b()));
         assert!(said.contains("cannot remove a browser extension yet") && !said.contains("stop Windows"), "{said}");
         for artifact in ["windows:persistence:deleted:windows_service", "windows:persistence:logged:windows_service", "windows:persistence:carved:registry_run_key", "linux:cron:user_spool"] {
             assert!(!removable(artifact), "{artifact}");
-            assert!(why(plan(row(artifact, "x", "c"), &sys, &b())).contains("nothing to remove"), "{artifact}");
+            assert!(why(plan_any(row(artifact, "x", "c"), &sys, &b())).contains("nothing to remove"), "{artifact}");
         }
-        assert!(removable("windows:persistence:registry_run_key") && removable("windows:persistence:scheduled_task__xml_"));
+        assert!(removable("windows:persistence:registry_run_key") && removable("windows:persistence:startup_folder"));
+    }
+
+    /// This version removes Run values and Startup files; what is found by its
+    /// name alone (a task, a service, a registry key) is left to a person, and
+    /// the window does not offer it.
+    #[test]
+    fn only_what_is_compared_with_the_system_is_removed_in_this_version() {
+        let sys = Fake::default();
+        for slug in ["scheduled_task", "scheduled_task__xml_", "windows_service", "app_paths", "netsh_helper_dll", "service_failure_command", "image_file_execution_options", "user_init_mpr_logon_script"] {
+            let artifact = format!("windows:persistence:{slug}");
+            assert!(!removable(&artifact), "{slug}");
+            let said = why(plan(row(&artifact, "partition_0\\config\\SYSTEM:Services\\RpcSs", "c"), &sys, &b()));
+            assert!(said.contains("by itself in this version") && said.contains("by hand") && said.contains("RpcSs"), "{slug}: {said}");
+        }
+        for slug in ["registry_run_key", "registry_runonce_key", "policies_explorer_run_key", "startup_folder"] {
+            assert!(removable(&format!("windows:persistence:{slug}")), "{slug}");
+        }
+        // and a released kind goes through the same plan as before
+        let run = "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run";
+        let r = row("windows:persistence:registry_run_key", "partition_0\\config\\SOFTWARE", "x.exe");
+        assert!(plan(r, &Fake::default().key(run, &[("a", "x.exe")]), &b()).is_ok());
     }
 
     #[test]
     fn a_plan_names_the_entry_and_its_copies_go_to_a_folder_with_a_plain_name() {
         let sys = Fake::default().key("HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ShellIconOverlayIdentifiers\\   Sync", &[]);
-        let p = plan(row("windows:persistence:shell_extension___bho", "partition_0\\config\\SOFTWARE:Microsoft\\Windows\\CurrentVersion\\Explorer\\ShellIconOverlayIdentifiers\\   Sync", "o.dll"), &sys, &b()).unwrap();
+        let p = plan_any(row("windows:persistence:shell_extension___bho", "partition_0\\config\\SOFTWARE:Microsoft\\Windows\\CurrentVersion\\Explorer\\ShellIconOverlayIdentifiers\\   Sync", "o.dll"), &sys, &b()).unwrap();
         assert_eq!((p.name.as_str(), p.runs.as_str()), ("Sync", "o.dll"), "the name is shown without the spaces that sort it first");
         assert!(p.place.ends_with("\\   Sync"), "and removed by its real name");
         let folder = backup_folder("shell_extension___bho");
@@ -827,7 +869,7 @@ mod tests {
     #[test]
     fn nothing_with_a_quote_reaches_a_command() {
         let sys = Fake::default().key("HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", &[("a\"b", "x.exe")]);
-        assert!(why(plan(row("windows:persistence:registry_run_key", "partition_0\\config\\SOFTWARE", "x.exe"), &sys, &b())).contains("by hand"));
+        assert!(why(plan_any(row("windows:persistence:registry_run_key", "partition_0\\config\\SOFTWARE", "x.exe"), &sys, &b())).contains("by hand"));
     }
 
     #[test]
@@ -855,7 +897,7 @@ mod tests {
         assert!(Windows.task_exists(&full));
         let dir = std::env::temp_dir().join(&name);
         let source = format!("partition_0\\System32_Tasks\\{name}");
-        let p = plan(Row { artifact: "windows:persistence:scheduled_task__xml_", source: &source, command: "cmd /c exit" }, &Windows, &dir).unwrap();
+        let p = plan_any(Row { artifact: "windows:persistence:scheduled_task__xml_", source: &source, command: "cmd /c exit" }, &Windows, &dir).unwrap();
         println!("{}", p.text());
         let done = carry_out(&p);
         let still = Windows.task_exists(&full);

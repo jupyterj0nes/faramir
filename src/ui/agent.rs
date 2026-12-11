@@ -194,58 +194,58 @@ impl App {
                 ui.add_space(10.0);
                 ui.label(RichText::new(s).font(theme::font(10.5)).color(theme::FAINT));
             };
-            ui.label(RichText::new("On to agentc00pr").font(theme::font(20.0)).color(theme::TEXT).strong());
+            ui.label(RichText::new("On to agentc00pr").font(theme::font(20.0)).color(theme::TEXT).strong()).on_hover_text("Sends the timeline open here to a case of agentc00pr and opens agentc00pr on it.");
             ui.label(RichText::new("agentc00pr is the case workbench of the family: the same evidence through caarea, faramir, allymacb and masstin, one timeline of them all, the hunts side by side.").font(theme::font(12.0)).color(theme::DIM));
             if d.exe.is_none() {
                 ui.add_space(10.0);
                 ui.label(RichText::new("agentc00pr was not found next to faramir nor on the PATH.").font(theme::font(13.5)).color(theme::AMBER));
                 ui.label(RichText::new("With it in place, this takes the timeline open here into a case of it and opens its window there, on the rows picked here when some are.").font(theme::font(12.0)).color(theme::DIM));
                 ui.add_space(12.0);
-                if super::views::ghost(ui, "Close").clicked() {
+                if super::views::ghost(ui, "Close").on_hover_text("Close. Put agentc00pr next to faramir or on the PATH, then open this again.").clicked() {
                     close = true;
                 }
                 return;
             }
             head(ui, "WHAT GOES");
             for f in files.iter().take(4) {
-                ui.label(RichText::new(file_name(f)).font(theme::mono(12.0)).color(theme::TEXT)).on_hover_text(f);
+                ui.label(RichText::new(file_name(f)).font(theme::mono(12.0)).color(theme::TEXT)).on_hover_text(format!("{f}\nThis timeline file is added to the case."));
             }
             if files.len() > 4 {
-                ui.label(RichText::new(format!("and {} more", files.len() - 4)).font(theme::font(12.0)).color(theme::DIM));
+                ui.label(RichText::new(format!("and {} more", files.len() - 4)).font(theme::font(12.0)).color(theme::DIM)).on_hover_text(files.iter().skip(4).map(|f| file_name(f)).collect::<Vec<_>>().join("\n"));
             }
             if files.is_empty() {
                 ui.label(RichText::new("No timeline is open.").font(theme::font(12.0)).color(theme::DIM));
             }
             if !d.events.is_empty() {
-                ui.label(RichText::new(format!("Once the timeline is in a case, agentc00pr opens on the {} row(s) picked here, and only them.", d.events.len())).font(theme::font(12.0)).color(theme::ACCENT));
+                ui.label(RichText::new(format!("Once the timeline is in a case, agentc00pr opens on the {} row(s) picked here, and only them.", d.events.len())).font(theme::font(12.0)).color(theme::ACCENT)).on_hover_text("The rows picked here are named to agentc00pr, which opens showing only them.");
             }
             match &d.link {
                 Some(Link::OpenedFrom(folder)) => {
-                    ui.label(RichText::new(format!("agentc00pr opened this window from its case {folder}: that is the one offered.")).font(theme::font(12.0)).color(theme::ACCENT));
+                    ui.label(RichText::new(format!("agentc00pr opened this window from its case {folder}: that is the one offered.")).font(theme::font(12.0)).color(theme::ACCENT)).on_hover_text(format!("{folder}\nThe case of agentc00pr this timeline is tied to."));
                 }
                 Some(Link::TakenTo(folder)) => {
-                    ui.label(RichText::new(format!("This timeline is already in the case {folder}: that is the one offered.")).font(theme::font(12.0)).color(theme::ACCENT));
+                    ui.label(RichText::new(format!("This timeline is already in the case {folder}: that is the one offered.")).font(theme::font(12.0)).color(theme::ACCENT)).on_hover_text(format!("{folder}\nThe case of agentc00pr this timeline is tied to."));
                 }
                 Some(Link::Gone(folder)) => {
-                    ui.label(RichText::new(format!("This timeline was taken to the case {folder}, which is not there any more (moved, renamed or deleted). Pick the case where it is now, or make a new one.")).font(theme::font(12.0)).color(theme::AMBER));
+                    ui.label(RichText::new(format!("This timeline was taken to the case {folder}, which is not there any more (moved, renamed or deleted). Pick the case where it is now, or make a new one.")).font(theme::font(12.0)).color(theme::AMBER)).on_hover_text(format!("{folder}\nThe case of agentc00pr this timeline was tied to."));
                 }
                 None => {}
             }
             head(ui, "INTO WHICH CASE");
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut d.new_case, true, "A new case");
-                ui.add_enabled_ui(!d.cases.is_empty(), |ui| ui.selectable_value(&mut d.new_case, false, format!("One it has ({})", d.cases.len()))).inner.on_disabled_hover_text("agentc00pr has no case yet");
+                ui.selectable_value(&mut d.new_case, true, "A new case").on_hover_text("Make a new case of agentc00pr, in a new folder, and put the timeline in it.");
+                ui.add_enabled_ui(!d.cases.is_empty(), |ui| ui.selectable_value(&mut d.new_case, false, format!("One it has ({})", d.cases.len()))).inner.on_hover_text(format!("Add the timeline to a case agentc00pr already has. {} is how many it lists.", d.cases.len())).on_disabled_hover_text("agentc00pr has no case yet");
             });
             ui.add_space(4.0);
             if d.new_case {
                 egui::Grid::new("agent_new").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-                    ui.label(RichText::new("name").color(theme::DIM));
-                    ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(300.0));
+                    ui.label(RichText::new("name").color(theme::DIM)).on_hover_text("Name of the new case. Its folder gets the same name.");
+                    ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(300.0)).on_hover_text("Name of the new case. Its folder gets the same name.");
                     ui.end_row();
-                    ui.label(RichText::new("made in").color(theme::DIM));
+                    ui.label(RichText::new("made in").color(theme::DIM)).on_hover_text("The folder in which the folder of the new case is created.");
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut d.parent).desired_width(400.0).hint_text("the folder that holds your cases"));
-                        if super::views::ghost(ui, "Browse…").clicked() {
+                        ui.add(egui::TextEdit::singleline(&mut d.parent).desired_width(400.0).hint_text("the folder that holds your cases")).on_hover_text("The folder in which the folder of the new case is created.");
+                        if super::views::ghost(ui, "Browse…").on_hover_text("Pick the folder in which the folder of the new case is created.").clicked() {
                             if let Some(p) = rfd::FileDialog::new().set_title("The folder the case is made in").pick_folder() {
                                 d.parent = p.to_string_lossy().to_string();
                             }
@@ -254,18 +254,20 @@ impl App {
                     ui.end_row();
                 });
                 if !d.name.trim().is_empty() && !d.parent.trim().is_empty() {
-                    ui.label(RichText::new(format!("the case's folder: {}", PathBuf::from(d.parent.trim()).join(d.name.trim()).display())).font(theme::font(11.5)).color(theme::FAINT));
+                    ui.label(RichText::new(format!("the case's folder: {}", PathBuf::from(d.parent.trim()).join(d.name.trim()).display())).font(theme::font(11.5)).color(theme::FAINT)).on_hover_text("The folder that will be created for the case.");
                 }
             } else {
+                // the whole folder of the case picked, which the box may cut, is said under the pointer
+                let picked = d.cases.get(d.pick).map(|(n, f)| format!("\n{n}\n{f}")).unwrap_or_default();
                 egui::ComboBox::from_id_salt("agent_case").width(560.0).selected_text(d.cases.get(d.pick).map(|(n, f)| format!("{n}   {f}")).unwrap_or_default()).show_ui(ui, |ui| {
                     for (i, (n, f)) in d.cases.iter().enumerate() {
-                        ui.selectable_value(&mut d.pick, i, format!("{n}   {f}"));
+                        ui.selectable_value(&mut d.pick, i, format!("{n}   {f}")).on_hover_text(f);
                     }
-                });
-                ui.label(RichText::new("A timeline that is already in that case stays as it is there.").font(theme::font(11.5)).color(theme::FAINT));
+                }).response.on_hover_text(format!("The case of agentc00pr the timeline is added to: its name, then its folder.{picked}"));
+                ui.label(RichText::new("A timeline that is already in that case stays as it is there.").font(theme::font(11.5)).color(theme::FAINT)).on_hover_text("Adding the same timeline twice changes nothing in the case.");
             }
             head(ui, "THE SAME FROM THE COMMAND LINE");
-            ui.label(RichText::new("agentc00pr --case <folder> [--new-case <name>] --add <timeline> --scan\nagentc00pr --case <folder> --panel investigate --load-all [--events-file <rows>]").font(theme::mono(11.0)).color(theme::DIM));
+            ui.label(RichText::new("agentc00pr --case <folder> [--new-case <name>] --add <timeline> --scan\nagentc00pr --case <folder> --panel investigate --load-all [--events-file <rows>]").font(theme::mono(11.0)).color(theme::DIM)).on_hover_text("The two commands this dialog runs: the first adds the timeline to the case, the second opens agentc00pr on it.");
             ui.add_space(10.0);
             if !d.msg.is_empty() {
                 ui.label(RichText::new(&d.msg).font(theme::font(12.0)).color(if busy { theme::DIM } else { theme::AMBER }));
@@ -276,8 +278,16 @@ impl App {
                     if super::views::primary(ui, "Open in agentc00pr", time, effects && !busy) {
                         go = true;
                     }
+                })
+                .response
+                .on_hover_text(if busy {
+                    "Working: the timeline is being added to the case."
+                } else if files.is_empty() {
+                    "No timeline is open."
+                } else {
+                    "Add the timeline to the case chosen above and open agentc00pr on it."
                 });
-                if ui.add_enabled_ui(!busy, |ui| super::views::ghost(ui, "Cancel").clicked()).inner {
+                if ui.add_enabled_ui(!busy, |ui| super::views::ghost(ui, "Cancel").on_hover_text("Close without sending anything (Esc).").on_disabled_hover_text("Wait for the work under way to end.").clicked()).inner {
                     close = true;
                 }
             });

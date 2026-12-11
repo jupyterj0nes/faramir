@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### A review before the release
+
+- **Every part of the window explains itself under the pointer**: the columns and cells of the table, the charts and each of their marks, the map of hosts, the dialogs, the buttons.
+- **A timeline is written whole or not at all.** It is written beside the old one and put in its place when complete: a run that is stopped, or a disk that fills, leaves the timeline that was there, with its verdicts and notes.
+- **A case keeps `confidence` and `recovered_from`.** They were dropped from the rows of a case, so a timeline written with `--case` had them empty for what was recovered.
+- **`--export` refuses the case and its own timeline** as the file to write.
+- **A note typed on a row is kept** when another row is picked; the notes of the case being typed survive the end of a run.
+- **Esc in a dialog closes the dialog only.** It also cleared the filter or the selection under "Why this score?" and the removal dialog.
+- **This computer works on a case that carves.** The carving options were passed to `--live`, which refuses them.
+- **A file of a Startup folder is said from the root of the evidence** in `commandline`, as in `source_file`, and not from the temporary folder of the run: the row is the same on every run, so its verdict follows it.
+- Chronicle no longer stops on a mouse wheel over a timeline that spans less than two minutes. `--rows | head` ends quietly. `--why` prints the command without control characters. The last line a failed run said is no longer lost.
+
 ### The work on a case, from the command line
 
 What the window does with a case that was read, the command line now does too, on the same case and timeline.
@@ -34,9 +46,9 @@ What the window does with a case that was read, the command line now does too, o
 
 ### The machine faramir runs on
 
-- **`--live`** reads the Windows faramir is running on. It asks Windows for a Volume Shadow Copy of the system drive, copies out of it what it takes out of a disk image (registry, tasks, Startup folders, logs, WMI, BITS, browser profiles), removes the shadow copy and reads its copy: nothing on the drive is changed. With `-o`, with `--case` (read again each time) and with `--ui`.
+- **`--live`** reads the Windows faramir is running on. It asks Windows for a Volume Shadow Copy of the system drive, copies out of it what it takes out of a disk image (registry, tasks, Startup folders, logs, WMI, BITS, browser profiles), removes the shadow copy and reads its copy: nothing faramir reads is changed. With `-o`, with `--case` (read again each time) and with `--ui`.
 - **This computer**, in the window: the same. Without administrator rights the window starts again asking Windows for them.
-- **Remove from this computer…**, a right click on a row read live, and `--live-remove ROW [--yes]`: the entry is found on the running system, the plan is shown step by step as commands (a copy first: a `.reg` export, the task's XML, the file moved), and only then done. Run values, Startup files, tasks, services that are not drivers and a set of registry kinds; what can stop Windows from starting is refused (`src/remove.rs`).
+- **Remove from this computer…**, a right click on a row read live, and `--live-remove ROW [--yes]`: the entry is found on the running system, the plan is shown step by step as commands (a copy first: a `.reg` export of the key, or the file moved), and only then done. In this version: values of the Run, RunOnce and policy Run keys, found by what they run, and files of the Startup folders. Every other kind is refused, with where it is, for a person to remove by hand.
 - New errors: `ERR_LIVE_UNSUPPORTED` (9001), `ERR_LIVE_NOT_ELEVATED` (9002), `ERR_LIVE_SNAPSHOT` (9003), `ERR_LIVE_REMOVE_REFUSED` (9004), `ERR_LIVE_REMOVE_FAILED` (9005).
 
 ### Every technique explained, and a presentation that tells the case

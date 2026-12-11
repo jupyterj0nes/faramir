@@ -138,6 +138,17 @@ pub fn score_for(hunt: Hunt, e: &Evidence) -> u8 {
     }
 }
 
+/// A p or a q as `hunt_why` writes it: three decimals, and below one in a
+/// thousand its two leading digits (`4.16e-4`), since the score is read from
+/// it again (`--why`) and `0.000` would say nothing.
+pub fn share_text(p: f64) -> String {
+    if p > 0.0 && p < 0.001 {
+        format!("{p:.2e}")
+    } else {
+        format!("{p:.3}")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct HuntSettings {
     pub enabled: bool,
@@ -399,7 +410,7 @@ pub fn evaluate(events: &[Event], settings: &HuntSettings) -> (Vec<Verdict>, Hun
         // the stronger state wins
         let hunt = by_rule.map_or(by_test, |r| r.max(by_test));
         match (strongest, by_rule) {
-            (Some(Level::High), _) => report.rule_high += 1,
+            (Some(Level::High), Some(Hunt::Significant)) => report.rule_high += 1,
             (Some(Level::Medium), Some(Hunt::Candidate)) => report.rule_medium += 1,
             _ => {}
         }
@@ -421,7 +432,7 @@ pub fn evaluate(events: &[Event], settings: &HuntSettings) -> (Vec<Verdict>, Hun
                 }
             }
             detail.extend(st.unusual().iter().map(|c| format!("{}: {}", c.name, c.detail)));
-            reasons.push(format!("rare among {} {} row(s) (p={:.3}, q={:.3}): {}", st.reference, row.technique, st.p, st.q, detail.join(", ")));
+            reasons.push(format!("rare among {} {} row(s) (p={}, q={}): {}", st.reference, row.technique, share_text(st.p), share_text(st.q), detail.join(", ")));
         } else if st.tested {
             // only mention the strongest unusual coordinate when a rule flagged the row
             if by_rule.is_some() {
@@ -435,13 +446,16 @@ pub fn evaluate(events: &[Event], settings: &HuntSettings) -> (Vec<Verdict>, Hun
                 if let Some((h, n)) = st.fleet {
                     reasons.push(format!("on {h} of {n} hosts"));
                 }
-                reasons.push(format!("tested, not rare among {} {} row(s) (p={:.3})", st.reference, row.technique, st.p));
             }
+            // its p is in the score whatever else spoke: said always, so the
+            // score can be laid out from the row alone (`--why`)
+            reasons.push(format!("tested, not rare among {} {} row(s) (p={})", st.reference, row.technique, share_text(st.p)));
         }
         if gone_and_stock {
             reasons.push(row.state.label().to_string());
         }
-        if loose_and_quiet {
+        // (said too when another rule counts: `H3014` gave no points, and the row says so)
+        if loose_and_quiet || (loose_of_a_program && fired.iter().any(|r| r.id == "H3014")) {
             reasons.push(format!("{}, a value of no known key that names a file of an installed program", row.state.label()));
         }
         if review_floor {
@@ -545,6 +559,7 @@ mod tests {
         assert!(v[0].hunt_why().starts_with("rule H") && v[0].hunt_why().ends_with(known_good::CSV_REASON), "{}", v[0].hunt_why());
         assert_eq!(v[1].hunt, Hunt::Significant, "the same high rule on an entry nothing vouches for: {:?}", v[1]);
         assert_eq!(report.known_good, 1);
+        assert_eq!(report.rule_high, 1, "the summary counts the row a high rule made significant, not the one that is vouched for");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -855,6 +870,70 @@ mod tests {
         // whatever the hunt flags, it says why
         for (e, x) in events.iter().zip(&v) {
             assert!(!matches!(x.hunt, Hunt::Candidate | Hunt::Significant) || !x.hunt_why().is_empty(), "flagged with no reason: {:?} {:?}", e.commandline, x);
+        }
+    }
+
+    /// A p under one in a thousand keeps its leading digits: the score is read
+    /// from it again, and `0.000` would say nothing.
+    #[test]
+    fn a_small_p_is_written_with_its_leading_digits() {
+        assert_eq!(share_text(1.0 / 2401.0), "4.16e-4");
+        assert_eq!(share_text(0.0128), "0.013");
+        assert_eq!(share_text(0.412), "0.412");
+        assert_eq!(share_text(1.0), "1.000");
+        assert_eq!(share_text(0.0), "0.000");
+    }
+
+    /// Whatever the hunt flags, its score is laid out from what the row says
+    /// (`--why`): a row the test judged and did not find rare carries the
+    /// test's clause, with a baseline and with a rule too.
+    #[test]
+    fn the_score_of_a_flagged_row_is_laid_out_from_what_the_row_says() {
+        diag::clear();
+        const RUN: &str = "windows:persistence:registry_run_key";
+        let b = parse_baseline("2026-10-01").unwrap();
+        let mut events = vec![
+            // no rule, written after the baseline: its points are the test's
+            ev("H", RUN, "\"C:\\Program Files\\Vendor\\tool.exe\" /tray", "2026-10-28 12:00:00.000"),
+            ev("H", RUN, "mshta http://x/a.hta", "2026-10-28 12:00:00.000"),
+            ev("H", RUN, "C:\\Users\\bob\\AppData\\Roaming\\x\\x.exe", "2026-10-28 12:00:00.000"),
+            ev("H", "windows:persistence:deleted:registry_run_key", "\"C:\\Program Files\\Vendor\\gone.exe\"", ""),
+        ];
+        for s in 0..40 {
+            events.push(ev("H", RUN, &format!("\"C:\\Program Files\\Vendor{s}\\app.exe\""), &format!("2026-01-{:02} 10:{:02}:00.000", 1 + s % 20, s)));
+        }
+        let (v, _) = evaluate(&events, &HuntSettings { baseline: Some(b), ..Default::default() });
+        assert_eq!(v[0].hunt, Hunt::Candidate, "{:?}", v[0]);
+        assert!(v[0].score == 0 || v[0].reasons.iter().any(|x| x.starts_with("tested, not rare among ")), "points of the test with no clause of the test: {:?}", v[0]);
+        let mut flagged = 0;
+        for (e, x) in events.iter().zip(&v) {
+            if !matches!(x.hunt, Hunt::Candidate | Hunt::Significant) {
+                continue;
+            }
+            flagged += 1;
+            let laid = explain::breakdown(&e.artifact, x.hunt.label(), &x.hunt_score(), &x.hunt_why());
+            assert!(laid.adds_up, "{:?}: {} point(s) from `{}` laid out as {:?}", e.commandline, x.score, x.hunt_why(), laid);
+        }
+        assert!(flagged >= 4, "{flagged}");
+    }
+
+    /// A deleted value of no known key that names a file of a program gets
+    /// nothing from being gone, whatever else fired: the row says so, and
+    /// `--why` does not count `H3014`.
+    #[test]
+    fn being_gone_is_not_counted_on_a_loose_value_when_another_rule_speaks() {
+        diag::clear();
+        const MARKER: &str = "a value of no known key that names a file of an installed program";
+        let loose = |cmd: &str| Event { source_file: "SOFTWARE:deleted value (Default) (key unknown)".into(), ..ev("H", "windows:persistence:deleted:deleted_registry_persistence", cmd, "") };
+        let events = vec![loose("C:\\Windows\\system32\\coreupdater.exe"), loose("\"C:\\Program Files (x86)\\AnyDesk\\AnyDesk.exe\""), loose("ole32.dll")];
+        let (v, _) = evaluate(&events, &HuntSettings::default());
+        for (e, x) in events.iter().zip(&v) {
+            let why = x.hunt_why();
+            assert!(!why.contains("rule H3014 ") || why.contains(MARKER), "{why}");
+            assert!(why.matches(MARKER).count() <= 1, "said once: {why}");
+            let laid = explain::breakdown(&e.artifact, x.hunt.label(), &x.hunt_score(), &why);
+            assert!(laid.adds_up, "{:?}: {} point(s) from `{why}` laid out as {laid:?}", e.commandline, x.score);
+            assert!(laid.parts.iter().all(|p| p.id != "H3014" || p.counted == explain::Counted::No), "{laid:?}");
         }
     }
 

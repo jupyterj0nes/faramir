@@ -413,7 +413,7 @@ impl App {
             grown_from: 0.0,
             toast: None,
             scroll_to: None,
-            by_score: false,
+            by_score: start.flagged,
             logo: logo::texture(ctx),
             about_open: start.about,
             present: None,
@@ -542,6 +542,11 @@ impl App {
         }
     }
 
+    /// Is a dialog over the window? The keys of the window are its keys then.
+    pub(crate) fn modal_open(&self) -> bool {
+        self.options_open || self.rules_open || self.notes_open || self.about_open || self.agent.is_some() || self.score_row.is_some() || self.removal.is_some()
+    }
+
     /// Opens the case at `path`, or takes the path for a case to be made.
     pub(crate) fn open_case(&mut self, path: &Path) {
         self.case_path = Some(path.to_path_buf());
@@ -553,6 +558,10 @@ impl App {
         self.queued.clear();
         self.live.clear();
         self.selected = None;
+        // the rows are others now: what was asked of one of them is over
+        self.score_row = None;
+        self.removal = None;
+        self.present = None;
         if path.is_file() {
             match Case::load(path) {
                 Ok(c) => {
@@ -594,6 +603,10 @@ impl App {
         self.queued.clear();
         self.live.clear();
         self.selected = None;
+        // the rows are others now: what was asked of one of them is over
+        self.score_row = None;
+        self.removal = None;
+        self.present = None;
         let clock = std::time::Instant::now();
         match Timeline::load_many(&paths) {
             Ok(t) => {
@@ -725,7 +738,7 @@ impl App {
             }
             return;
         }
-        if ctx.text_edit_focused() || self.options_open || self.notes_open || self.about_open || self.agent.is_some() || self.timeline.rows.is_empty() {
+        if ctx.text_edit_focused() || self.modal_open() || self.timeline.rows.is_empty() {
             return;
         }
         let in_host = self.view == View::Explorer && self.explorer.host.is_some();
@@ -891,6 +904,10 @@ impl App {
         let Some(case) = self.case_path.clone() else { return };
         let mut args = self.settings_flags();
         args.append(&mut extra);
+        if args.iter().any(|a| a == crate::live::FLAG) {
+            // a live reading has no raw disk to carve, and --live refuses the carving options
+            args.retain(|a| a != "--carve" && a != "--carve-unallocated" && a != "--no-carve");
+        }
         self.live.clear();
         self.run_said.clear();
         self.reading = Default::default();
@@ -975,7 +992,17 @@ impl App {
                     self.queued.clear();
                 }
                 let keep = (self.filter.clone(), self.view, self.by_score);
+                // a run that was stopped or failed read nothing new: what waited still waits
+                let waiting = (stopped || code == Some(1)).then(|| std::mem::take(&mut self.queued));
+                // notes being typed while the run went on are still being typed
+                let draft = self.notes_open.then(|| self.case_notes_edit.clone());
                 self.open_case(&p);
+                if let Some(q) = waiting {
+                    self.queued = q;
+                }
+                if let Some(d) = draft {
+                    self.case_notes_edit = d;
+                }
                 (self.filter, self.view, self.by_score) = keep;
                 self.refilter();
             }
@@ -1150,6 +1177,14 @@ impl App {
             Action::ToAgent(rows) => self.rows_to_agent(&rows),
             Action::AgentGo => self.agent_go(),
             Action::Select(row) => {
+                // a note typed and not saved stays with its row
+                if let Some(before) = self.selected.filter(|b| Some(*b) != row) {
+                    let unsaved = self.timeline.rows.get(before as usize).filter(|r| r.cols[data::col::NOTES] != self.notes).map(|r| r.cols[data::col::VERDICT].clone());
+                    if let (Some(verdict), false) = (unsaved, self.busy()) {
+                        let notes = self.notes.clone();
+                        self.do_action(Action::Mark(before, verdict, notes), ctx);
+                    }
+                }
                 self.selected = row;
                 self.notes = row.and_then(|r| self.timeline.rows.get(r as usize)).map(|r| r.cols[data::col::NOTES].clone()).unwrap_or_default();
                 if let Some(r) = row {
@@ -1162,7 +1197,13 @@ impl App {
             Action::AskRemoval(row) => {
                 use data::col;
                 if let Some(r) = self.timeline.rows.get(row as usize) {
-                    let plan = crate::remove::plan_here(crate::remove::Row { artifact: &r.cols[col::ARTIFACT], source: &r.cols[col::SOURCE], command: &r.cols[col::COMMAND] }).map_err(|e| e.detail().to_string());
+                    // however the question came (the menu, --ui-removal): only what is on this computer now
+                    let here = r.cols[col::STATE] == "live" && r.cols[col::HOST].eq_ignore_ascii_case(&crate::live::machine_name());
+                    let plan = if here {
+                        crate::remove::plan_here(crate::remove::Row { artifact: &r.cols[col::ARTIFACT], source: &r.cols[col::SOURCE], command: &r.cols[col::COMMAND] }).map_err(|e| e.detail().to_string())
+                    } else {
+                        Err(format!("this row is of {}, and this computer is {}: only what was read live on this computer is removed from it", r.cols[col::HOST], crate::live::machine_name()))
+                    };
                     self.removal = Some(Removal { row, title: r.technique.clone(), plan, about: crate::teach::find(&r.cols[col::ARTIFACT]).map(|l| crate::teach::plain(&l).0.to_string()).unwrap_or_default(), commands: false, done: None, elevated: crate::live::is_elevated() });
                 }
             }
@@ -1506,7 +1547,8 @@ impl App {
             // what faramir is doing, over what the case had
             views::rites(self, ui, area);
         });
-        if self.options_open {
+        // (the rules are edited over the options: one dialog at a time)
+        if self.options_open && !self.rules_open {
             views::options(self, &ctx, &mut actions);
         }
         if self.options_open && self.rules_open {

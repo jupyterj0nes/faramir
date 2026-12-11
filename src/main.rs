@@ -396,7 +396,6 @@ struct Args {
     #[arg(long = "progress-json", help_heading = "Cases")]
     progress_json: bool,
 
-    /// Action to perform
     /// Open the window: evidence is dropped on it, a case is made of it and its timeline is read as charts and as a table. Everything the window does to a case it does by running faramir with --case, so each of its buttons has its command line. With --case the window opens on that case, and evidence given with -f / -d is put on its list, waiting for Analyse. On Windows, starting faramir with a double click opens the window too. Needs a faramir built with the window (`--features ui`; the released binaries are)
     #[arg(long = "ui", help_heading = "Window")]
     ui: bool,
@@ -513,11 +512,11 @@ struct Args {
     #[arg(long = "ui-shot-after", value_name = "SECONDS", help_heading = "Window")]
     ui_shot_after: Option<f64>,
 
-    /// Read the machine faramir is running on (Windows), as Autoruns does, and not a piece of evidence. A running Windows keeps its registry open, so faramir asks Windows for a Volume Shadow Copy of the system drive (a frozen view of the volume, what a backup uses), copies out of it what it reads of a Windows volume (the registry, the scheduled tasks, the Startup folders, the event logs, the WMI repository, the BITS queue, the browser profiles: what it takes out of a disk image), removes the shadow copy at once, reads its copy and removes it too: nothing on the drive is changed. Needs administrator rights: from a console started with "Run as administrator", or with --ui, which asks Windows for them (the prompt of Windows is shown). With -o it writes the timeline; with --case it adds this machine to the case (and reads it again each time --live is given); with --ui and no --case the case of this machine is kept under %LOCALAPPDATA%\faramir\live. The rows carry the name of the machine. What needs the raw disk is not in a live reading: deleted files of the volume and carving (--carve); the registry entries that were deleted are, since they are in the hives. Errors: ERR_LIVE_NOT_ELEVATED (9002), ERR_LIVE_SNAPSHOT (9003), ERR_LIVE_UNSUPPORTED (9001, not a Windows: on Linux run `sudo faramir -d /`)
+    /// Read the machine faramir is running on (Windows), as Autoruns does, and not a piece of evidence. A running Windows keeps its registry open, so faramir asks Windows for a Volume Shadow Copy of the system drive (a frozen view of the volume, what a backup uses), copies out of it what it reads of a Windows volume (the registry, the scheduled tasks, the Startup folders, the event logs, the WMI repository, the BITS queue, the browser profiles: what it takes out of a disk image), removes the shadow copy at once, reads its copy and removes it too: nothing faramir reads is changed (the shadow copy and the copy use free room of the system drive while the reading lasts). Needs administrator rights: from a console started with "Run as administrator", or with --ui, which asks Windows for them (the prompt of Windows is shown). With -o it writes the timeline; with --case it adds this machine to the case (and reads it again each time --live is given); with --ui and no --case the case of this machine is kept under %LOCALAPPDATA%\faramir\live. The rows carry the name of the machine. What needs the raw disk is not in a live reading: deleted files of the volume and carving (--carve); the registry entries that were deleted are, since they are in the hives. Errors: ERR_LIVE_NOT_ELEVATED (9002), ERR_LIVE_SNAPSHOT (9003), ERR_LIVE_UNSUPPORTED (9001, not a Windows: on Linux run `sudo faramir -d /`)
     #[arg(long = "live", conflicts_with_all = ["ui_timeline", "carve", "carve_unallocated"], help_heading = "This machine")]
     live: bool,
 
-    /// Remove one persistence entry from this machine, as a right click in Autoruns does: ROW is the number of its row in the timeline of the case (1 is the first row under the header), a row --live read on this machine. Without --yes nothing is done: faramir finds the entry on the running system and prints the plan, step by step, each step the command an administrator would type (first a copy of what is about to go: a .reg export of the key, the XML of the task, the file itself; then the removal) and how to put it back. With --yes it does it, stopping at the first step that fails. The copies and the plan are kept under %LOCALAPPDATA%\faramir\live\removed. faramir removes: values of the Run, RunOnce and policy Run keys; files of the Startup folders; scheduled tasks; services that are not drivers; and the key or value of App Paths, Active Setup, COM hijacks and TreatAs, netsh helpers, Office Test, shell extensions, ShellServiceObjectDelayLoad, service failure commands, telemetry commands, Disk Cleanup handlers, shim databases, Group Policy extensions, Image File Execution Options, silent process exit, Command Processor AutoRun and the logon script. What can leave Windows unable to start or to log on when removed wrong (Winlogon, BootExecute, LSA, AppInit, drivers, providers...) is refused, with where it is. An entry that is not found exactly once on the system as it is now is refused too (ERR_LIVE_REMOVE_REFUSED, 9004); a step that fails is ERR_LIVE_REMOVE_FAILED (9005). Entries under HKLM, tasks and services need administrator rights
+    /// Remove one persistence entry from this machine, as a right click in Autoruns does: ROW is the number of its row in the timeline of the case (1 is the first row under the header), a row --live read on this machine. Without --yes nothing is done: faramir finds the entry on the running system and prints the plan, step by step, each step the command an administrator would type (first a copy of what is about to go: a .reg export of the key, the XML of the task, the file itself; then the removal) and how to put it back. With --yes it does it, stopping at the first step that fails. The copies and the plan are kept under %LOCALAPPDATA%\faramir\live\removed. In this version faramir removes values of the Run, RunOnce and policy Run keys, which it finds by what they run and compares with the system as it is now, and files of the Startup folders, which it moves and does not delete. Every other kind (a scheduled task, a service, a registry key of another technique) is refused, with where it is, for a person to remove by hand. An entry that is not found exactly once on the system as it is now is refused too (ERR_LIVE_REMOVE_REFUSED, 9004); a step that fails is ERR_LIVE_REMOVE_FAILED (9005). Entries under HKLM and the Startup folder of all users need administrator rights
     #[arg(long = "live-remove", value_name = "ROW", requires = "case", conflicts_with_all = ["ui", "live"], help_heading = "This machine")]
     live_remove: Option<usize>,
 
@@ -618,6 +617,11 @@ fn case_work(args: &Args) -> Option<Result<(), faramir::errors::FaramirError>> {
                 print!("{}", work::rows_table(&timeline, &shown));
             }
             if let Some(to) = &args.export {
+                // the rows go to a file of their own: never over the case or its timeline
+                let same = |a: &Path, b: &Path| faramir::case::absolute(&a.to_string_lossy()).eq_ignore_ascii_case(&faramir::case::absolute(&b.to_string_lossy()));
+                if same(to, &case_path) || same(to, &timeline_path) {
+                    return Err(faramir::errors::FaramirError::CaseWriteFailed(format!("{}: this is the case itself; --export writes the rows to another file", to.display())));
+                }
                 print!("{}", work::export(&timeline, &shown, to)?);
             }
             if let Some(folder) = &args.to_agentc00pr {
@@ -643,7 +647,9 @@ fn why_row(case: &Path, number: usize) -> Result<String, faramir::errors::Farami
         .ok_or_else(|| FaramirError::HuntRowNotFound(format!("the timeline has no row {number} ({}); 1 is the first row under the header", timeline.display())))?;
     let field = |name: &str| headers.iter().position(|h| h == name).and_then(|i| record.get(i)).unwrap_or("");
     let breakdown = faramir::hunt::explain::breakdown(field("artifact"), field("hunt"), field("hunt_score"), field("hunt_why"));
-    Ok(format!("Row {number} · {} · {} · {}\n{}\n\n{}", field("timestamp"), field("computer"), field("artifact"), field("commandline"), breakdown.text(field("artifact"))))
+    // (the command is what the evidence says: it is printed without its control characters)
+    let command: String = field("commandline").chars().filter(|c| !c.is_control()).collect();
+    Ok(format!("Row {number} · {} · {} · {}\n{}\n\n{}", field("timestamp"), field("computer"), field("artifact"), command, breakdown.text(field("artifact"))))
 }
 
 /// `--live-remove ROW`: the plan of the removal, and with `--yes` the removal.
@@ -1290,6 +1296,8 @@ fn run_case(mut args: Args, alpha_given: bool) -> Result<()> {
         let none = args.known_good.len() == 1 && args.known_good[0].to_string_lossy().eq_ignore_ascii_case("none");
         case.settings.known_good = if none { Vec::new() } else { args.known_good.iter().map(|p| absolute(&p.to_string_lossy())).collect() };
     }
+    // (the timeline as it is before -o moves it: its verdicts and notes go with it)
+    let timeline_before = case.timeline_path(&case_path);
     if let Some(o) = args.output.as_ref().or(args.csv_output.as_ref()) {
         let o = if o.is_dir() { o.join(format!("{}.csv", case.name)) } else { o.clone() };
         case.timeline = absolute(&o.to_string_lossy());
@@ -1478,6 +1486,8 @@ fn run_case(mut args: Args, alpha_given: bool) -> Result<()> {
     let mut carry = args.carry_marks.clone();
     if timeline.is_file() {
         carry.push(timeline.clone());
+    } else if timeline_before.is_file() {
+        carry.push(timeline_before.clone());
     }
     let (marks, marks_errors) = faramir::hunt::Marks::load(&carry);
     for e in marks_errors {
@@ -1565,6 +1575,10 @@ fn install_panic_hook() {
             .location()
             .map(|l| format!("{}:{}", l.file(), l.line()))
             .unwrap_or_default();
+        // (the reader of the output went away, as `| head` does: nothing is wrong)
+        if msg.contains("failed printing to stdout") {
+            std::process::exit(0);
+        }
         eprintln!("\x1b[35m[PANIC] {msg} ({loc}) -- caught, continuing\x1b[0m");
     }));
 }

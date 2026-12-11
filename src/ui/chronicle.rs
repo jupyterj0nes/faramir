@@ -2,9 +2,9 @@
 //! hunt let pass is a faint band whose height is how much there is; what it
 //! flagged is a mark of its own, to be pointed at and opened.
 
-use egui::{pos2, vec2, Align2, Rect, Sense, Stroke, Ui};
+use egui::{pos2, vec2, Align2, Painter, Rect, Sense, Stroke, Ui};
 
-use super::charts::{self, Pick};
+use super::charts::Pick;
 use super::data::{self, col, Timeline};
 use super::theme::{self, tint};
 use super::{fx, Action, App};
@@ -67,10 +67,52 @@ pub fn lanes(t: &Timeline, shown: &[u32], from: i64, to: i64, columns: usize, ma
     (lanes, left_out)
 }
 
+const YEAR: i64 = 365 * 86_400;
+
 /// A step between the dates written under the lanes: at most `most` of them fit.
 pub fn tick_step(span: i64, most: usize) -> i64 {
-    const STEPS: [i64; 13] = [60, 600, 3600, 6 * 3600, 86_400, 2 * 86_400, 7 * 86_400, 14 * 86_400, 30 * 86_400, 91 * 86_400, 182 * 86_400, 365 * 86_400, 5 * 365 * 86_400];
-    STEPS.into_iter().find(|s| span / s <= most.max(1) as i64).unwrap_or(10 * 365 * 86_400)
+    const STEPS: [i64; 14] = [60, 600, 3600, 6 * 3600, 86_400, 2 * 86_400, 7 * 86_400, 14 * 86_400, 30 * 86_400, 91 * 86_400, 182 * 86_400, YEAR, 2 * YEAR, 5 * YEAR];
+    STEPS.into_iter().find(|s| span / s <= most.max(1) as i64).unwrap_or(10 * YEAR)
+}
+
+fn year_of(secs: i64) -> i32 {
+    use chrono::Datelike;
+    chrono::DateTime::from_timestamp(secs, 0).map_or(1970, |d| d.year())
+}
+
+fn year_start(year: i32) -> Option<i64> {
+    chrono::NaiveDate::from_ymd_opt(year, 1, 1).and_then(|d| d.and_hms_opt(0, 0, 0)).map(|d| d.and_utc().timestamp())
+}
+
+/// The dates written under the lanes between `from` and `to`, at most about
+/// `most` of them: each instant and what is written at it. Steps of a year or
+/// more fall on the first of January and are written as the year alone.
+pub fn ticks(from: i64, to: i64, most: usize) -> Vec<(i64, String)> {
+    let step = tick_step(to - from, most);
+    let mut out = Vec::new();
+    if step >= YEAR {
+        let every = ((step / YEAR) as i32).max(1);
+        let mut year = year_of(from).div_euclid(every) * every;
+        while out.len() < 64 {
+            let Some(at) = year_start(year) else { break };
+            if at > to {
+                break;
+            }
+            if at >= from {
+                out.push((at, year.to_string()));
+            }
+            year += every;
+        }
+        return out;
+    }
+    let mut tick = from.div_euclid(step) * step;
+    while tick <= to && out.len() < 64 {
+        if tick >= from {
+            out.push((tick, data::format_time(tick, step < 86_400)));
+        }
+        tick += step;
+    }
+    out
 }
 
 /// What the view remembers: the span it shows, and the lanes worked out for it.
@@ -80,42 +122,84 @@ pub struct State {
     key: Option<(u64, i64, i64, usize, usize)>,
     lanes: Vec<Lane>,
     left_out: usize,
+    /// Flagged rows of those shown that have no date: they have no place here.
+    undated: usize,
 }
 
-const GUTTER: f32 = 168.0;
+const GUTTER: f32 = 226.0;
+/// The first and last moment of the span are drawn this far inside the lanes,
+/// so that a mark at either end is whole.
+const INSET: f32 = 8.0;
+
+const TIP_TITLE: &str = "Chronicle: when each persistence entry was set, one lane per host.\nA diamond is a row the hunt flagged: ember for significant, amber for candidate. The higher it sits in its lane, the higher its score.\nThe green band is the rows the hunt did not flag: taller and brighter where there are more.\nA ring of frost around a diamond: the row was carved from the raw bytes of a disk.";
+const TIP_MOVE: &str = "Mouse wheel over the lanes: zoom in or out around the pointer.\nDrag: move along in time.\nDouble click: back to the whole case.\nClick a diamond: open that row in the Timeline.\nClick a host name: show only that host; click it again for all hosts.";
+const TIP_DATES: &str = "Dates and times are UTC.\nEach vertical line stands at the date written under it. The time under the pointer is written above the lanes.";
+const TIP_LEGEND: &str = "Ember diamond: a row the hunt flagged as significant.\nAmber diamond: a row flagged as candidate.\nGreen band: rows the hunt did not flag (habitual, baseline or not evaluated); taller and brighter = more rows at that moment.\nRing of frost: the row was carved from the raw bytes of a disk.";
+const TIP_BASELINE: &str = "The baseline date of the case.\nWhat was set before it is the reference of what is usual on these hosts and is not judged. What was set after it is tested against that reference.\nIt is set in the options of the case.";
+
+/// The card of the view and its title; what is left inside is returned.
+fn frame(p: &Painter, rect: Rect, note: &str) -> Rect {
+    fx::card(p, rect, tint(theme::BG_DEEP, 0.55), theme::BORDER_SOFT);
+    fx::diamond(p, rect.left_top() + vec2(19.0, 19.0), 3.0, tint(theme::GOLD, 0.85));
+    p.text(rect.left_top() + vec2(29.0, 11.0), Align2::LEFT_TOP, "CHRONICLE", theme::display(11.5), theme::mix(theme::DIM, theme::GOLD, 0.6));
+    if !note.is_empty() && rect.width() > 720.0 {
+        p.text(rect.right_top() + vec2(-16.0, 12.0), Align2::RIGHT_TOP, note, theme::font(11.0), theme::FAINT);
+    }
+    Rect::from_min_max(rect.left_top() + vec2(16.0, 36.0), rect.right_bottom() - vec2(16.0, 14.0))
+}
+
+/// Nothing to draw: what is missing, and what to do about it.
+fn nothing(p: &Painter, rect: Rect, what: &str, how: &str) {
+    let c = rect.center();
+    fx::flourish(p, c - vec2(0.0, 28.0), 70.0, tint(theme::GOLD, 0.55));
+    p.text(c, Align2::CENTER_CENTER, what, theme::font(14.0), theme::DIM);
+    p.text(c + vec2(0.0, 22.0), Align2::CENTER_CENTER, how, theme::font(11.5), theme::FAINT);
+}
 
 pub(super) fn show(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
     super::views::filter_bar(app, ui, actions);
     let area = ui.available_rect_before_wrap();
     let (rect, resp) = ui.allocate_exact_size(area.size() - vec2(6.0, 0.0), Sense::click_and_drag());
+    let p = ui.painter().with_clip_rect(rect);
     let Some(whole) = app.timeline.span else {
-        charts::card(ui, rect, "Chronicle", "");
-        charts::empty(ui, rect, "no row of the case has a date");
+        frame(&p, rect, "");
+        nothing(&p, rect, "No row of the case has a date", "The Chronicle places rows by the date they were set. The Timeline lists every row, dated or not.");
+        resp.on_hover_text_at_pointer(TIP_TITLE);
         return;
     };
     let whole = (whole.0 - 1, whole.1 + 1);
+    // a span kept from other rows, that the case no longer covers, is forgotten
+    if app.chronicle.span.is_some_and(|(f, t)| t <= f || t <= whole.0 || f >= whole.1) {
+        app.chronicle.span = None;
+    }
     let (mut from, mut to) = app.chronicle.span.unwrap_or(whole);
-    let note = if app.chronicle.span.is_some() { "wheel: closer or farther · drag: along · double click: the whole case" } else { "a lane a host · wheel: closer · click a mark to open its row" };
-    let inner = charts::card(ui, rect, "Chronicle", note);
-    let plot = Rect::from_min_max(pos2(inner.left() + GUTTER, inner.top() + 4.0), pos2(inner.right() - 6.0, inner.bottom() - 30.0));
+    let note = if app.chronicle.span.is_some() { "wheel: zoom in or out · drag: move along · double click: the whole case" } else { "one lane per host · higher = higher score · wheel: zoom in · click a mark: its row" };
+    let inner = frame(&p, rect, note);
+    let plot = Rect::from_min_max(pos2(inner.left() + GUTTER, inner.top() + 10.0), pos2(inner.right() - 6.0, inner.bottom() - 46.0));
     if plot.width() < 120.0 || plot.height() < 40.0 {
         return;
     }
+    // where the first moment of the span is drawn, and how wide the span is
+    let (x0, xw) = (plot.left() + INSET, plot.width() - 2.0 * INSET);
     // closer, farther, along
     let pointer = resp.hover_pos();
+    let double = resp.double_clicked();
+    let clicked = resp.clicked() && !double;
     if let Some(at) = pointer.filter(|p| plot.expand(4.0).contains(*p)) {
         let wheel = ui.input(|i| i.smooth_scroll_delta.y);
-        if wheel.abs() > 0.0 {
-            let u = ((at.x - plot.left()) / plot.width()).clamp(0.0, 1.0) as f64;
+        let max = (whole.1 - whole.0) as f64;
+        if wheel.abs() > 0.0 && max > 0.0 {
+            let u = ((at.x - x0) / xw).clamp(0.0, 1.0) as f64;
             let pivot = from as f64 + (to - from) as f64 * u;
             let factor = (-wheel as f64 * 0.0025).exp();
-            let width = ((to - from) as f64 * factor).clamp(120.0, (whole.1 - whole.0) as f64);
+            // never closer than two minutes, unless the whole case is shorter
+            let width = ((to - from) as f64 * factor).clamp(max.min(120.0), max);
             from = (pivot - width * u) as i64;
             to = from + width as i64;
         }
     }
     if resp.dragged() {
-        let by = (-resp.drag_delta().x as f64 / plot.width() as f64 * (to - from) as f64) as i64;
+        let by = (-resp.drag_delta().x as f64 / xw as f64 * (to - from) as f64) as i64;
         from += by;
         to += by;
     }
@@ -126,72 +210,101 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
         (from, to) = (whole.1 - (to - from), whole.1);
     }
     let from = from.max(whole.0);
-    app.chronicle.span = if (from, to) == whole || resp.double_clicked() { None } else { Some((from, to)) };
+    app.chronicle.span = if (from, to) == whole || to <= from || double { None } else { Some((from, to)) };
     let (from, to) = app.chronicle.span.unwrap_or(whole);
 
-    let lane_h = 36.0f32;
     let fit = ((plot.height() / 17.0) as usize).max(1);
-    let columns = (plot.width() / 4.0) as usize;
+    let columns = (xw / 4.0) as usize;
     let key = (app.generation, from, to, columns, fit);
     if app.chronicle.key != Some(key) {
         let (lanes, left_out) = lanes(&app.timeline, &app.shown, from, to, columns, fit);
         app.chronicle.lanes = lanes;
         app.chronicle.left_out = left_out;
+        app.chronicle.undated = app.shown.iter().filter(|&&i| app.timeline.rows.get(i as usize).is_some_and(|r| r.time.is_none() && r.hunt.is_flagged())).count();
         app.chronicle.key = Some(key);
     }
     let lanes = &app.chronicle.lanes;
-    let lane_h = lane_h.min(plot.height() / lanes.len().max(1) as f32);
+    if lanes.is_empty() {
+        nothing(&p, rect, "No row matches what is asked", "Take a filter away in the bar above, or empty the search box, to see rows again.");
+        resp.on_hover_text_at_pointer(TIP_TITLE);
+        return;
+    }
+    // the lanes share the height there is
+    let lane_h = (plot.height() / lanes.len() as f32).clamp(17.0, 96.0);
     let grow = fx::ease(((app.time - app.grown_from) / 0.9).clamp(0.0, 1.0) as f32);
-    let p = ui.painter().with_clip_rect(rect);
-    let x_of = |at: f32| plot.left() + plot.width() * at;
+    let x_of = |at: f32| x0 + xw * at;
+    let lane_y = |n: usize| plot.top() + lane_h * (n as f32 + 0.5);
+    // a mark sits above the line of its lane by its score
+    let lift = |score: u8| (score.min(100) as f32 / 100.0) * (lane_h * 0.5 - 9.0).max(0.0);
+    let lanes_bottom = (plot.top() + lane_h * lanes.len() as f32).min(plot.bottom());
+    let mut tip: Option<String> = None;
+    let mut hand = false;
 
     // the dates, and a line down the lanes at each
-    let step = tick_step(to - from, (plot.width() / 110.0) as usize);
-    let mut tick = from.div_euclid(step) * step;
-    while tick <= to {
-        if tick >= from {
-            let x = x_of((tick - from) as f32 / (to - from).max(1) as f32);
-            p.line_segment([pos2(x, plot.top()), pos2(x, plot.bottom() + 5.0)], Stroke::new(1.0, tint(theme::BORDER, 0.45)));
-            p.text(pos2(x, plot.bottom() + 16.0), Align2::CENTER_CENTER, data::format_time(tick, step < 86_400), theme::mono(10.5), theme::FAINT);
-        }
-        tick += step;
+    for (tick, label) in ticks(from, to, (plot.width() / 110.0) as usize) {
+        let x = x_of((tick - from) as f32 / (to - from).max(1) as f32);
+        p.line_segment([pos2(x, plot.top()), pos2(x, plot.bottom() + 5.0)], Stroke::new(1.0, tint(theme::BORDER, 0.45)));
+        p.text(pos2(x, plot.bottom() + 16.0), Align2::CENTER_CENTER, label, theme::mono(10.5), theme::FAINT);
     }
     // the date the case is investigated from
-    if let Some(b) = app.baseline_instant().filter(|b| (from..=to).contains(b)) {
-        let x = x_of((b - from) as f32 / (to - from).max(1) as f32);
+    let baseline_x = app.baseline_instant().filter(|b| (from..=to).contains(b)).map(|b| x_of((b - from) as f32 / (to - from).max(1) as f32));
+    if let Some(x) = baseline_x {
         p.line_segment([pos2(x, plot.top() - 2.0), pos2(x, plot.bottom() + 5.0)], Stroke::new(1.2, tint(theme::GOLD, 0.8)));
         fx::diamond(&p, pos2(x, plot.top() - 2.0), 3.5, theme::GOLD);
         p.text(pos2(x + 7.0, plot.top() + 2.0), Align2::LEFT_CENTER, "investigated from here", theme::font(10.5), tint(theme::GOLD, 0.85));
     }
 
     let most = lanes.iter().flat_map(|l| l.quiet.iter()).copied().max().unwrap_or(0).max(1) as f32;
+    let band_most = (lane_h * 0.45).clamp(8.0, lane_h - 6.0);
     let mut nearest: Option<(f32, egui::Pos2, &Mark, &Lane)> = None;
     let mut host_clicked: Option<String> = None;
     for (n, lane) in lanes.iter().enumerate() {
-        let y = plot.top() + lane_h * (n as f32 + 0.5);
+        let y = lane_y(n);
         let band = Rect::from_min_max(pos2(inner.left(), y - lane_h * 0.5), pos2(plot.right(), y + lane_h * 0.5));
-        let over = pointer.is_some_and(|q| band.contains(q));
-        if over {
+        let over = pointer.filter(|q| band.contains(*q));
+        if over.is_some() {
             p.rect_filled(band, 6, tint(theme::CARD_HI, 0.55));
         }
         // the host, and what it has
+        let only = app.filter.host.as_deref() == Some(lane.host.as_str());
         let name_color = if lane.flagged > 0 { theme::TEXT } else { theme::DIM };
-        p.with_clip_rect(Rect::from_min_max(band.left_top(), pos2(plot.left() - 44.0, band.bottom()))).text(pos2(inner.left() + 6.0, y), Align2::LEFT_CENTER, &lane.host, theme::font(12.0), if app.filter.host.as_deref() == Some(lane.host.as_str()) { theme::ACCENT } else { name_color });
+        p.with_clip_rect(Rect::from_min_max(band.left_top(), pos2(plot.left() - 44.0, band.bottom()))).text(pos2(inner.left() + 6.0, y), Align2::LEFT_CENTER, &lane.host, theme::font(12.0), if only { theme::ACCENT } else { name_color });
         if lane.flagged > 0 {
-            p.text(pos2(plot.left() - 12.0, y), Align2::RIGHT_CENTER, lane.flagged, theme::font(11.0), theme::EMBER);
+            // ember only where something significant is; candidates alone are amber
+            let color = if lane.marks.iter().any(|m| m.hunt == Hunt::Significant) { theme::EMBER } else { theme::AMBER };
+            p.text(pos2(plot.left() - 12.0, y), Align2::RIGHT_CENTER, lane.flagged, theme::font(11.0), color);
         }
-        if over && pointer.is_some_and(|q| q.x < plot.left() - 4.0) && resp.clicked() {
-            host_clicked = Some(lane.host.clone());
+        if let Some(q) = over {
+            if q.x < plot.left() - 4.0 {
+                hand = true;
+                let what = if only { "Click: all hosts again." } else { "Click: show only this host. Click it again for all hosts." };
+                tip = Some(if q.x >= plot.left() - 44.0 && lane.flagged > 0 {
+                    format!("{} row(s) of {} flagged by the hunt (significant or candidate) in the span drawn.\nEmber: at least one is significant. Amber: candidates only.\n{what}", lane.flagged, lane.host)
+                } else {
+                    format!("{}\n{} row(s) with a date in the span drawn, {} of them flagged by the hunt.\n{what}", lane.host, lane.rows, lane.flagged)
+                });
+                if clicked {
+                    host_clicked = Some(lane.host.clone());
+                }
+            } else {
+                // the rows the hunt let pass under the pointer
+                let cols = lane.quiet.len();
+                let c = ((((q.x - x0) / xw).clamp(0.0, 1.0) * cols as f32) as usize).min(cols - 1);
+                if lane.quiet[c] > 0 {
+                    let moment = |k: usize| data::format_time(from + ((to - from) as f64 * k as f64 / cols as f64) as i64, true);
+                    tip = Some(format!("{}: {} row(s) the hunt did not flag\nbetween {} and {} UTC.\nTaller and brighter = more rows. To read them, click the host name and open the Timeline.", lane.host, lane.quiet[c], moment(c), moment(c + 1)));
+                }
+            }
         }
-        p.line_segment([pos2(plot.left(), y), pos2(x_of(grow), y)], Stroke::new(1.0, tint(theme::BORDER, 0.7)));
+        p.line_segment([pos2(plot.left(), y), pos2(plot.left() + plot.width() * grow, y)], Stroke::new(1.0, tint(theme::BORDER, 0.7)));
         // what the hunt let pass
-        let cw = plot.width() / lane.quiet.len() as f32;
+        let cw = xw / lane.quiet.len() as f32;
         for (c, &q) in lane.quiet.iter().enumerate() {
             if q == 0 || (c as f32 + 0.5) / lane.quiet.len() as f32 > grow {
                 continue;
             }
-            let h = (2.0 + (lane_h - 12.0) * ((1.0 + q as f32).ln() / (1.0 + most).ln())).min(lane_h - 6.0);
-            let x = plot.left() + cw * c as f32;
+            let h = 2.0 + (band_most - 2.0) * ((1.0 + q as f32).ln() / (1.0 + most).ln());
+            let x = x0 + cw * c as f32;
             p.rect_filled(Rect::from_min_max(pos2(x + 0.5, y - h * 0.5), pos2(x + cw - 0.5, y + h * 0.5)), 1, tint(theme::MOSS, 0.30 + 0.35 * (q as f32 / most).sqrt()));
         }
         // what it flagged
@@ -199,7 +312,7 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
             if m.at > grow {
                 continue;
             }
-            let c = pos2(x_of(m.at), y);
+            let c = pos2(x_of(m.at), y - lift(m.score));
             let significant = m.hunt == Hunt::Significant;
             let color = if significant { theme::EMBER } else { theme::AMBER };
             let size = if significant { 5.2 } else { 3.8 };
@@ -220,28 +333,103 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
             }
         }
     }
-    if app.chronicle.left_out > 0 {
-        p.text(pos2(inner.left() + 6.0, plot.bottom() + 16.0), Align2::LEFT_CENTER, format!("+ {} host(s) not drawn", app.chronicle.left_out), theme::font(10.5), theme::FAINT);
+    if lanes.iter().all(|l| l.rows == 0) {
+        p.text(pos2(plot.center().x, (lanes_bottom + plot.bottom()) * 0.5), Align2::CENTER_CENTER, "none of the rows shown has a date in this span", theme::font(12.5), theme::FAINT);
     }
+
+    // under the lanes: what is not drawn, at the right, and what the marks are
+    let ly = inner.bottom() - 6.0;
+    let mut missing: Vec<String> = Vec::new();
+    if app.chronicle.left_out > 0 {
+        missing.push(format!("+ {} host(s) not drawn", app.chronicle.left_out));
+    }
+    if app.chronicle.undated > 0 {
+        missing.push(format!("{} flagged row(s) with no date are not drawn here", app.chronicle.undated));
+    }
+    let missing_rect = (!missing.is_empty()).then(|| p.text(pos2(inner.right() - 6.0, ly), Align2::RIGHT_CENTER, missing.join("  ·  "), theme::font(10.5), theme::FAINT));
+    let room = missing_rect.map_or(inner.right(), |r| r.left() - 14.0);
+    let mut lx = inner.left() + 6.0;
+    for (n, label) in ["significant", "candidate", "not flagged: taller = more rows", "carved from raw bytes"].into_iter().enumerate() {
+        // a label that would run into what is written at the right is left out
+        if lx + 30.0 + label.len() as f32 * 6.0 > room {
+            break;
+        }
+        match n {
+            0 => fx::diamond(&p, pos2(lx + 5.0, ly), 4.4, theme::EMBER),
+            1 => fx::diamond(&p, pos2(lx + 5.0, ly), 3.6, theme::AMBER),
+            2 => {
+                p.rect_filled(Rect::from_min_max(pos2(lx, ly - 4.0), pos2(lx + 10.0, ly + 4.0)), 1, tint(theme::MOSS, 0.6));
+            }
+            _ => {
+                p.circle_stroke(pos2(lx + 5.0, ly), 4.6, Stroke::new(1.4, theme::FROST));
+            }
+        }
+        lx = p.text(pos2(lx + 15.0, ly), Align2::LEFT_CENTER, label, theme::font(10.5), theme::FAINT).right() + 16.0;
+    }
+
     // the moment under the pointer
     if let Some(q) = pointer.filter(|q| plot.contains(*q)) {
         p.line_segment([pos2(q.x, plot.top()), pos2(q.x, plot.bottom())], Stroke::new(1.0, tint(theme::MOON, 0.22)));
-        let at = from + ((to - from) as f64 * ((q.x - plot.left()) / plot.width()) as f64) as i64;
-        p.text(pos2(q.x, plot.top() - 9.0), Align2::CENTER_CENTER, data::format_time(at, true), theme::mono(10.5), theme::SILVER);
+        let at = from + ((to - from) as f64 * ((q.x - x0) / xw).clamp(0.0, 1.0) as f64) as i64;
+        p.text(pos2(q.x, plot.top() - 9.0), Align2::CENTER_CENTER, format!("{} UTC", data::format_time(at, true)), theme::mono(10.5), theme::SILVER);
+    }
+    // what is under the pointer, outside the lanes
+    if let Some(q) = pointer {
+        if q.y < rect.top() + 34.0 {
+            tip = Some(if q.x < rect.left() + 170.0 { TIP_TITLE } else { TIP_MOVE }.to_string());
+        } else if q.y > ly - 10.0 {
+            if missing_rect.is_some_and(|r| q.x >= r.left() - 4.0) {
+                let mut lines: Vec<String> = Vec::new();
+                if app.chronicle.left_out > 0 {
+                    lines.push(format!("{} host(s) have no lane: the window is not tall enough for all of them. The hosts with something flagged are drawn first, then those with the most rows. Make the window taller, or filter by host.", app.chronicle.left_out));
+                }
+                if app.chronicle.undated > 0 {
+                    lines.push(format!("{} row(s) the hunt flagged have no date, so they have no place on these lanes. They are in the Timeline with the other rows.", app.chronicle.undated));
+                }
+                tip = Some(lines.join("\n"));
+            } else if q.x < lx {
+                tip = Some(TIP_LEGEND.to_string());
+            }
+        } else if q.y > plot.bottom() + 5.0 && q.x >= plot.left() {
+            tip = Some(TIP_DATES.to_string());
+        } else if baseline_x.is_some_and(|x| (q.x - x).abs() < 5.0 || (q.y < plot.top() + 9.0 && q.x >= x && q.x < x + 130.0)) && q.x >= plot.left() - 4.0 {
+            tip = Some(TIP_BASELINE.to_string());
+        }
     }
     if let Some((_, c, m, lane)) = nearest {
         let r = &app.timeline.rows[m.row as usize];
         let color = theme::state_color(r.hunt);
         p.circle_stroke(c, 10.0, Stroke::new(1.6, color));
         fx::glow_disc(&p, c, 24.0, tint(color, 0.25));
-        let text = format!("{}  ·  {}  ·  score {}\n{}\n{}", lane.host, r.technique, r.score, r.when(19), r.cols[col::COMMAND].chars().take(220).collect::<String>());
-        let clicked = resp.clicked();
-        resp.on_hover_text_at_pointer(text);
+        // what was set at the same moment on the other hosts
+        for (n, other) in lanes.iter().enumerate() {
+            if other.host == lane.host {
+                continue;
+            }
+            for o in other.marks.iter().filter(|o| o.at <= grow && (x_of(o.at) - c.x).abs() < 2.0) {
+                p.circle_stroke(pos2(x_of(o.at), lane_y(n) - lift(o.score)), 8.0, Stroke::new(1.2, tint(theme::MOON, 0.7)));
+            }
+        }
+        hand = true;
+        tip = Some(format!(
+            "{}  ·  {}\n{}  ·  score {}{}\n{} UTC\n{}\nClick: open this row in the Timeline.",
+            lane.host,
+            r.technique,
+            theme::state_label(data::state_slot(r.hunt)),
+            r.score,
+            if m.carved { "  ·  carved from the raw bytes of a disk" } else { "" },
+            r.when(19),
+            r.cols[col::COMMAND].chars().take(220).collect::<String>()
+        ));
         if clicked {
             actions.push(Action::Select(Some(m.row)));
         }
     } else if let Some(h) = host_clicked {
         actions.push(Action::Pick(Pick::Host(h)));
+    }
+    let resp = if hand { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+    if let Some(tip) = tip {
+        resp.on_hover_text_at_pointer(tip);
     }
 }
 
@@ -294,7 +482,28 @@ mod tests {
         assert_eq!(tick_step(3600, 8), 600);
         assert_eq!(tick_step(10 * 86_400, 8), 2 * 86_400);
         assert_eq!(tick_step(400 * 86_400, 8), 91 * 86_400);
+        assert_eq!(tick_step(15 * 365 * 86_400, 8), 2 * 365 * 86_400);
         assert_eq!(tick_step(40 * 365 * 86_400, 4), 10 * 365 * 86_400);
         assert_eq!(tick_step(0, 0), 60);
+    }
+
+    #[test]
+    fn days_are_written_as_dates_and_years_fall_on_the_first_of_january() {
+        // three days: a date at each midnight, with no time
+        let days = ticks(0, 3 * 86_400, 8);
+        assert_eq!(days.iter().map(|t| t.1.as_str()).collect::<Vec<_>>(), ["1970-01-01", "1970-01-02", "1970-01-03", "1970-01-04"]);
+        assert_eq!(days[1].0, 86_400);
+        // seven years: the year alone, at the first instant of each
+        let from = year_start(2019).unwrap() + 150 * 86_400;
+        let to = year_start(2026).unwrap() + 150 * 86_400;
+        let years = ticks(from, to, 8);
+        assert_eq!(years.iter().map(|t| t.1.as_str()).collect::<Vec<_>>(), ["2020", "2021", "2022", "2023", "2024", "2025", "2026"]);
+        assert_eq!(years[0].0, year_start(2020).unwrap());
+        assert_eq!(year_of(years[6].0), 2026);
+        // forty years in four dates: every ten years
+        let decades = ticks(year_start(1985).unwrap(), year_start(2025).unwrap(), 4);
+        assert_eq!(decades.iter().map(|t| t.1.as_str()).collect::<Vec<_>>(), ["1990", "2000", "2010", "2020"]);
+        // a span with no width has its one date
+        assert_eq!(ticks(120, 120, 0).len(), 1);
     }
 }

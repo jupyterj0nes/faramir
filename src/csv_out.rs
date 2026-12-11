@@ -236,7 +236,32 @@ pub fn export_timeline(events: &[Event], verdicts: &[Verdict], marks: &Marks, ou
     if let Some(parent) = output_file.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let file = File::create(output_file)?;
+    // written beside the timeline and put in its place when whole: a run that is
+    // killed, or a disk that fills, leaves the timeline that was there (its verdicts
+    // and notes live only in it)
+    let beside = beside_of(output_file);
+    let written = write_rows(events, verdicts, marks, &beside).and_then(|()| std::fs::rename(&beside, output_file));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&beside);
+        return Err(e);
+    }
+
+    if !silent {
+        println!("✅ Timeline successfully saved to: {}", output_file.display());
+    }
+
+    Ok(())
+}
+
+/// The file a timeline is written to before it takes the place of `output_file`.
+fn beside_of(output_file: &Path) -> std::path::PathBuf {
+    let mut name = output_file.as_os_str().to_os_string();
+    name.push(".writing");
+    std::path::PathBuf::from(name)
+}
+
+fn write_rows(events: &[Event], verdicts: &[Verdict], marks: &Marks, to: &Path) -> std::io::Result<()> {
+    let file = File::create(to)?;
     let mut writer = BufWriter::new(file);
 
     writeln!(writer, "{HEADER}")?;
@@ -262,12 +287,31 @@ pub fn export_timeline(events: &[Event], verdicts: &[Verdict], marks: &Marks, ou
     }
     // (dropping the writer would lose a failed last write: a full disk, a share gone)
     writer.flush()?;
-
-    if !silent {
-        println!("✅ Timeline successfully saved to: {}", output_file.display());
-    }
-
     Ok(())
+}
+
+#[cfg(test)]
+mod whole_or_not_at_all_tests {
+    use super::*;
+
+    /// A timeline that cannot be written leaves the one that was there, and no
+    /// half-written file beside it.
+    #[test]
+    fn a_write_that_fails_leaves_the_timeline_that_was_there() {
+        let dir = std::env::temp_dir().join(format!("faramir-whole-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("t.csv");
+        std::fs::write(&out, "kept").unwrap();
+        // the place of the file beside it is taken by a folder: the write fails
+        std::fs::create_dir_all(beside_of(&out)).unwrap();
+        assert!(export_timeline(&[], &[], &Marks::default(), &out, true).is_err());
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "kept");
+        std::fs::remove_dir_all(beside_of(&out)).unwrap();
+        export_timeline(&[], &[], &Marks::default(), &out, true).unwrap();
+        assert!(std::fs::read_to_string(&out).unwrap().starts_with(HEADER));
+        assert!(!beside_of(&out).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]

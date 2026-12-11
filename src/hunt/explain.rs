@@ -85,12 +85,16 @@ fn rule_clause(clause: &str) -> Option<(String, String, String, String)> {
     Some((id.to_string(), level.to_string(), title.to_string(), attack.to_string()))
 }
 
-/// The `p=0.012` of the test's clause.
+/// The `p=0.012` of the test's clause, or its `p=4.16e-4`.
 fn p_of(clause: &str) -> Option<f64> {
     let at = clause.find("p=")?;
-    let digits: String = clause[at + 2..].chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
-    digits.trim_end_matches('.').parse().ok()
+    let digits: String = clause[at + 2..].chars().take_while(|c| c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '-' | '+')).collect();
+    digits.trim_end_matches(['.', 'e', 'E', '-', '+']).parse().ok()
 }
+
+/// What a p written as `0.000` is worth at least: it was under 0.0005 when the
+/// three decimals cut it.
+const POINTS_OF_A_P_CUT_TO_ZERO: u32 = 33;
 
 /// The score of a row from its columns: `artifact`, `hunt`, `hunt_score`, `hunt_why`.
 pub fn breakdown(artifact: &str, hunt: &str, score: &str, why: &str) -> Breakdown {
@@ -134,9 +138,28 @@ pub fn breakdown(artifact: &str, hunt: &str, score: &str, why: &str) -> Breakdow
         }
     }
     let rules_total: u32 = parts.iter().filter(|p| p.counted == Counted::Yes).map(|p| p.points).sum();
-    let expected = rules_total.max(test.as_ref().map_or(0, |t| t.points)).min(100);
-    // (the p of the clause is written with three decimals: a point of difference is the rounding)
-    let adds_up = if test.is_some() && test.as_ref().is_some_and(|t| t.points >= rules_total) { expected.abs_diff(score) <= 1 || test.as_ref().is_some_and(|t| t.p == 0.0) } else { expected == score };
+    // The score is the larger of the rules and the test. The p of the clause is
+    // rounded when it is written (`0.001` is anything from 0.0005 to 0.0015, and
+    // `0.000` anything under that), so where the score is above what the rules
+    // add, the test is what gave it: its points are read from the score.
+    let of_rules = rules_total.min(100);
+    if !vouched {
+        match test.as_mut() {
+            Some(t) if score > of_rules => t.points = score,
+            Some(t) if t.p == 0.0 => t.points = POINTS_OF_A_P_CUT_TO_ZERO.min(score),
+            // (the rules gave the score, so the test gave no more: what is over it is the rounding of the p)
+            Some(t) if t.points > score => t.points = score,
+            Some(_) => {}
+            // a timeline written before the test's clause was always said: no
+            // rule counts, so the points can only be the test's
+            None if of_rules == 0 && score > 0 && matches!(state.as_str(), "candidate" | "significant") => {
+                test = Some(Test { p: 10f64.powf(-(score as f64) / 10.0), points: score, clause: "tested (this timeline does not carry the clause of the test: its points are read from the score)".to_string() });
+            }
+            None => {}
+        }
+    }
+    let expected = of_rules.max(test.as_ref().map_or(0, |t| t.points)).min(100);
+    let adds_up = expected == score;
     Breakdown { state, score, parts, rules_total, test, words, adds_up }
 }
 
@@ -289,6 +312,56 @@ mod tests {
         let b = breakdown("windows:persistence:deleted:deleted_registry_persistence", "not_evaluated", "0", "rule H3014 (low): No longer present on the live system [T1070]; deleted, a value of no known key that names a file of an installed program");
         assert_eq!(b.parts[0].counted, Counted::No);
         assert!(b.adds_up);
+    }
+
+    /// The p of the clause is rounded where it is written: where the test
+    /// gave the score, its points are the score, in a timeline written with
+    /// three decimals too.
+    #[test]
+    fn a_p_that_was_rounded_still_explains_the_score() {
+        const SERVICE: &str = "windows:persistence:windows_service";
+        // as it is written now: one row in 2,401
+        let b = breakdown(SERVICE, "significant", "34", "rare among 2400 windows_service row(s) (p=4.16e-4, q=0.012): on 1 of 40 hosts");
+        let t = b.test.clone().unwrap();
+        assert!((t.p - 4.16e-4).abs() < 1e-9, "{}", t.p);
+        assert_eq!((t.points, b.adds_up), (34, true));
+        // as it was written before: `0.000` is not zero points
+        let b = breakdown(SERVICE, "significant", "34", "rare among 2400 windows_service row(s) (p=0.000, q=0.000): on 1 of 40 hosts");
+        assert_eq!((b.test.as_ref().unwrap().points, b.adds_up), (34, true));
+        assert!(b.conclusion().contains("the statistical test (34) says more than the rules (0)"), "{}", b.conclusion());
+        let b = breakdown(SERVICE, "significant", "34", "rule H3013 (low): Random-looking or tiny file name [T1036]; rare among 2400 windows_service row(s) (p=0.000, q=0.000): on 1 of 40 hosts");
+        assert_eq!((b.rules_total, b.test.as_ref().unwrap().points, b.adds_up), (20, 34, true));
+        // `0.001` is anything from 0.0005 to 0.0015: 28 to 33 points
+        for score in ["28", "32", "33"] {
+            let b = breakdown(SERVICE, "significant", score, "rare among 1500 windows_service row(s) (p=0.001, q=0.030): on 1 of 40 hosts");
+            assert!(b.adds_up && !b.text(SERVICE).contains("do not add up"), "{score}: {b:?}");
+        }
+        // where the rules gave the score, a `0.000` is at least 33 points and no more than the score
+        let b = breakdown(TASK, "candidate", "66", "rule H1027 (medium): Script run from a folder no program is installed in [T1059]; rule H1002 (medium): PowerShell with hidden window or policy bypass [T1059.001]; tested, not rare among 9000 scheduled_task row(s) (p=0.000)");
+        assert_eq!((b.rules_total, b.test.as_ref().unwrap().points, b.adds_up), (66, 33, true));
+    }
+
+    /// A timeline written before the test's clause was always said: with no
+    /// rule that counts, the points of a flagged row are the test's.
+    #[test]
+    fn a_candidate_written_without_the_clause_of_the_test_still_adds_up() {
+        let b = breakdown("windows:persistence:registry_run_key", "candidate", "5", "written after the baseline");
+        assert_eq!((b.test.as_ref().map(|t| t.points), b.adds_up), (Some(5), true));
+        let text = b.text("windows:persistence:registry_run_key");
+        assert!(text.contains("Statistical test: 5 point(s)") && !text.contains("do not add up") && !text.contains("did not judge this row"), "{text}");
+        // a candidate of no points has nothing to lay out
+        let none = breakdown("windows:persistence:registry_run_key", "candidate", "0", "deleted");
+        assert!(none.test.is_none() && none.adds_up);
+    }
+
+    /// `H3014` gave nothing on a loose value, whatever else fired on it.
+    #[test]
+    fn being_gone_is_not_counted_beside_another_rule_on_a_loose_value() {
+        let other = measured::points("H3008", Os::Windows);
+        let why = "rule H3008 (medium): Remote access tool [T1219]; rule H3014 (low): No longer present on the live system [T1070]; deleted, a value of no known key that names a file of an installed program";
+        let b = breakdown("windows:persistence:deleted:deleted_registry_persistence", "candidate", &other.to_string(), why);
+        assert_eq!(b.parts.iter().map(|p| p.counted.clone()).collect::<Vec<_>>(), vec![Counted::Yes, Counted::No]);
+        assert_eq!((b.rules_total, b.adds_up), (other, true));
     }
 
     #[test]

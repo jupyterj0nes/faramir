@@ -56,16 +56,17 @@ impl Run {
         let (tx, rx) = channel();
         let wake = Arc::new(wake);
 
+        let mut said = None;
         if let Some(err) = stderr {
             let (tx, wake) = (tx.clone(), wake.clone());
-            std::thread::spawn(move || {
+            said = Some(std::thread::spawn(move || {
                 for line in BufReader::new(err).lines().map_while(Result::ok) {
                     if !line.trim().is_empty() && tx.send(Msg::Said(line)).is_err() {
                         break;
                     }
                     wake();
                 }
-            });
+            }));
         }
         let waited = child.clone();
         std::thread::spawn(move || {
@@ -83,6 +84,10 @@ impl Run {
             }
             // the output is closed: the process is over, or about to be
             let code = waited.lock().ok().and_then(|mut c| c.take()).and_then(|mut c| c.wait().ok()).and_then(|s| s.code());
+            // what it said last is why it ended: it is read to its end before the end is told
+            if let Some(said) = said {
+                let _ = said.join();
+            }
             let _ = tx.send(Msg::Ended(code));
             wake();
         });

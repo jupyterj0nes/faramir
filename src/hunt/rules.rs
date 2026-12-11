@@ -294,7 +294,7 @@ const RUNNABLE_EXT: &[&str] = &[".exe", ".dll", ".bat", ".cmd", ".ps1", ".vbs", 
 /// to (`-o`, `>`), locks or logs, nor what it deletes.
 fn names_a_scratch_file(r: &Row) -> bool {
     let cmd = &r.command_lower;
-    if any(cmd, &[" del ", "rmdir ", " rd /s", "remove-item", "rm -f", "rm -rf", " erase "]) {
+    if any(cmd, &[" del ", "rmdir ", " rd /s", "remove-item", "rm -f", "rm -rf", " erase ", " -delete", "tmpreaper"]) {
         return false;
     }
     let mut before = "";
@@ -457,7 +457,7 @@ const REVERSE_SHELL: &[&str] = &[
 const OBFUSCATION: &[&str] = &[
     "base64 -d", "base64 --decode", "base64 -di", "| base64", "|base64", "xxd -r", "xxd -p -r", "openssl enc -d", "openssl base64 -d",
     "eval \"$(", "eval $(", "eval `", "eval(", "| sh -", "printf '\\x", "$'\\x", "frombase64string", " -encodedcommand", " -enc ",
-    "-e aaa", "-e jab", "-e sqb", "-e iab", "-e caa", "-e dqb", " -enco", "::decompress", "gzipstream", "deflatestream",
+    "-e aaa", "-e jab", "-e sqb", "-e iab", "-e caa", "-e dqb", "::decompress", "gzipstream", "deflatestream",
     "iex(", "invoke-expression", "[scriptblock]::create", "^p^o^w^e", "p^o^w", "c^m^d", "\"^\"", "\\x3", "chr(", "strreverse",
     "unescape(", "string.fromcharcode", "rot13", "tr 'a-za-z' 'n-za-mn-za-m'", "rev |", "| rev", "python -c \"exec(", "python3 -c \"exec(",
     "python -c 'exec(", "python3 -c 'exec(", "exec(base64", "exec(__import__('base64')", "exec(__import__(\"base64\")", "perl -e 'use mime::base64", "perl -mmime::base64",
@@ -499,7 +499,7 @@ const DEFENCE_TAMPERING: &[&str] = &[
     "systemctl mask auditd", "service auditd stop", "systemctl stop rsyslog", "systemctl disable rsyslog", "systemctl stop falco", "systemctl stop osqueryd",
     "systemctl stop wazuh", "systemctl stop clamav", "systemctl stop apparmor", "aa-teardown", "aa-disable", "killall -9 auditd", "pkill auditd", "pkill -9 auditd",
     "echo 0 > /proc/sys/kernel/yama", "kernel.yama.ptrace_scope=0", "sysctl -w kernel.yama", "chattr +i /etc/", "history -c", "histfile=/dev/null",
-    "unset histfile", "histsize=0", "set +o history", "> /var/log/", "rm -rf /var/log", "rm -f /var/log", "truncate -s 0 /var/log", "shred /var/log",
+    "unset histfile", "histsize=0", "set +o history", ": > /var/log/", "cat /dev/null > /var/log/", "cp /dev/null /var/log/", "rm -rf /var/log", "rm -f /var/log", "truncate -s 0 /var/log", "shred /var/log",
     "ln -sf /dev/null ~/.bash_history", "ln -sf /dev/null /root/.bash_history", "export histfile=", "lastlog -c", "utmpdump", "> /var/log/wtmp",
     "> /var/log/btmp", "> /var/log/lastlog", "> /var/log/auth.log", "> /var/log/secure", "journalctl --vacuum", "journalctl --rotate",
 ];
@@ -601,7 +601,7 @@ pub static RULES: &[Rule] = &[
         title: "Inline script payload or rundll32 script host",
         check: |r| {
             is_windows(r)
-                && (any(&r.command_lower, &["javascript:", "vbscript:", "about:"])
+                && (any(&r.command_lower, &["javascript:", "vbscript:"])
                     || (r.command_lower.contains("rundll32")
                         && any(
                             &r.command_lower,
@@ -1379,6 +1379,41 @@ mod tests {
             ..Default::default()
         };
         normalize(0, &e)
+    }
+
+    /// Writing the output of a job to a log is not clearing logs; emptying a log is.
+    #[test]
+    fn output_sent_to_a_log_is_not_tampering_and_a_log_emptied_is() {
+        const CRON: &str = "linux:cron:user_spool";
+        for cmd in ["User Cron 0 3 * * *: /usr/local/bin/backup.sh >> /var/log/backup.log 2>&1", "User Cron 0 3 * * *: /usr/local/bin/backup.sh > /var/log/backup.log", "User Cron 0 3 * * *: ls -l -p /srv > /var/log/listing"] {
+            assert!(!ids(CRON, cmd).contains(&"H3010"), "{cmd}: {:?}", ids(CRON, cmd));
+        }
+        for cmd in ["User Cron @reboot: cat /dev/null > /var/log/auth.log", "User Cron @reboot: : > /var/log/syslog", "User Cron @reboot: echo > /var/log/wtmp", "User Cron @reboot: truncate -s 0 /var/log/messages", "User Cron @reboot: rm -rf /var/log/audit"] {
+            assert!(ids(CRON, cmd).contains(&"H3010"), "{cmd}: {:?}", ids(CRON, cmd));
+        }
+    }
+
+    /// `-Encoding utf8` is how PowerShell is told to write a file, and
+    /// `about:blank` is a page: neither hides anything.
+    #[test]
+    fn an_encoding_of_a_file_and_a_blank_page_are_not_a_payload() {
+        const TASK: &str = "windows:persistence:scheduled_task";
+        const RUN: &str = "windows:persistence:registry_run_key";
+        let listing = r#"powershell -NoProfile -Command "Get-Service | Out-File C:\Logs\s.txt -Encoding utf8""#;
+        assert!(!ids(TASK, listing).contains(&"H3006"), "{:?}", ids(TASK, listing));
+        assert!(!ids(RUN, "iexplore.exe -k about:blank").contains(&"H1003"), "{:?}", ids(RUN, "iexplore.exe -k about:blank"));
+        // what they stood beside still fires
+        assert!(ids(RUN, "powershell -encodedcommand SQBFAFgAIAAoAE4AZQB3AC0A").contains(&"H3006"));
+        assert!(ids(RUN, r#"mshta vbscript:Execute("CreateObject(""WScript.Shell"").Run ""calc"":close")"#).contains(&"H1003"));
+    }
+
+    /// A job that deletes old files of a scratch folder does not run them.
+    #[test]
+    fn a_cleanup_of_a_scratch_folder_does_not_run_what_it_deletes() {
+        const CRON: &str = "linux:cron:user_spool";
+        for cmd in ["User Cron: find /tmp/ -type f -mtime +7 -delete", "User Cron: /usr/sbin/tmpreaper 7d /tmp/"] {
+            assert!(!ids(CRON, cmd).contains(&"H3017"), "{cmd}: {:?}", ids(CRON, cmd));
+        }
     }
 
     #[test]

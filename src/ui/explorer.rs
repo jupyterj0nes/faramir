@@ -174,26 +174,101 @@ fn state_ring(p: &Painter, c: Pos2, r: f32, counts: &[u32; 5], width: f32, alpha
     if total == 0 {
         return;
     }
+    let spans = ring_spans(counts, total);
     let mut from = 0.0f32;
     // what was flagged starts at the top
     for slot in [4usize, 3, 0, 1, 2] {
         if counts[slot] == 0 {
             continue;
         }
-        let span = std::f32::consts::TAU * counts[slot] as f32 / total as f32;
+        let span = spans[slot];
         let gap = if span > 0.2 { 0.03 } else { 0.0 };
         fx::arc(p, c, r, from + gap, from + span - gap, Stroke::new(width, tint(theme::STATE[slot], alpha)));
         from += span;
     }
 }
 
-/// What a host is, drawn small: the panes of a window, or the prompt of a shell.
+/// The arc of each state on the ring of a host. A flagged share too thin to
+/// be seen (three rows in two thousand) has an arc of a least size, and the
+/// others give way to it: a ring never hides that something was flagged.
+fn ring_spans(counts: &[u32; 5], total: u32) -> [f32; 5] {
+    const LEAST: f32 = 0.26;
+    let tau = std::f32::consts::TAU;
+    let mut spans = [0.0f32; 5];
+    for (slot, span) in spans.iter_mut().enumerate() {
+        *span = tau * counts[slot] as f32 / total.max(1) as f32;
+        if slot >= 3 && counts[slot] > 0 && *span < LEAST {
+            *span = LEAST;
+        }
+    }
+    let taken = spans[3] + spans[4];
+    let rest: f32 = spans[..3].iter().sum();
+    if rest > 0.0 {
+        let scale = (tau - taken).max(0.0) / rest;
+        for span in spans[..3].iter_mut() {
+            *span *= scale;
+        }
+    }
+    let all: f32 = spans.iter().sum();
+    if all > 0.0 {
+        for span in spans.iter_mut() {
+            *span *= tau / all;
+        }
+    }
+    spans
+}
+
+/// How far a point is from the line between two others.
+fn near_segment(q: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let ab = b - a;
+    let len = ab.length_sq();
+    let u = if len > 0.0 { ((q - a).dot(ab) / len).clamp(0.0, 1.0) } else { 0.0 };
+    (q - (a + ab * u)).length()
+}
+
+/// Facts written one after the other with a point between them, each in its
+/// colour; where the last one ends.
+fn facts(p: &Painter, mut at: Pos2, parts: &[(String, Color32)], size: f32) -> f32 {
+    for (n, (text, ink)) in parts.iter().enumerate() {
+        if n > 0 {
+            at.x = p.text(at + vec2(7.0, 0.0), Align2::LEFT_CENTER, "·", theme::font(size), theme::FAINT).right() + 7.0;
+        }
+        at.x = p.text(at, Align2::LEFT_CENTER, text, theme::font(size), *ink).right();
+    }
+    at.x
+}
+
+fn os_name(os: &str) -> &'static str {
+    match os {
+        "windows" => "Windows host",
+        "linux" => "Linux host",
+        _ => "host of an unknown system",
+    }
+}
+
+/// What each hunt result says of a row.
+fn hunt_meaning(slot: usize) -> &'static str {
+    match slot {
+        4 => "significant: flagged by the hunt at its highest level. Read these first.",
+        3 => "candidate: flagged by the hunt at a lower level. Read these after the significant ones.",
+        0 => "habitual: evaluated by the hunt and not flagged.",
+        1 => "baseline: written before the baseline date. Used as reference, not tested.",
+        _ => "not evaluated: the hunt had nothing to compare the row with.",
+    }
+}
+
+const LAND_TIP: &str = "The hosts of the rows shown, one circle each. Hosts with flagged rows are nearest the centre.";
+
+/// What a host is, drawn small: the panes of a window, the prompt of a shell,
+/// or a bare ring for a system that is neither.
 fn os_glyph(p: &Painter, c: Pos2, size: f32, os: &str, color: Color32) {
     if os == "linux" {
         let s = Stroke::new(1.6, color);
         p.line_segment([c + vec2(-size * 0.55, -size * 0.4), c + vec2(-size * 0.05, 0.0)], s);
         p.line_segment([c + vec2(-size * 0.05, 0.0), c + vec2(-size * 0.55, size * 0.4)], s);
         p.line_segment([c + vec2(size * 0.1, size * 0.42), c + vec2(size * 0.6, size * 0.42)], s);
+    } else if os != "windows" && !os.is_empty() {
+        p.circle_stroke(c, size * 0.4, Stroke::new(1.6, color));
     } else {
         let h = size * 0.46;
         for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
@@ -231,22 +306,28 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
 fn map(app: &mut App, p: &Painter, rect: Rect, resp: &egui::Response, actions: &mut Vec<Action>) {
     let cards = &app.explorer.cards;
     let n = cards.len();
-    p.text(rect.left_top() + vec2(22.0, 20.0), Align2::LEFT_CENTER, "T H E   L A N D", theme::display(13.0), theme::mix(theme::DIM, theme::GOLD, 0.7));
-    p.text(rect.left_top() + vec2(22.0, 40.0), Align2::LEFT_CENTER, format!("{n} host(s) · what the hunt flagged is at the heart · click one to see what persists on it"), theme::font(11.5), theme::FAINT);
+    let pointer = resp.hover_pos();
+    let title = p.text(rect.left_top() + vec2(22.0, 20.0), Align2::LEFT_CENTER, "T H E   L A N D", theme::display(13.0), theme::mix(theme::DIM, theme::GOLD, 0.7));
+    let sub = p.text(rect.left_top() + vec2(22.0, 40.0), Align2::LEFT_CENTER, format!("{n} {} · hosts with flagged rows are nearest the centre · click a host to see what persists on it", if n == 1 { "host" } else { "hosts" }), theme::font(11.5), theme::FAINT);
+    let on_title = pointer.is_some_and(|q| title.union(sub).expand(4.0).contains(q));
     if n == 0 {
-        p.text(rect.center(), Align2::CENTER_CENTER, "no host in the rows shown", theme::font(14.0), theme::DIM);
+        p.text(rect.center(), Align2::CENTER_CENTER, "No row passes the filter. Esc or the filter bar clears it.", theme::font(14.0), theme::DIM);
+        if on_title {
+            resp.clone().on_hover_text_at_pointer(LAND_TIP);
+        }
         return;
     }
     let grow = open_grow(app, 1.1);
     let field = Rect::from_min_max(rect.left_top() + vec2(70.0, 78.0), rect.right_bottom() - vec2(70.0, 58.0));
     let most = cards.iter().map(|c| c.total()).max().unwrap_or(1).max(1) as f32;
     let room = (field.width() * field.height() / n as f32).sqrt();
-    let big = (room * 0.23).clamp(6.0, 40.0);
+    let big = (room * 0.23).clamp(6.0, 64.0);
     // every host has its name while there is room for it; past that, the first ones
     let named = room > 96.0;
     let first = if room > 44.0 { 10 } else { 0 };
-    let pointer = resp.hover_pos();
-    let places: Vec<(Pos2, f32)> = spiral(n)
+    // two or three hosts stand in a row across the middle; more go round the spiral
+    let spots: Vec<(f32, f32)> = if (2..=3).contains(&n) { (0..n).map(|i| ((i as f32 - (n as f32 - 1.0) / 2.0) * 0.6, 0.0)).collect() } else { spiral(n) };
+    let places: Vec<(Pos2, f32)> = spots
         .into_iter()
         .enumerate()
         .map(|(i, (x, y))| {
@@ -255,20 +336,40 @@ fn map(app: &mut App, p: &Painter, rect: Rect, resp: &egui::Response, actions: &
             (c, big * (0.45 + 0.55 * (cards[i].total() as f32 / most).sqrt()))
         })
         .collect();
-    let over = pointer.and_then(|q| places.iter().enumerate().filter(|(_, (c, r))| (q - *c).length() < r + 8.0).min_by(|a, b| (q - a.1 .0).length().total_cmp(&(q - b.1 .0).length())).map(|(i, _)| i));
+    // a host is pointed at on its circle and, where its name is written, on its name
+    let over = pointer.and_then(|q| {
+        places
+            .iter()
+            .enumerate()
+            .filter(|(i, (c, r))| {
+                let d = q - *c;
+                d.length() < r + 8.0 || ((named || *i < first) && d.x.abs() < (r + 8.0).max(64.0) && d.y > 0.0 && d.y < r + 36.0)
+            })
+            .min_by(|a, b| (q - a.1 .0).length().total_cmp(&(q - b.1 .0).length()))
+            .map(|(i, _)| i)
+    });
+    let links = &app.explorer.links;
+    let on_link = match (over, pointer) {
+        (None, Some(q)) => links.iter().position(|&(a, b, _)| near_segment(q, places[a].0, places[b].0) < 5.0),
+        _ => None,
+    };
 
     // the same flagged entry on two hosts: a thread between them, with a light going along it
-    for (k, &(a, b, shared)) in app.explorer.links.iter().enumerate() {
+    for (k, &(a, b, shared)) in links.iter().enumerate() {
         let (from, to) = (places[a].0, places[b].0);
-        let lit = over == Some(a) || over == Some(b);
-        p.line_segment([from, to], Stroke::new(if lit { 1.8 } else { 1.0 }, tint(theme::EMBER, (if lit { 0.75 } else { 0.22 }) * grow)));
+        let lit = over == Some(a) || over == Some(b) || on_link == Some(k);
+        p.line_segment([from, to], Stroke::new(if lit { 2.4 } else { 1.4 }, tint(theme::EMBER, (if lit { 0.9 } else { 0.42 }) * grow)));
         if app.effects {
             let u = ((app.time * 0.35 + k as f64 * 0.37) % 1.0) as f32;
             let head = from + (to - from) * u;
             fx::streak(p, from + (to - from) * (u - 0.12).max(0.0), head, 2.0, tint(theme::AMBER, 0.8 * grow));
         }
-        if lit {
-            p.text(from + (to - from) * 0.5 + vec2(0.0, -9.0), Align2::CENTER_CENTER, format!("{shared} shared"), theme::font(10.5), theme::AMBER);
+        // how many they share is written on the thread while the threads are few
+        if lit || links.len() <= 8 {
+            let mid = from + (to - from) * 0.5 + vec2(0.0, -9.0);
+            let g = p.layout_no_wrap(format!("{shared} shared"), theme::font(10.5), theme::AMBER);
+            p.rect_filled(Rect::from_center_size(mid, g.size() + vec2(10.0, 4.0)), 6, tint(theme::BG_DEEP, 0.8 * grow));
+            p.text(mid, Align2::CENTER_CENTER, format!("{shared} shared"), theme::font(10.5), tint(theme::AMBER, (if lit { 1.0 } else { 0.75 }) * grow));
         }
     }
     for (i, card) in cards.iter().enumerate() {
@@ -288,71 +389,116 @@ fn map(app: &mut App, p: &Painter, rect: Rect, resp: &egui::Response, actions: &
             fx::glow_disc(p, c, r * 1.8, tint(theme::ACCENT, (0.04 + 0.03 * beat) * grow));
         }
         p.circle_filled(c, r, tint(if hot { theme::CARD_HI } else { theme::CARD }, 0.96 * grow));
-        state_ring(p, c, r, &card.counts, (r * 0.22).clamp(2.0, 6.0), grow);
+        state_ring(p, c, r, &card.counts, (r * 0.22).clamp(2.0, 8.0), grow);
+        if card.counts[4] > 0 {
+            // a host with something significant has a ring of ember that does not go out
+            p.circle_stroke(c, r + 3.5, Stroke::new(1.4, tint(theme::EMBER, 0.85 * grow)));
+        }
         if card.carved > 0 {
             // something of it came back from the raw bytes of its disk
             let turn = if app.effects { (app.time * 0.5 + i as f64) as f32 } else { 0.6 };
             for k in 0..3 {
                 let a = turn + k as f32 * std::f32::consts::TAU / 3.0;
-                fx::arc(p, c, r + 6.0, a, a + 1.2, Stroke::new(1.6, tint(theme::FROST, 0.85 * grow)));
+                fx::arc(p, c, r + 8.0, a, a + 1.2, Stroke::new(1.6, tint(theme::FROST, 0.85 * grow)));
             }
         }
         if r > 12.0 {
-            os_glyph(p, c, r * 0.62, card.os, tint(if flagged > 0 { theme::MOON } else { theme::DIM }, grow));
+            os_glyph(p, c, r * 0.78, card.os, tint(if flagged > 0 { theme::MOON } else { theme::DIM }, grow));
+        }
+        if card.counts[4] > 0 && r > 9.0 {
+            // how many significant rows it has, on its shoulder
+            let g = p.layout_no_wrap(thousands(card.counts[4] as u64), theme::font(9.5), theme::BG_DEEP);
+            let pill = Rect::from_center_size(c + vec2(r * 0.74, -r * 0.74), vec2((g.size().x + 9.0).max(15.0), 15.0));
+            p.rect_filled(pill, 7, tint(theme::EMBER, grow));
+            p.galley(pos2(pill.center().x - g.size().x / 2.0, pill.center().y - g.size().y / 2.0), g, theme::BG_DEEP);
         }
         if named || hot || i < first {
+            // what was flagged on it, each count in the colour of its hunt result
+            let mut parts: Vec<(String, Color32)> = Vec::new();
+            if named || hot {
+                if card.counts[4] > 0 {
+                    parts.push((format!("{} significant", thousands(card.counts[4] as u64)), tint(theme::EMBER, grow)));
+                }
+                if card.counts[3] > 0 {
+                    parts.push((format!("{} candidate", thousands(card.counts[3] as u64)), tint(theme::AMBER, grow)));
+                }
+            }
+            let wide: f32 = parts.iter().map(|(text, ink)| p.layout_no_wrap(text.clone(), theme::font(10.5), *ink).size().x).sum::<f32>() + 14.0 * parts.len().saturating_sub(1) as f32 + 4.0;
             if hot && !named {
                 // over its neighbours, on a ground of its own
                 let g = p.layout_no_wrap(card.name.clone(), theme::font(13.0), theme::TEXT);
-                p.rect_filled(Rect::from_center_size(c + vec2(0.0, r + 21.0), g.size() + vec2(22.0, 38.0)), 8, tint(theme::BG_DEEP, 0.92));
+                p.rect_filled(Rect::from_center_size(c + vec2(0.0, r + 21.0), vec2(g.size().x.max(wide) + 22.0, g.size().y + 38.0)), 8, tint(theme::BG_DEEP, 0.92));
             }
             p.text(c + vec2(0.0, r + 13.0), Align2::CENTER_CENTER, &card.name, theme::font(if hot { 13.0 } else { 11.5 }), tint(if flagged > 0 || hot { theme::TEXT } else { theme::DIM }, grow));
-            if flagged > 0 && (named || hot) {
-                p.text(c + vec2(0.0, r + 28.0), Align2::CENTER_CENTER, format!("{flagged} flagged"), theme::font(10.5), tint(color, grow));
+            if !parts.is_empty() {
+                facts(p, c + vec2(-wide / 2.0, r + 28.0), &parts, 10.5);
             }
         }
     }
     // what the colours are
     let mut x = rect.left() + 22.0;
     let y = rect.bottom() - 22.0;
+    // (each entry of the legend with the room it takes: what is pointed at is explained)
+    let mut legend: Vec<(Rect, String)> = Vec::new();
     for slot in [4usize, 3, 0, 1, 2] {
         p.circle_filled(pos2(x + 4.0, y), 4.0, theme::STATE[slot]);
-        let drawn = p.text(pos2(x + 13.0, y), Align2::LEFT_CENTER, theme::state_label(slot), theme::font(10.5), theme::FAINT);
+        let drawn = p.text(pos2(x + 13.0, y), Align2::LEFT_CENTER, theme::state_label(slot), theme::font(10.5), theme::DIM);
+        legend.push((Rect::from_min_max(pos2(x - 4.0, y - 10.0), pos2(drawn.right() + 6.0, y + 10.0)), format!("{}\nOn the map: the share of a host's ring in this colour.", hunt_meaning(slot))));
         x = drawn.right() + 16.0;
     }
-    if !app.explorer.links.is_empty() {
-        p.line_segment([pos2(x, y), pos2(x + 22.0, y)], Stroke::new(1.2, tint(theme::EMBER, 0.6)));
-        x = p.text(pos2(x + 28.0, y), Align2::LEFT_CENTER, "the same flagged entry on both hosts", theme::font(10.5), theme::FAINT).right() + 16.0;
+    if !links.is_empty() {
+        p.line_segment([pos2(x, y), pos2(x + 22.0, y)], Stroke::new(1.4, tint(theme::EMBER, 0.8)));
+        let drawn = p.text(pos2(x + 28.0, y), Align2::LEFT_CENTER, "the same flagged entry on both hosts", theme::font(10.5), theme::DIM);
+        legend.push((Rect::from_min_max(pos2(x - 4.0, y - 10.0), pos2(drawn.right() + 6.0, y + 10.0)), "A line joins two hosts that have the same flagged entry: the same technique and the same command.\nThe number on the line is how many such entries they share.".to_string()));
+        x = drawn.right() + 16.0;
     }
     if cards.iter().any(|c| c.carved > 0) {
         fx::arc(p, pos2(x + 6.0, y), 6.0, 0.4, 2.6, Stroke::new(1.6, theme::FROST));
-        p.text(pos2(x + 18.0, y), Align2::LEFT_CENTER, "has entries carved from raw bytes", theme::font(10.5), theme::FAINT);
+        let drawn = p.text(pos2(x + 18.0, y), Align2::LEFT_CENTER, "has entries carved from raw bytes", theme::font(10.5), theme::DIM);
+        legend.push((Rect::from_min_max(pos2(x - 4.0, y - 10.0), pos2(drawn.right() + 6.0, y + 10.0)), "Turning arcs round a host: some of its entries are not in its file system any more. They were carved from the raw bytes of its disk.".to_string()));
     }
-    if let Some(i) = over {
+    let tip: Option<String> = if let Some(i) = over {
         let card = &cards[i];
-        let text = format!(
-            "{}\n{} row(s) · {} significant · {} candidate{}{}",
-            card.name,
-            thousands(card.total() as u64),
-            card.counts[4],
-            card.counts[3],
-            if card.top_score > 0 { format!(" · highest score {}", card.top_score) } else { String::new() },
-            if card.carved > 0 { format!("\n{} carved from the raw bytes of its disk", card.carved) } else { String::new() }
-        );
+        let shares: Vec<&str> = links.iter().filter_map(|&(a, b, _)| if a == i { Some(b) } else if b == i { Some(a) } else { None }).map(|other| cards[other].name.as_str()).collect();
+        let mut text = format!("{}\n{}\n{} row(s) · {} significant · {} candidate", card.name, os_name(card.os), thousands(card.total() as u64), thousands(card.counts[4] as u64), thousands(card.counts[3] as u64));
+        if card.top_score > 0 {
+            text.push_str(&format!(" · highest score {}", card.top_score));
+        }
+        if card.carved > 0 {
+            text.push_str(&format!("\n{} carved from the raw bytes of its disk", thousands(card.carved as u64)));
+        }
+        if !shares.is_empty() {
+            let more = shares.len().saturating_sub(6);
+            text.push_str(&format!("\nShares flagged entries with: {}{}", shares[..shares.len().min(6)].join(", "), if more > 0 { format!(" and {more} more") } else { String::new() }));
+        }
+        text.push_str("\nRing: its rows by hunt result. A bigger circle has more rows.\nClick: open this host.");
         if resp.clicked() {
             actions.push(Action::OpenHost(Some(card.name.clone())));
         }
+        Some(text)
+    } else if let Some(k) = on_link {
+        let (a, b, shared) = links[k];
+        Some(format!("{} and {} have {} flagged entr{} in common: the same technique and the same command on both.\nClick either host to read them.", cards[a].name, cards[b].name, shared, if shared == 1 { "y" } else { "ies" }))
+    } else if let Some(q) = pointer {
+        legend.iter().find(|(room, _)| room.contains(q)).map(|(_, text)| text.clone()).or(on_title.then(|| LAND_TIP.to_string()))
+    } else {
+        None
+    };
+    if let Some(text) = tip {
         resp.clone().on_hover_text_at_pointer(text);
     }
 }
 
-/// A button drawn as the others of the view are.
-fn back_button(ui: &Ui, p: &Painter, rect: Rect, id: &str, text: &str) -> bool {
+/// A button drawn as the others of the view are; what it does is said to
+/// whoever points at it.
+fn back_button(ui: &Ui, p: &Painter, rect: Rect, id: &str, text: &str, tip: &str) -> bool {
     let r = ui.interact(rect, ui.scope_id().with(id), Sense::click());
-    p.rect_filled(rect, 8, tint(theme::CARD_HI, if r.hovered() { 1.0 } else { 0.8 }));
+    p.rect_filled(rect, 8, tint(theme::CARD_HI, if r.hovered() { 1.0 } else { 0.95 }));
     p.rect_stroke(rect, 8, Stroke::new(1.0, if r.hovered() { tint(theme::ACCENT, 0.7) } else { theme::BORDER }), egui::StrokeKind::Inside);
-    p.text(rect.center(), Align2::CENTER_CENTER, text, theme::font(12.0), theme::SILVER);
-    r.clicked()
+    p.text(rect.center(), Align2::CENTER_CENTER, text, theme::font(12.0), if r.hovered() { theme::TEXT } else { theme::SILVER });
+    let clicked = r.clicked();
+    r.on_hover_text(tip);
+    clicked
 }
 
 /// The score of a row as a pill, or the point of its state when it has none.
@@ -380,8 +526,34 @@ fn command_text(p: &Painter, room: Rect, text: &str, size: f32, color: Color32) 
     }
 }
 
+/// What pointing at an entry says of it: its command, what the hunt said, how
+/// it was found, when, whose it is, why, and what a click does.
 fn row_tip(r: &data::Row) -> String {
-    format!("{}\n\n{}  ·  {}{}\n{}", r.cols[col::COMMAND], theme::state_label(data::state_slot(r.hunt)), r.when(19), if r.score > 0 { format!("  ·  score {}", r.score) } else { String::new() }, r.cols[col::WHY])
+    let mut text = String::new();
+    let command = r.cols[col::COMMAND].trim();
+    if !command.is_empty() {
+        text.push_str(command);
+        text.push_str("\n\n");
+    }
+    text.push_str(&format!("hunt: {}", theme::state_label(data::state_slot(r.hunt))));
+    if r.score > 0 {
+        text.push_str(&format!(" · score {}", r.score));
+    }
+    let state = r.cols[col::STATE].trim();
+    if !state.is_empty() {
+        text.push_str(&format!("  ·  found: {}", state.replace('_', " ")));
+    }
+    text.push_str(&format!("  ·  {}{}", r.when(19), if r.time.is_some() { " UTC" } else { "" }));
+    if !r.user().trim().is_empty() {
+        text.push_str(&format!("  ·  user {}", r.user().trim()));
+    }
+    let why = r.cols[col::WHY].trim();
+    if !why.is_empty() {
+        text.push('\n');
+        text.push_str(why);
+    }
+    text.push_str("\nClick: open this row in the Timeline.");
+    text
 }
 
 /// One host: a tile a technique, and on each tile what persists there, written
@@ -413,22 +585,85 @@ fn one(app: &mut App, ui: &mut Ui, p: &Painter, rect: Rect, host: &str, actions:
     if app.effects {
         fx::arc(p, c, 27.0, (app.time * 0.8) as f32, (app.time * 0.8) as f32 + 1.1, Stroke::new(1.2, tint(theme::MOON, 0.55)));
     }
-    os_glyph(p, c, 11.0, card.os, theme::MOON);
-    p.text(head.left_top() + vec2(84.0, 23.0), Align2::LEFT_CENTER, card.name.chars().flat_map(|ch| [ch.to_ascii_uppercase(), ' ']).collect::<String>().trim_end(), theme::display(15.0), theme::MOON);
-    let what = match focus {
-        Some(f) => format!("{} · {} entr{} · a line clicked opens its row · Esc: all the techniques", branches[f].technique, branches[f].counts.iter().sum::<u32>(), if branches[f].counts.iter().sum::<u32>() == 1 { "y" } else { "ies" }),
-        None => format!("{} entries in {} technique(s) · {} significant · {} candidate · left and right arrows: the next host · Esc: the map", thousands(card.total() as u64), branches.len(), card.counts[4], card.counts[3]),
-    };
-    p.with_clip_rect(head).text(head.left_top() + vec2(84.0, 44.0), Align2::LEFT_CENTER, what, theme::font(11.5), theme::FAINT);
+    os_glyph(p, c, 15.0, card.os, theme::MOON);
+    ui.interact(Rect::from_center_size(c, vec2(58.0, 58.0)), ui.scope_id().with("explorer_head_ring"), Sense::hover()).on_hover_text(format!(
+        "{}\nThe ring: its {} row(s) by hunt result.\n{} significant · {} candidate · {} habitual · {} baseline · {} not evaluated",
+        os_name(card.os),
+        thousands(card.total() as u64),
+        thousands(card.counts[4] as u64),
+        thousands(card.counts[3] as u64),
+        thousands(card.counts[0] as u64),
+        thousands(card.counts[1] as u64),
+        thousands(card.counts[2] as u64)
+    ));
+
+    // the ways out, on the right: the map, the hosts on either side, the techniques
+    let several = app.explorer.cards.len() > 1;
     let hosts = Rect::from_min_size(pos2(head.right() - 118.0, head.top() + 20.0), vec2(100.0, 26.0));
-    if back_button(ui, p, hosts, "explorer_back", "‹  All hosts") {
+    let mut left = hosts.left();
+    if back_button(ui, p, hosts, "explorer_back", "‹  All hosts", "Back to the map of every host.") {
         app.explorer.branch = None;
         actions.push(Action::OpenHost(None));
     }
-    if focus.is_some() && back_button(ui, p, Rect::from_min_size(pos2(hosts.left() - 148.0, hosts.top()), vec2(138.0, 26.0)), "explorer_techniques", "‹  All techniques") {
-        app.explorer.branch = None;
-        app.explorer.since = app.time;
+    if several {
+        let next = Rect::from_min_size(pos2(left - 38.0, hosts.top()), vec2(28.0, 26.0));
+        let prev = Rect::from_min_size(pos2(next.left() - 32.0, hosts.top()), vec2(28.0, 26.0));
+        if back_button(ui, p, prev, "explorer_prev", "‹", "The previous host (left arrow).") {
+            actions.push(Action::HostStep(-1));
+        }
+        if back_button(ui, p, next, "explorer_next", "›", "The next host (right arrow).") {
+            actions.push(Action::HostStep(1));
+        }
+        left = prev.left();
     }
+    if focus.is_some() {
+        let techniques = Rect::from_min_size(pos2(left - 148.0, hosts.top()), vec2(138.0, 26.0));
+        if back_button(ui, p, techniques, "explorer_techniques", "‹  All techniques", "Back to every technique of this host (Esc).") {
+            app.explorer.branch = None;
+            app.explorer.since = app.time;
+        }
+        left = techniques.left();
+    }
+
+    // its name as it is written, and what it has; never under the buttons
+    let room = Rect::from_min_max(pos2(head.left() + 84.0, head.top()), pos2((left - 14.0).max(head.left() + 84.0), head.bottom()));
+    let tp = p.with_clip_rect(room);
+    tp.text(head.left_top() + vec2(84.0, 11.0), Align2::LEFT_CENTER, "H O S T", theme::display(8.5), theme::mix(theme::DIM, theme::GOLD, 0.7));
+    let name = tp.text(head.left_top() + vec2(84.0, 29.0), Align2::LEFT_CENTER, &card.name, theme::font(20.0), if focus.is_some() { theme::SILVER } else { theme::MOON });
+    let parts: Vec<(String, Color32)> = match focus {
+        Some(f) => {
+            // where one is: the host, then the technique opened
+            let arrow = tp.text(pos2(name.right() + 10.0, name.center().y), Align2::LEFT_CENTER, "›", theme::font(18.0), theme::FAINT);
+            tp.text(pos2(arrow.right() + 10.0, name.center().y), Align2::LEFT_CENTER, &branches[f].technique, theme::font(18.0), theme::TEXT);
+            let entries = branches[f].counts.iter().sum::<u32>();
+            vec![
+                (format!("{} entr{}", thousands(entries as u64), if entries == 1 { "y" } else { "ies" }), theme::DIM),
+                ("flagged entries first, highest score first".to_string(), theme::FAINT),
+                ("click a line to open its row in the Timeline".to_string(), theme::FAINT),
+                ("Esc: every technique".to_string(), theme::FAINT),
+            ]
+        }
+        None => {
+            let mut parts = vec![
+                (format!("{} entries in {} {}", thousands(card.total() as u64), branches.len(), if branches.len() == 1 { "technique" } else { "techniques" }), theme::DIM),
+                (format!("{} significant", thousands(card.counts[4] as u64)), if card.counts[4] > 0 { theme::EMBER } else { theme::FAINT }),
+                (format!("{} candidate", thousands(card.counts[3] as u64)), if card.counts[3] > 0 { theme::AMBER } else { theme::FAINT }),
+            ];
+            if card.carved > 0 {
+                parts.push((format!("{} carved", thousands(card.carved as u64)), theme::FROST));
+            }
+            if several {
+                parts.push(("left and right arrows: the next host".to_string(), theme::FAINT));
+            }
+            parts.push(("Esc: the map".to_string(), theme::FAINT));
+            parts
+        }
+    };
+    facts(&tp, head.left_top() + vec2(84.0, 51.0), &parts, 11.5);
+    ui.interact(room, ui.scope_id().with("explorer_head_text"), Sense::hover()).on_hover_text(match focus {
+        Some(f) => format!("{} › {}\nEvery entry of this technique on this host. The order is fixed: flagged entries first, highest score first.", card.name, branches[f].technique),
+        None => format!("{}\n{}\nA tile for each technique that persists on it. Tiles with flagged entries come first.", card.name, os_name(card.os)),
+    });
 
     let body = Rect::from_min_max(pos2(rect.left() + 14.0, head.bottom() + 2.0), rect.right_bottom() - vec2(8.0, 10.0));
     let mut open: Option<String> = None;
@@ -477,7 +712,7 @@ fn tiles(app: &App, ui: &mut Ui, branches: &[Branch], grow: f32, actions: &mut V
             let color = if b.counts[4] > 0 { theme::EMBER } else if flagged > 0 { theme::AMBER } else { theme::MOSS };
             if b.counts[4] > 0 {
                 let beat = if app.effects { fx::pulse(app.time + i as f64 * 0.4, 2.6) } else { 0.5 };
-                fx::halo(p, tile, 12, color, (0.25 + 0.3 * beat) * appear);
+                fx::halo(p, tile, 12, color, (0.42 + 0.3 * beat) * appear);
             }
             fx::card(p, tile, tint(theme::CARD, 0.94 * appear), if flagged > 0 { tint(color, 0.55 * appear) } else { theme::BORDER_SOFT });
             // its name, how many it has, and of what state
@@ -487,7 +722,9 @@ fn tiles(app: &App, ui: &mut Ui, branches: &[Branch], grow: f32, actions: &mut V
                 p.rect_filled(head.shrink(3.0), 9, tint(theme::ACCENT, 0.09));
             }
             fx::diamond(p, tile.left_top() + vec2(17.0, 19.0), 3.0, tint(if flagged > 0 { color } else { theme::GOLD }, 0.9 * appear));
-            let count = p.text(tile.right_top() + vec2(-14.0, 19.0), Align2::RIGHT_CENTER, thousands(total(b) as u64), theme::font(12.0), tint(theme::DIM, appear));
+            // (the mark of a thing that opens, as on "+ N more")
+            let go = p.text(tile.right_top() + vec2(-12.0, 18.0), Align2::RIGHT_CENTER, "›", theme::font(15.0), if head_r.hovered() { theme::ACCENT } else { tint(theme::DIM, appear) });
+            let count = p.text(pos2(go.left() - 7.0, tile.top() + 19.0), Align2::RIGHT_CENTER, thousands(total(b) as u64), theme::font(12.0), tint(theme::DIM, appear));
             let mut name_right = count.left() - 10.0;
             let carved = b.rows.iter().filter(|&&row| theme::is_carved(&app.timeline.rows[row as usize].cols[col::STATE])).count();
             if carved > 0 {
@@ -496,7 +733,9 @@ fn tiles(app: &App, ui: &mut Ui, branches: &[Branch], grow: f32, actions: &mut V
             if flagged > 0 {
                 name_right = p.text(pos2(name_right, tile.top() + 19.0), Align2::RIGHT_CENTER, format!("{flagged} flagged"), theme::font(11.0), tint(color, appear)).left() - 10.0;
             }
-            p.with_clip_rect(Rect::from_min_max(tile.left_top(), pos2(name_right, tile.bottom()))).text(tile.left_top() + vec2(28.0, 19.0), Align2::LEFT_CENTER, b.technique.to_uppercase(), theme::display(11.5), tint(if flagged > 0 { theme::TEXT } else { theme::mix(theme::DIM, theme::GOLD, 0.6) }, appear));
+            // (a name with a figure in it is written in the plain letter: the figures of the other one read badly)
+            let letter = if b.technique.chars().any(|ch| ch.is_ascii_digit()) { theme::font(11.5) } else { theme::display(11.5) };
+            p.with_clip_rect(Rect::from_min_max(tile.left_top(), pos2(name_right, tile.bottom()))).text(tile.left_top() + vec2(28.0, 19.0), Align2::LEFT_CENTER, b.technique.to_uppercase(), letter, tint(if flagged > 0 { theme::TEXT } else { theme::mix(theme::DIM, theme::GOLD, 0.6) }, appear));
             let bar = Rect::from_min_max(tile.left_top() + vec2(14.0, 37.0), tile.right_top() + vec2(-14.0, 40.0));
             let all: u32 = b.counts.iter().sum::<u32>().max(1);
             let mut x = bar.left();
@@ -508,7 +747,18 @@ fn tiles(app: &App, ui: &mut Ui, branches: &[Branch], grow: f32, actions: &mut V
                 }
             }
             let mut opens = head_r.clicked();
-            head_r.on_hover_text(format!("{}: every one of its {} entr{}, as a list", b.technique, total(b), if total(b) == 1 { "y" } else { "ies" }));
+            head_r.on_hover_text(format!(
+                "{}\n{} entr{}: {} significant · {} candidate · {} habitual · {} baseline · {} not evaluated{}\nThe thin bar shows those shares.\nClick: list every entry.",
+                b.technique,
+                thousands(total(b) as u64),
+                if total(b) == 1 { "y" } else { "ies" },
+                thousands(b.counts[4] as u64),
+                thousands(b.counts[3] as u64),
+                thousands(b.counts[0] as u64),
+                thousands(b.counts[1] as u64),
+                thousands(b.counts[2] as u64),
+                if carved > 0 { format!("\n{carved} carved from the raw bytes of the disk") } else { String::new() }
+            ));
             // what persists there, written out
             for (k, &row) in b.rows.iter().take(lines[i]).enumerate() {
                 let line = Rect::from_min_size(tile.left_top() + vec2(8.0, 48.0 + LINE * k as f32), vec2(tile_w - 16.0, LINE - 2.0));
@@ -543,6 +793,7 @@ fn tiles(app: &App, ui: &mut Ui, branches: &[Branch], grow: f32, actions: &mut V
                 let more_r = ui.interact(more, ui.scope_id().with(("tile_more", i)), Sense::click());
                 p.text(more.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, format!("+ {} more  ›", thousands((total(b) - lines[i]) as u64)), theme::font(11.0), if more_r.hovered() { theme::ACCENT } else { tint(theme::FAINT, appear) });
                 opens |= more_r.clicked();
+                more_r.on_hover_text(format!("The tile shows the first {} of {}.\nClick: list all {} entries of {}.", lines[i], thousands(total(b) as u64), thousands(total(b) as u64), b.technique));
             }
             if opens {
                 *open = Some(b.technique.clone());
@@ -558,14 +809,26 @@ fn list(app: &App, ui: &mut Ui, b: &Branch, actions: &mut Vec<Action>) {
     let columns = [("SCORE", 54.0f32), ("HUNT", 104.0), ("STATE", 96.0), ("TIME (UTC)", 152.0), ("USER", 112.0)];
     let (head, _) = ui.allocate_exact_size(vec2(ui.available_width() - 8.0, 26.0), Sense::hover());
     ui.painter().rect_filled(head, 7, tint(theme::CARD, 0.9));
+    // what each column is, said to whoever points at its name
+    const ORDER: &str = "The order is fixed: flagged entries first, highest score first.";
+    let tips = [
+        "The score the hunt gave the entry, up to 100. A dot in place of a number: the entry has no score.",
+        "The hunt result: significant, candidate, habitual, baseline or not evaluated.",
+        "How the entry was found: live, deleted, carved, logged or in a previous version.",
+        "The date of the entry, in UTC.",
+        "The user the entry runs as, or the one who owns it.",
+    ];
     let mut x = head.left() + 14.0;
-    for (name, width) in columns {
+    for (n, (name, width)) in columns.into_iter().enumerate() {
         ui.painter().text(pos2(x, head.center().y), Align2::LEFT_CENTER, name, theme::font(10.5), theme::DIM);
+        ui.interact(Rect::from_min_max(pos2(x - 4.0, head.top()), pos2(x + width - 6.0, head.bottom())), ui.scope_id().with(("explorer_column", n)), Sense::hover()).on_hover_text(format!("{}\n{ORDER}", tips[n]));
         x += width;
     }
-    ui.painter().text(pos2(x, head.center().y), Align2::LEFT_CENTER, "COMMAND", theme::font(10.5), theme::DIM);
+    let command = ui.painter().text(pos2(x, head.center().y), Align2::LEFT_CENTER, "COMMAND", theme::font(10.5), theme::DIM);
+    ui.interact(Rect::from_min_max(pos2(x - 4.0, head.top()), pos2(command.right() + 10.0, head.bottom())), ui.scope_id().with("explorer_column_command"), Sense::hover()).on_hover_text(format!("What the entry runs. A path too long for its room shows its end, where the name of the file is.\n{ORDER}"));
     if b.more > 0 {
-        ui.painter().text(head.right_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, format!("the first {} · {} more are in the timeline", b.rows.len(), b.more), theme::font(10.5), theme::FAINT);
+        let limit = ui.painter().text(head.right_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, format!("showing the first {} · {} more in the Timeline", thousands(b.rows.len() as u64), thousands(b.more as u64)), theme::font(10.5), theme::DIM);
+        ui.interact(limit.expand(4.0), ui.scope_id().with("explorer_limit"), Sense::hover()).on_hover_text(format!("This list stops at {} entries. The Timeline has every one of them: filter it by this host and this technique.", thousands(b.rows.len() as u64)));
     }
     ui.spacing_mut().item_spacing.y = 2.0;
     egui::ScrollArea::vertical().id_salt("explorer_list").auto_shrink([false, false]).show_rows(ui, ROW, b.rows.len(), |ui, range| {

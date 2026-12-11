@@ -22,7 +22,7 @@ Faramir is the Rust successor of [Boromir](https://github.com/Alexgpsec/Persiste
 ## From the evidence to the persistence
 
 1. **The evidence, as it comes.** A disk image (E01, raw, VMDK, VHD/VHDX, QCOW2), a triage package (KAPE, Velociraptor, Cortex XDR, CyLR, UAC), a mounted volume or a single hive. Faramir finds the volumes, takes out the registry hives and the Linux configuration it needs, and rebuilds dirty hives from their transaction logs. [Supported evidence →](docs/evidence.md)
-2. **Every place persistence hides.** 71 Windows techniques, each read from the hive it lives in, and the Linux ones: cron and `at`, systemd and SysV init, shell profiles, the scripts run at login and when a network comes up, SSH, sudoers, PAM, polkit, udev, kernel modules, git hooks, what an initramfs runs. WMI subscriptions and BITS jobs are read from their own files. [Detected techniques →](docs/techniques.md)
+2. **Every place persistence hides.** 73 Windows techniques, each read from the hive it lives in, and the Linux ones: cron and `at`, systemd and SysV init, shell profiles, the scripts run at login and when a network comes up, SSH, sudoers, PAM, polkit, udev, kernel modules, git hooks, what an initramfs runs. WMI subscriptions and BITS jobs are read from their own files. [Detected techniques →](docs/techniques.md)
 3. **What was deleted, too.** Keys and values recovered from freed hive cells, what a Volume Shadow Copy still has, tasks and Startup entries from the `$MFT` and the change journal, the services and tasks the event logs saw installed, and with `--carve` the hives and log chunks no file system points to any more. [How it works →](docs/how-it-works.md)
 4. **It says what to look at.** Every row gets a state: a catalogue of what known-bad persistence looks like, and a statistical test that asks how unusual the entry is among the hosts of the case. No rules to write; the only date it asks for is when the investigation starts. [Hunting →](docs/hunting.md)
 5. **A window to read the case in.** Charts, a chronicle of every host over time, a map of the hosts where each one opens into everything that persists on it, and the table. Your verdicts and notes go into the timeline, and a row opens in agentc00pr and back. [The window →](docs/window.md)
@@ -161,7 +161,7 @@ The four become one figure, compared with the reference rows: 13 points if one r
 
 **Reading the number.** 0 to 21: like any other. 22 to 47: one strong rule. 48 to 73: two rules that read different facts. 74 and up: three or more. The decision stays yours, in `verdict`.
 
-**No black box.** `faramir --case X --why ROW`, or **why this score** beside any row in the window, lays out the number of that row: each rule with the points it added, the ones that count once, the test, the total. `--rules` lists every rule with what it is worth, and `--rule H1002=off` or `--rule H1027=high` turns one off or gives it another level for your case. [Usage →](docs/usage.md#why-a-row-has-its-score)
+**No black box.** `faramir --case X --why ROW`, or **Why this score?** beside any row in the window, lays out the number of that row: each rule with the points it added, the ones that count once, the test, the total. `--rules` lists every rule with what it is worth, and `--rule H1002=off` or `--rule H1027=high` turns one off or gives it another level for your case. [Usage →](docs/usage.md#why-a-row-has-its-score)
 
 **The window and the command line do the same.** What you do with a case in the window (narrow the rows, mark them, keep notes and views, read the figures) has its option: `--rows --filter hunt=significant`, `--mark 12 --verdict suspicious`, `--notes`, `--view`, `--summary`, `--export`. [Usage →](docs/usage.md#working-a-case-from-the-command-line)
 
@@ -193,7 +193,7 @@ What is known to be missing or imperfect, and what it means for the rows you get
 
 - [Boromir](https://github.com/Alexgpsec/Persistence_Boromir), the idea of Faramir and its first Rust port ([Alexgpsec/faramir](https://github.com/Alexgpsec/faramir)): [@Alexgpsec](https://github.com/Alexgpsec) (Alejandro Gamboa)
 - Boromir co-author, evidence ingestion, Linux suite, timeline format, hive recovery and the readers ported from masstin: [@jupyterj0nes](https://github.com/jupyterj0nes) (Toño Díaz)
-- Dirty-hive test vector from [nt_hive2](https://codeberg.org/janstarke/nt_hive2), the registry parser Faramir is built on
+- Dirty-hive test vector from [nt_hive2](https://crates.io/crates/nt_hive2), the registry parser Faramir is built on
 - Windows 7 dirty-hive test vector from [yarp](https://github.com/msuhanov/yarp)
 - The titles of the window are set in [Cinzel](https://github.com/NDISCOVER/Cinzel) by Natanael Gama, under the SIL Open Font License 1.1 ([`resources/fonts/OFL.txt`](resources/fonts/OFL.txt))
 

@@ -34,10 +34,14 @@ fn clipped(ui: &Ui, clip: Rect, pos: egui::Pos2, align: Align2, s: &str, font: e
 
 /// A name and its value on a line: the name in a column of its own, the value
 /// in what is left of the width, wrapping there.
-fn fact(ui: &mut Ui, name: &str, name_width: f32, value: impl FnOnce(&mut Ui)) {
+/// `hint` is what the name says when the pointer rests on it (nothing when empty).
+fn fact(ui: &mut Ui, name: &str, hint: &str, name_width: f32, value: impl FnOnce(&mut Ui)) {
     ui.horizontal_top(|ui| {
-        let (spot, _) = ui.allocate_exact_size(vec2(name_width, 17.0), Sense::hover());
-        ui.painter().text(spot.left_center(), Align2::LEFT_CENTER, name, theme::font(11.0), theme::FAINT);
+        let (spot, resp) = ui.allocate_exact_size(vec2(name_width, 17.0), Sense::hover());
+        ui.painter().text(spot.left_center(), Align2::LEFT_CENTER, name, theme::font(11.0), theme::DIM);
+        if !hint.is_empty() {
+            resp.on_hover_text(hint);
+        }
         ui.vertical(|ui| {
             ui.set_max_width(ui.available_width().max(60.0));
             value(ui);
@@ -45,8 +49,49 @@ fn fact(ui: &mut Ui, name: &str, name_width: f32, value: impl FnOnce(&mut Ui)) {
     });
 }
 
+/// A count and its noun, the noun in the plural when the count is not one: `1 row`, `6,565 rows`.
+fn plural(n: u64, noun: &str) -> String {
+    format!("{} {}{}", thousands(n), noun, if n == 1 { "" } else { "s" })
+}
+
+/// The `s` of a plural, for a noun that is not at the end of what is counted: `2 pieces of evidence`.
+fn ending(n: u64) -> &'static str {
+    if n == 1 {
+        ""
+    } else {
+        "s"
+    }
+}
+
+/// A text as it is drawn on one line: the control characters a command line can
+/// carry (a tab, a line feed, an escape) as spaces, so none of them breaks the line.
+fn printable(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.chars().any(char::is_control) {
+        std::borrow::Cow::Owned(text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect())
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
+/// What the hunt says of a row, explained: the text of the hover of a state, by its name.
+fn state_tip(state: &str) -> &'static str {
+    match state {
+        "significant" => "Significant: the strongest flag of the hunt. A high-level rule fired, or the statistical test passed its bar. Read these rows first.",
+        "candidate" => "Candidate: flagged by the hunt, but below the bar for significant. Read after the significant rows.",
+        "habitual" => "Habitual: the hunt compared this entry and found it usual. Not flagged.",
+        "baseline" => "Baseline: written before the baseline date. It is part of the reference and is not judged.",
+        "not evaluated" => "Not evaluated: the hunt had nothing to compare this row with, so it gave no state.",
+        _ => "No hunt state: this timeline was written with the hunt off.",
+    }
+}
+
 /// The button of what the window is waiting for the analyst to do.
 pub(super) fn primary(ui: &mut Ui, text: &str, time: f64, alive: bool) -> bool {
+    primary_r(ui, text, time, alive).clicked()
+}
+
+/// The same button, as its response: for a text on hover.
+pub(super) fn primary_r(ui: &mut Ui, text: &str, time: f64, alive: bool) -> egui::Response {
     let galley = ui.painter().layout_no_wrap(text.to_string(), theme::font(13.5), theme::BG_DEEP);
     let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 34.0, 32.0), Sense::click());
     let p = ui.painter();
@@ -60,7 +105,7 @@ pub(super) fn primary(ui: &mut Ui, text: &str, time: f64, alive: bool) -> bool {
         fx::sweep(p, rect.shrink2(vec2(7.0, 2.0)), time, 3.4, tint(Color32::WHITE, 0.20));
     }
     p.galley(rect.center() - galley.size() / 2.0, galley, theme::BG_DEEP);
-    resp.clicked()
+    resp
 }
 
 pub(super) fn ghost(ui: &mut Ui, text: &str) -> egui::Response {
@@ -68,7 +113,13 @@ pub(super) fn ghost(ui: &mut Ui, text: &str) -> egui::Response {
 }
 
 /// A chip that is on or off.
+#[allow(dead_code)] // every chip of this file says what it does on hover now, through `chip_r`
 fn chip(ui: &mut Ui, text: &str, on: bool, color: Color32) -> bool {
+    chip_r(ui, text, on, color).clicked()
+}
+
+/// The same chip, as its response: for a text on hover.
+pub(super) fn chip_r(ui: &mut Ui, text: &str, on: bool, color: Color32) -> egui::Response {
     let galley = ui.painter().layout_no_wrap(text.to_string(), theme::font(12.0), theme::TEXT);
     let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 28.0, 26.0), Sense::click());
     let p = ui.painter();
@@ -76,7 +127,7 @@ fn chip(ui: &mut Ui, text: &str, on: bool, color: Color32) -> bool {
     p.rect_stroke(rect, 13, Stroke::new(1.0, if on { color } else { theme::BORDER }), egui::StrokeKind::Inside);
     p.circle_filled(pos2(rect.left() + 11.0, rect.center().y), 3.5, if on { color } else { tint(color, 0.55) });
     p.galley_with_override_text_color(pos2(rect.left() + 19.0, rect.center().y - galley.size().y / 2.0), galley, if on { theme::TEXT } else { theme::DIM });
-    resp.clicked()
+    resp
 }
 
 // ───────────────────────────── the bar at the top ─────────────────────────────
@@ -85,15 +136,21 @@ const THIS_MACHINE_HINT: &str = "Reads the persistence of this computer as it is
 const REMOVE_HINT: &str = "Removes this entry from this computer. You are asked first, and a backup is saved so it can be put back.";
 const PRESENT_HINT: &str = "The rows told one by one, for somebody who has not seen them: when each entry runs, where it is set and what it runs, what the technique is and how it is configured, and what this host has. It tells the rows shown when they are a choice (up to 200), and what the hunt flagged otherwise. F5 starts it, the arrows go through it, Esc leaves.";
 
+const ANALYSE_HINT: &str = "Reads the pieces of evidence that are new, then hunts the rows of the whole case again and writes the timeline. A new case asks for its options first.";
+const ADD_FILES_HINT: &str = "Choose evidence files to add: disk images (E01, VMDK, VHDX, QCOW2, raw) or triage packages (zip, tar).";
+const ADD_FOLDER_HINT: &str = "Choose a folder to add as evidence: a mounted volume, or a triage that was extracted.";
+const OPEN_CASE_HINT: &str = "Open another case (Ctrl+O).";
+const ROW_KEYS: &str = "Click: open the details of the row. Right click: copy, filter or mark.";
+
 const AGENT_HINT: &str = "On to agentc00pr, the case workbench of the family: this timeline into a case of it, next to what the other tools say of the same evidence. A row is taken there from its detail, the rows shown from the bar over the table.";
 
 pub(super) fn header(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
-    egui::Panel::top("header").exact_size(62.0).resizable(false).show_separator_line(false).frame(egui::Frame::new().fill(tint(theme::BG_DEEP, 0.62)).inner_margin(egui::Margin::symmetric(16, 10))).show(ui, |ui| {
+    egui::Panel::top("header").exact_size(62.0).resizable(false).show_separator_line(false).frame(egui::Frame::new().fill(tint(theme::BG_DEEP, 0.88)).inner_margin(egui::Margin::symmetric(16, 10))).show(ui, |ui| {
         let bar = ui.max_rect().expand2(vec2(16.0, 10.0));
         // a line of light under the bar
         let line = Rect::from_min_max(pos2(bar.left(), bar.bottom() - 1.0), bar.right_bottom());
         ui.painter().rect_filled(line, 0, tint(theme::BORDER, 0.9));
-        fx::flourish(&ui.painter().with_clip_rect(bar.expand(8.0)), line.center(), 150.0, theme::GOLD);
+        fx::flourish(&ui.painter().with_clip_rect(bar.expand(8.0)), line.center() - vec2(0.0, 5.0), 150.0, theme::GOLD);
         if app.effects || app.busy() {
             fx::sweep(ui.painter(), line.expand2(vec2(0.0, 0.5)), app.time, if app.busy() { 1.6 } else { 7.0 }, if app.busy() { theme::ACCENT } else { tint(theme::ACCENT, 0.7) });
         }
@@ -106,14 +163,14 @@ pub(super) fn header(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.add_space(2.0);
-                ui.label(RichText::new("F A R A M I R").font(theme::display(17.0)).color(theme::MOON));
-                let sub = match (&app.case_path, app.loose.as_slice()) {
-                    (Some(p), _) => p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
-                    (None, [one]) => one.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
-                    (None, [_, ..]) => format!("{} timelines, no case", app.loose.len()),
-                    _ => "persistence hunting".to_string(),
+                ui.label(RichText::new("F A R A M I R").font(theme::display(17.0)).color(theme::MOON)).on_hover_text("Faramir finds what persists on Windows and Linux hosts and flags the entries worth reading. Click the emblem for the version and the keys (F1).");
+                let (sub, sub_tip) = match (&app.case_path, app.loose.as_slice()) {
+                    (Some(p), _) => (p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(), format!("The case that is open: {}", p.display())),
+                    (None, [one]) => (one.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(), format!("A timeline opened without a case: {}", one.display())),
+                    (None, [_, ..]) => (format!("{} timelines, no case", app.loose.len()), "Several timelines opened together, without a case. Their files are listed on the left.".to_string()),
+                    _ => ("persistence hunting".to_string(), "No case is open yet. Drop evidence on the window to start one.".to_string()),
                 };
-                ui.label(RichText::new(sub).font(theme::font(11.5)).color(if app.case_path.is_some() || !app.loose.is_empty() { theme::ACCENT } else { theme::DIM }));
+                ui.label(RichText::new(sub).font(theme::font(11.5)).color(if app.case_path.is_some() || !app.loose.is_empty() { theme::ACCENT } else { theme::DIM })).on_hover_text(sub_tip);
             });
             ui.add_space(26.0);
             if !app.timeline.rows.is_empty() {
@@ -134,10 +191,10 @@ pub(super) fn header(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                     ui.painter().galley_with_override_text_color(rect.center() - galley.size() / 2.0, galley, if on { theme::TEXT } else { theme::DIM });
                     let clicked = resp.clicked();
                     resp.on_hover_text(match view {
-                        View::Overview => "The case in charts (key 1)",
-                        View::Chronicle => "The rows over time, a lane a host (key 2)",
-                        View::Explorer => "The hosts as a map, and what persists on each (key 3)",
-                        View::Timeline => "The rows, one by one (key 4)",
+                        View::Overview => "Overview: the case in figures and charts. A click on a chart filters the rows. Key 1.",
+                        View::Chronicle => "Chronicle: the rows over time, one lane per host. Key 2.",
+                        View::Explorer => "Explorer: the hosts as a map, each opening into what persists on it. Key 3.",
+                        View::Timeline => "Timeline: the rows in a table, one entry per line. The number is how many rows the current filters show. Key 4.",
                     });
                     if clicked {
                         actions.push(Action::Show(view));
@@ -156,7 +213,7 @@ pub(super) fn header(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                     p.circle_filled(pos2(rect.left() + 12.0, rect.center().y), 3.5, theme::EMBER);
                     fx::glow_disc(p, pos2(rect.left() + 12.0, rect.center().y), 9.0, tint(theme::EMBER, 0.25 * beat));
                     p.galley(pos2(rect.left() + 21.0, rect.center().y - galley.size().y / 2.0), galley, theme::EMBER);
-                    if resp.on_hover_text("Show only what the hunt flagged, highest score first. N goes to the next one.").clicked() {
+                    if resp.on_hover_text("Rows the hunt flagged: significant plus candidate. Click: show only these in the Timeline, highest score first. The N key goes to the next flagged row.").clicked() {
                         actions.push(Action::ApplyView(Box::new(data::builtin_views().remove(1))));
                         actions.push(Action::Show(View::Timeline));
                     }
@@ -167,20 +224,21 @@ pub(super) fn header(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                     if ghost(ui, "Stop").on_hover_text("End the run. The case stays as it was before it.").clicked() {
                         actions.push(Action::Stop);
                     }
-                    let (r, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
+                    let (r, spin) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
                     fx::spinner(ui.painter(), r.center(), 9.0, app.time, theme::ACCENT);
+                    spin.on_hover_text("A run is in progress.");
                     match &app.run_waiting {
                         Some(why) => ui.label(RichText::new(why).color(theme::AMBER)).on_hover_text("The run goes on by itself when the machine has room again. Nothing is lost by waiting."),
-                        None => ui.label(RichText::new(&app.run_phase).color(theme::DIM)),
+                        None => ui.label(RichText::new(&app.run_phase).color(theme::DIM)).on_hover_text("What the run is doing now."),
                     };
                 } else if app.case_path.is_some() {
-                    if !app.queued.is_empty() && primary(ui, &format!("Analyse {} new", app.queued.len()), app.time, app.effects) {
+                    if !app.queued.is_empty() && primary_r(ui, &format!("Analyse {} new", app.queued.len()), app.time, app.effects).on_hover_text(ANALYSE_HINT).clicked() {
                         actions.push(if app.case.is_none() { Action::OpenOptions } else { Action::Analyse });
                     }
                     if !app.timeline.rows.is_empty() && ghost(ui, "Present").on_hover_text(PRESENT_HINT).clicked() {
                         actions.push(Action::Present);
                     }
-                    if ghost(ui, "Options").on_hover_text("The date the investigation starts from, carving, clean hosts, the rate of false alarms.").clicked() {
+                    if ghost(ui, "Options").on_hover_text("How the case is hunted: the baseline date, carving, clean hosts to compare with, the rate of false alarms and the rules.").clicked() {
                         actions.push(Action::OpenOptions);
                     }
                     if app.case.is_some() {
@@ -196,7 +254,7 @@ pub(super) fn header(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                     if app.case.is_some() && !app.timeline.rows.is_empty() && ghost(ui, "agentc00pr").on_hover_text(AGENT_HINT).clicked() {
                         actions.push(Action::OpenAgent);
                     }
-                    if ghost(ui, "Open case").clicked() {
+                    if ghost(ui, "Open a case…").on_hover_text(OPEN_CASE_HINT).clicked() {
                         actions.push(Action::OpenCaseDialog);
                     }
                 } else if !app.loose.is_empty() {
@@ -206,7 +264,7 @@ pub(super) fn header(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                     if ghost(ui, "agentc00pr").on_hover_text(AGENT_HINT).clicked() {
                         actions.push(Action::OpenAgent);
                     }
-                    if ghost(ui, "Open case").clicked() {
+                    if ghost(ui, "Open a case…").on_hover_text(OPEN_CASE_HINT).clicked() {
                         actions.push(Action::OpenCaseDialog);
                     }
                 }
@@ -223,22 +281,27 @@ pub(super) fn status(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                 (Some(c), false) => {
                     let last = c.last_run.as_ref();
                     format!(
-                        "{} piece(s) of evidence · {} host(s) · {} row(s) · last run {} ({} s, faramir {})",
+                        "{} piece{} of evidence · {} · {} · last run {} ({} s, faramir {})",
                         c.evidence.len(),
-                        last.map(|l| l.hosts).unwrap_or(0),
-                        thousands(app.timeline.rows.len() as u64),
+                        ending(c.evidence.len() as u64),
+                        plural(last.map(|l| l.hosts).unwrap_or(0) as u64, "host"),
+                        plural(app.timeline.rows.len() as u64, "row"),
                         last.map(|l| l.when.as_str()).unwrap_or("never"),
                         last.map(|l| l.seconds).unwrap_or(0.0),
                         last.map(|l| l.faramir.as_str()).unwrap_or("?")
                     )
                 }
-                _ if !app.loose.is_empty() => format!("{} timeline(s) opened without a case · {} row(s) · a mark is written to the file its row came from", app.loose.len(), thousands(app.timeline.rows.len() as u64)),
+                _ if !app.loose.is_empty() => format!("{} opened without a case · {} · a mark is written to the file its row came from", plural(app.loose.len() as u64, "timeline"), plural(app.timeline.rows.len() as u64, "row")),
                 _ if app.case_path.is_some() => "a new case: not analysed yet".to_string(),
                 _ => "no case open".to_string(),
             };
-            ui.label(RichText::new(text).font(theme::font(11.5)).color(theme::DIM));
+            ui.label(RichText::new(text).font(theme::font(11.5)).color(theme::DIM)).on_hover_text(if app.busy() {
+                "What the run is doing now, and the seconds since it started."
+            } else {
+                "What is open: the evidence, hosts and rows of the case, and when it was last analysed, in how long and by which version of faramir."
+            });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new(format!("faramir {} · drawn by {}", env!("CARGO_PKG_VERSION"), app.renderer)).font(theme::font(11.0)).color(theme::FAINT));
+                ui.label(RichText::new(format!("faramir {} · drawn by {}", env!("CARGO_PKG_VERSION"), app.renderer)).font(theme::font(11.0)).color(theme::FAINT)).on_hover_text("The version of faramir, and the graphics backend that draws this window.");
                 let effects = ui.add(egui::Label::new(RichText::new(if app.effects { "motion on" } else { "motion off" }).font(theme::font(11.0)).color(if app.effects { theme::ACCENT } else { theme::FAINT })).sense(Sense::click()));
                 let dot = effects.rect.left_center() - vec2(8.0, 0.0);
                 if app.effects {
@@ -287,9 +350,9 @@ pub(super) fn evidence(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
     egui::Panel::left("evidence").exact_size(312.0).resizable(false).show_separator_line(false).frame(egui::Frame::new().fill(tint(theme::PANEL, 0.74)).inner_margin(egui::Margin { left: 14, right: 12, top: 14, bottom: 10 })).show(ui, |ui| {
         let count = app.case.as_ref().map(|c| c.evidence.len()).unwrap_or(0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("EVIDENCE").font(theme::font(11.0)).color(theme::DIM));
+            ui.label(RichText::new("EVIDENCE").font(theme::font(11.0)).color(theme::DIM)).on_hover_text("The pieces of evidence of the case: disk images, triage packages, folders. Rest the pointer on one for its path and what the run said of it.");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new(format!("{} in the case{}", count, if app.queued.is_empty() { String::new() } else { format!(" · {} new", app.queued.len()) })).font(theme::font(11.0)).color(theme::FAINT));
+                ui.label(RichText::new(format!("{} in the case{}", count, if app.queued.is_empty() { String::new() } else { format!(" · {} new", app.queued.len()) })).font(theme::font(11.0)).color(theme::FAINT)).on_hover_text("Pieces already in the case, and pieces added that have not been read yet (new). Analyse reads the new ones.");
             });
         });
         ui.add_space(4.0);
@@ -310,13 +373,13 @@ pub(super) fn evidence(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                 let (color, line) = match (live, ev) {
                     (Some(Live::Reading(_)), _) => (theme::ACCENT, "reading…".to_string()),
                     (Some(Live::Waiting), _) => (theme::STEEL, "waiting for a worker".to_string()),
-                    (Some(Live::Done(rows)), _) => (theme::ACCENT, format!("{} row(s) read", thousands(*rows))),
+                    (Some(Live::Done(rows)), _) => (theme::ACCENT, format!("{} read", plural(*rows, "row"))),
                     (Some(Live::Failed), _) => (theme::EMBER, "could not be read".to_string()),
                     (None, Some(e)) if e.status == Status::Failed => (theme::EMBER, format!("failed · {}", e.diagnostics.iter().find(|d| d.severity == "error").map(|d| d.code.as_str()).unwrap_or("see the diagnostics"))),
                     (None, Some(e)) if e.status == Status::Pending => (theme::AMBER, "in the case, not read yet".to_string()),
                     (None, Some(e)) => (
                         if e.errors() > 0 { theme::AMBER } else { theme::MOSS },
-                        format!("{} row(s) · {}{}", thousands(e.rows.len() as u64), if e.hosts.is_empty() { "no host".to_string() } else { e.hosts.join(", ") }, if e.carved { " · carved" } else { "" }),
+                        format!("{} · {}{}", plural(e.rows.len() as u64, "row"), if e.hosts.is_empty() { "no host".to_string() } else { e.hosts.join(", ") }, if e.carved { " · carved" } else { "" }),
                     ),
                     (None, None) => (theme::AMBER, "new · not read yet".to_string()),
                 };
@@ -394,29 +457,35 @@ pub(super) fn evidence(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
 }
 
 /// The height the box where evidence is dropped takes at the foot of the left panel.
-const DROP_H: f32 = 108.0;
+const DROP_H: f32 = 140.0;
 
 /// Where evidence is dropped: a box with a border that marches, lit while a file is held over
 /// the window, and the two buttons that ask for the same with a dialog.
 fn drop_box(app: &App, ui: &mut Ui, actions: &mut Vec<Action>, height: f32, what: &str) {
     ui.add_space(8.0);
-    let (zone, _) = ui.allocate_exact_size(vec2(ui.available_width(), height - 8.0), Sense::hover());
+    let (zone, zone_resp) = ui.allocate_exact_size(vec2(ui.available_width(), height - 8.0), Sense::hover());
+    zone_resp.on_hover_text("Drop disk images, triage packages or folders here, or anywhere on the window. They are added to the list as new and read when you press Analyse.");
     let hovering = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
     let p = ui.painter();
     p.rect_filled(zone, 12, tint(theme::ACCENT, if hovering { 0.14 } else { 0.035 }));
     fx::marching_border(p, zone.shrink(1.5), if app.effects || hovering { app.time } else { 0.0 }, tint(theme::ACCENT, if hovering { 1.0 } else { 0.45 }), 1.4);
     label(ui, zone.center_top() + vec2(0.0, 22.0), Align2::CENTER_CENTER, "Drop evidence here", 13.5, theme::TEXT);
     label(ui, zone.center_top() + vec2(0.0, 41.0), Align2::CENTER_CENTER, what, 11.0, theme::DIM);
-    let buttons = Rect::from_center_size(zone.center_bottom() - vec2(0.0, 24.0), vec2(zone.width() - 24.0, 28.0));
-    ui.scope_builder(egui::UiBuilder::new().max_rect(buttons).layout(Layout::left_to_right(Align::Center)), |ui| {
-        let third = (buttons.width() - 16.0) / 3.0;
-        if ui.add_sized([third, 26.0], egui::Button::new(RichText::new("Add files…").color(theme::SILVER)).corner_radius(8)).clicked() {
+    // two lines of buttons, so that none of their names is cut in a panel this narrow
+    let first = Rect::from_center_size(zone.center_bottom() - vec2(0.0, 56.0), vec2(zone.width() - 24.0, 28.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(first).layout(Layout::left_to_right(Align::Center)), |ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let half = (first.width() - 8.0) / 2.0;
+        if ui.add_sized([half, 26.0], egui::Button::new(RichText::new("Add files…").color(theme::SILVER)).corner_radius(8)).on_hover_text(ADD_FILES_HINT).clicked() {
             actions.push(Action::AddFilesDialog);
         }
-        if ui.add_sized([third, 26.0], egui::Button::new(RichText::new("Add a folder…").color(theme::SILVER)).corner_radius(8)).clicked() {
+        if ui.add_sized([half, 26.0], egui::Button::new(RichText::new("Add a folder…").color(theme::SILVER)).corner_radius(8)).on_hover_text(ADD_FOLDER_HINT).clicked() {
             actions.push(Action::AddFolderDialog);
         }
-        if ui.add_sized([third, 26.0], egui::Button::new(RichText::new("This computer").color(theme::SILVER)).corner_radius(8)).on_hover_text(THIS_MACHINE_HINT).clicked() {
+    });
+    let second = Rect::from_center_size(zone.center_bottom() - vec2(0.0, 24.0), vec2(zone.width() - 24.0, 28.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(second).layout(Layout::left_to_right(Align::Center)), |ui| {
+        if ui.add_sized([second.width(), 26.0], egui::Button::new(RichText::new("This computer").color(theme::SILVER)).corner_radius(8)).on_hover_text(THIS_MACHINE_HINT).clicked() {
             actions.push(Action::ThisMachine);
         }
     });
@@ -427,9 +496,9 @@ fn drop_box(app: &App, ui: &mut Ui, actions: &mut Vec<Action>, height: f32, what
 pub(super) fn timelines(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
     egui::Panel::left("timelines").exact_size(312.0).resizable(false).show_separator_line(false).frame(egui::Frame::new().fill(tint(theme::PANEL, 0.74)).inner_margin(egui::Margin { left: 14, right: 12, top: 14, bottom: 10 })).show(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("TIMELINES").font(theme::font(11.0)).color(theme::DIM));
+            ui.label(RichText::new("TIMELINES").font(theme::font(11.0)).color(theme::DIM)).on_hover_text("The timeline files that are open: CSV files faramir wrote. Rest the pointer on one for its path.");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new("no case").font(theme::font(11.0)).color(theme::FAINT));
+                ui.label(RichText::new("no case").font(theme::font(11.0)).color(theme::FAINT)).on_hover_text("These timelines were opened without a case: a verdict or a note is written to the file its row came from. Views are kept only in a case.");
             });
         });
         ui.add_space(4.0);
@@ -449,7 +518,7 @@ pub(super) fn timelines(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                 kind_glyph(ui, pos2(body.left() + 26.0, body.center().y), &path_text, false, tint(theme::MOSS, 0.9));
                 let text_clip = Rect::from_min_max(pos2(body.left() + 48.0, body.top()), pos2(body.right() - 10.0, body.bottom()));
                 clipped(ui, text_clip, pos2(text_clip.left(), body.top() + 17.0), Align2::LEFT_CENTER, &name, theme::font(13.0), theme::TEXT);
-                clipped(ui, text_clip, pos2(text_clip.left(), body.top() + 36.0), Align2::LEFT_CENTER, &format!("{} row(s) · marks are written to it", thousands(rows as u64)), theme::font(11.0), tint(theme::MOSS, 0.95));
+                clipped(ui, text_clip, pos2(text_clip.left(), body.top() + 36.0), Align2::LEFT_CENTER, &format!("{} · marks are written to it", plural(rows as u64, "row")), theme::font(11.0), tint(theme::MOSS, 0.95));
                 resp.on_hover_text(path_text);
             }
         });
@@ -475,19 +544,21 @@ pub(super) fn welcome(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
     p.text(zone.center_top() + vec2(0.0, 262.0), Align2::CENTER_CENTER, "Drop evidence to start a case", theme::display(25.0), theme::MOON);
     label(ui, zone.center_top() + vec2(0.0, 294.0), Align2::CENTER_CENTER, "Disk images (E01, VMDK, VHDX, QCOW2, raw), triage packages (zip, tar), mounted volumes and folders.", 13.0, theme::DIM);
     label(ui, zone.center_top() + vec2(0.0, 314.0), Align2::CENTER_CENTER, "Faramir reads what persists on each host and tells you which entries are worth your time.", 13.0, theme::DIM);
-    let row = Rect::from_center_size(zone.center_bottom() - vec2(0.0, 70.0), vec2(620.0, 36.0));
+    label(ui, zone.center_top() + vec2(0.0, 352.0), Align2::CENTER_CENTER, "1  Add evidence   ·   2  Choose how it is hunted (the defaults are fine)   ·   3  Read what was flagged", 12.0, theme::GOLD);
+    // (the width of the four buttons with their gaps, so that the row sits in the middle)
+    let row = Rect::from_center_size(zone.center_bottom() - vec2(0.0, 74.0), vec2(470.0, 36.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)), |ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
-        if primary(ui, "Add files…", app.time, app.effects) {
+        if primary_r(ui, "Add files…", app.time, app.effects).on_hover_text(ADD_FILES_HINT).clicked() {
             actions.push(Action::AddFilesDialog);
         }
-        if ghost(ui, "Add a folder…").clicked() {
+        if ghost(ui, "Add a folder…").on_hover_text(ADD_FOLDER_HINT).clicked() {
             actions.push(Action::AddFolderDialog);
         }
         if ghost(ui, "This computer").on_hover_text(THIS_MACHINE_HINT).clicked() {
             actions.push(Action::ThisMachine);
         }
-        if ghost(ui, "Open a case…").clicked() {
+        if ghost(ui, "Open a case…").on_hover_text("Open a case saved before (Ctrl+O).").clicked() {
             actions.push(Action::OpenCaseDialog);
         }
     });
@@ -531,7 +602,7 @@ pub(super) fn waiting(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
     }
     mark(app, ui.painter(), c - vec2(0.0, 84.0), 120.0, 0.9);
     let (title, sub) = if !app.queued.is_empty() {
-        (format!("{} piece(s) of evidence ready", app.queued.len()), "Analyse reads them, hunts the rows of the whole case and writes the timeline.")
+        (format!("{} piece{} of evidence ready", app.queued.len(), ending(app.queued.len() as u64)), "Analyse reads them, hunts the rows of the whole case and writes the timeline.")
     } else if app.case.is_some() {
         ("The case has no rows".to_string(), "Its evidence gave nothing that persists, or could not be read: see each piece on the left.")
     } else {
@@ -542,7 +613,7 @@ pub(super) fn waiting(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
     if !app.queued.is_empty() {
         let row = Rect::from_center_size(c + vec2(0.0, 84.0), vec2(170.0, 36.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)), |ui| {
-            if primary(ui, &format!("Analyse {} new", app.queued.len()), app.time, app.effects) {
+            if primary_r(ui, &format!("Analyse {} new", app.queued.len()), app.time, app.effects).on_hover_text(ANALYSE_HINT).clicked() {
                 actions.push(if app.case.is_none() { Action::OpenOptions } else { Action::Analyse });
             }
         });
@@ -555,7 +626,9 @@ pub(super) fn filter_bar(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 7.0;
         let before = app.filter.text.clone();
-        let search = ui.add(egui::TextEdit::singleline(&mut app.filter.text).hint_text("Search all…  (Ctrl+F)").desired_width(200.0));
+        let search = ui
+            .add(egui::TextEdit::singleline(&mut app.filter.text).hint_text(RichText::new("Search host, user, command…  (Ctrl+F)").color(theme::FAINT)).desired_width(230.0))
+            .on_hover_text("Keeps only the rows that hold the words typed. Looks in host, artifact (the technique), user, process, command, source, why, verdict and notes. Time and state are not searched: use their column headers. Ctrl+F puts the cursor here.");
         if std::mem::take(&mut app.focus_search) {
             search.request_focus();
         }
@@ -576,24 +649,26 @@ pub(super) fn filter_bar(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) 
             if n == 0 {
                 continue;
             }
-            if chip(ui, &format!("{} {}", theme::state_label(slot), thousands(n as u64)), app.filter.states[slot], theme::STATE[slot]) {
+            let name = theme::state_label(slot);
+            let tip = format!("{}\n\n{} in the timeline. Click: show only these. Click again to undo.", state_tip(name), plural(n as u64, "row"));
+            if chip_r(ui, &format!("{} {}", name, thousands(n as u64)), app.filter.states[slot], theme::STATE[slot]).on_hover_text(tip).clicked() {
                 actions.push(Action::Pick(Pick::State(slot)));
             }
         }
         let marked = app.timeline.marked;
-        if marked > 0 && chip(ui, &format!("marked {marked}"), app.filter.marked, theme::VIOLET) {
+        if marked > 0 && chip_r(ui, &format!("marked {marked}"), app.filter.marked, theme::VIOLET).on_hover_text(format!("Rows you gave a verdict or notes: {marked}. Click: show only these. Click again to undo.")).clicked() {
             actions.push(Action::Pick(Pick::Marked));
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if (!app.filter.is_empty() || !app.named.is_empty()) && ghost(ui, "Clear").clicked() {
+            if (!app.filter.is_empty() || !app.named.is_empty()) && ghost(ui, "Clear").on_hover_text("Remove every filter and the search text, and show all the rows. Same as Esc with no row open.").clicked() {
                 actions.push(Action::ClearFilter);
             }
             // the rows shown, when they are a choice and not the whole timeline
             let some = !app.shown.is_empty() && app.shown.len() < app.timeline.rows.len() && app.shown.len() <= super::agent::MOST_ROWS;
-            if some && ghost(ui, "in agentc00pr").on_hover_text(format!("The {} row(s) shown, in agentc00pr's window: the case this timeline is in, on them alone, next to what the other tools say of the same hosts. Offered for up to {} rows.", app.shown.len(), super::agent::MOST_ROWS)).clicked() {
+            if some && ghost(ui, "in agentc00pr").on_hover_text(format!("The {} shown, in agentc00pr's window: the case this timeline is in, on them alone, next to what the other tools say of the same hosts. Offered for up to {} rows.", plural(app.shown.len() as u64, "row"), super::agent::MOST_ROWS)).clicked() {
                 actions.push(Action::ToAgent(app.shown.clone()));
             }
-            if app.view == View::Timeline && chip(ui, "highest score first", app.by_score, theme::EMBER) {
+            if app.view == View::Timeline && chip_r(ui, "highest score first", app.by_score, theme::EMBER).on_hover_text("On: the rows are sorted by score, highest first. Off: sorted by time. Click to switch.").clicked() {
                 actions.push(Action::ToggleOrder);
             }
             views_menu(app, ui, actions);
@@ -602,7 +677,7 @@ pub(super) fn filter_bar(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) 
             let font = theme::font(12.0);
             let width_of = |text: &str| ui.painter().layout_no_wrap(text.to_string(), font.clone(), theme::DIM).size().x;
             if let Some(text) = rows_shown(app.shown.len() as u64, app.timeline.rows.len() as u64, room, width_of) {
-                ui.label(RichText::new(text).font(font.clone()).color(theme::DIM));
+                ui.label(RichText::new(text).font(font.clone()).color(theme::DIM)).on_hover_text("Rows shown with the current filters, out of all the rows of the timeline.");
             }
         });
     });
@@ -636,6 +711,11 @@ fn narrowed(app: &App) -> bool {
 
 /// A chip for each thing the rows are narrowed by; a click on it lets it go.
 fn narrowing_chips(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
+    // every chip of this line is a filter that is on, and says so on hover
+    let chip = |ui: &mut Ui, text: &str, on: bool, color: Color32| -> bool {
+        let said = text.trim_end_matches('×').trim_end();
+        chip_r(ui, text, on, color).on_hover_text(format!("Active filter: {said}. Click to remove it.")).clicked()
+    };
     for h in app.filter.holds.clone() {
         if chip(ui, &format!("{}  ×", h.said()), true, if h.without { theme::STEEL } else { theme::ACCENT }) {
             actions.push(Action::Pick(Pick::Holds(h)));
@@ -716,7 +796,9 @@ fn values_menu(ui: &mut Ui, items: &[(String, usize)], kept: Option<&str>, pick:
     ui.set_min_width(240.0);
     egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
         for (name, n) in items {
-            if ui.selectable_label(kept == Some(name.as_str()), format!("{}   ·   {}", or_none(name), thousands(*n as u64))).clicked() {
+            let on = kept == Some(name.as_str());
+            let tip = if on { format!("The rows are filtered to this value ({}). Click to remove the filter.", plural(*n as u64, "row")) } else { format!("{} with this value. Click: show only these.", plural(*n as u64, "row")) };
+            if ui.selectable_label(on, format!("{}   ·   {}", or_none(name), thousands(*n as u64))).on_hover_text(tip).clicked() {
                 actions.push(Action::Pick(pick(name.clone())));
                 ui.close();
             }
@@ -747,18 +829,55 @@ pub(super) fn cell_at(x: f32, widths: &[f32; 7], r: &data::Row) -> (&'static str
     ("command", r.cols[col::COMMAND].clone())
 }
 
+/// What the cell of a row under the pointer is, said in full on hover: the
+/// column `x` falls in (as `cell_at` counts them), or the analyst's mark at the
+/// right end of the row when the pointer is on it.
+fn row_tip(x: f32, on_mark: bool, widths: &[f32; 7], r: &data::Row) -> String {
+    let mut right = 0.0;
+    let mut column = widths.len();
+    for (i, w) in widths.iter().enumerate() {
+        right += w;
+        if x < right {
+            column = i;
+            break;
+        }
+    }
+    let state = r.cols[col::STATE].as_str();
+    let what = if on_mark {
+        match r.cols[col::VERDICT].as_str() {
+            "" => "This row has your notes but no verdict.".to_string(),
+            v => format!("Your verdict on this row: {v}. Change it in the detail panel or by right click."),
+        }
+    } else {
+        match column {
+            0 if r.time.is_some() => format!("{} UTC. The time the evidence gives for this entry.", r.when(usize::MAX)),
+            0 => "This row has no date: the evidence gives no time for this entry.".to_string(),
+            1 => format!("Host: {}. The machine this entry was found on.", r.cols[col::HOST]),
+            2 => state_tip(if r.hunt == Hunt::None { "" } else { theme::state_label(data::state_slot(r.hunt)) }).to_string(),
+            3 if r.score > 0 => format!("Score {}: how rare this entry is on clean machines. Every 10 points is ten times rarer (10 = one clean row in ten, 20 = one in a hundred). The bar is full at 60. It measures rarity, not malice.", r.score),
+            3 => "No score: no rule added points and the statistical test gave none.".to_string(),
+            4 => format!("Technique: {}. The persistence mechanism this entry uses. Open the row and click \"explain\" for what it is.", r.technique),
+            5 if theme::is_carved(state) => format!("State: {state}. Carved: this entry was recovered from the raw bytes of the disk image. No file on the system holds it any more."),
+            5 => format!("State: {}. How the entry was found. \"live\" means it is on the system now; other values mean it was recovered after being deleted or carved.", or_none(state)),
+            6 => format!("User: {}. The account the entry runs as, or the account that owns it.", or_none(r.user())),
+            _ => format!("{}\n\nThe command line this entry runs.", printable(r.cols[col::COMMAND].chars().take(1200).collect::<String>().as_str())),
+        }
+    };
+    format!("{what}\n\n{ROW_KEYS}")
+}
+
 /// A text asked of one column: a box to type it in, and the two things to
 /// ask (Enter asks for the rows that hold it).
 fn text_in_column(ui: &mut Ui, column: &str, typed: &mut String, actions: &mut Vec<Action>) {
     ui.set_min_width(240.0);
-    let edit = ui.add(egui::TextEdit::singleline(typed).hint_text(format!("a text in {column}")).desired_width(224.0));
+    let edit = ui.add(egui::TextEdit::singleline(typed).hint_text(RichText::new(format!("a text in {column}")).color(theme::FAINT)).desired_width(224.0)).on_hover_text(format!("Type the text to look for in the {column} column. Enter keeps the rows that contain it."));
     let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     let mut ask = None;
     ui.horizontal(|ui| {
-        if ui.button("Contains").clicked() || enter {
+        if ui.button("Contains").on_hover_text(format!("Keep only the rows whose {column} contains this text.")).clicked() || enter {
             ask = Some(false);
         }
-        if ui.button("Does not contain").clicked() {
+        if ui.button("Does not contain").on_hover_text(format!("Hide the rows whose {column} contains this text.")).clicked() {
             ask = Some(true);
         }
     });
@@ -773,7 +892,7 @@ fn hunt_menu(app: &App, ui: &mut Ui, actions: &mut Vec<Action>) {
     ui.set_min_width(200.0);
     for slot in [4usize, 3, 0, 1, 2] {
         let n = app.timeline.states[slot];
-        if n > 0 && ui.selectable_label(app.filter.states[slot], format!("{}   ·   {}", theme::state_label(slot), thousands(n as u64))).clicked() {
+        if n > 0 && ui.selectable_label(app.filter.states[slot], format!("{}   ·   {}", theme::state_label(slot), thousands(n as u64))).on_hover_text(format!("{}\n\nClick: show only these rows. Click again to undo.", state_tip(theme::state_label(slot)))).clicked() {
             actions.push(Action::Pick(Pick::State(slot)));
             ui.close();
         }
@@ -784,7 +903,7 @@ fn hunt_menu(app: &App, ui: &mut Ui, actions: &mut Vec<Action>) {
 fn score_menu(app: &App, ui: &mut Ui, actions: &mut Vec<Action>) {
     ui.set_min_width(160.0);
     for lo in [10u8, 20, 30, 40, 50, 60] {
-        if ui.selectable_label(app.filter.score == Some((lo, 100)), format!("{lo} or more")).clicked() {
+        if ui.selectable_label(app.filter.score == Some((lo, 100)), format!("{lo} or more")).on_hover_text(format!("Show only the rows with a score of {lo} or more. A higher score is a rarer entry. Click again to undo.")).clicked() {
             actions.push(Action::Pick(Pick::Score(lo, 100)));
             ui.close();
         }
@@ -797,40 +916,42 @@ fn filter_menu(app: &App, typed: &mut String, ui: &mut Ui, actions: &mut Vec<Act
     let (f, t) = (&app.filter, &app.timeline);
     ui.menu_button(RichText::new("Filter").color(theme::SILVER), |ui| {
         ui.set_min_width(230.0);
-        ui.label(RichText::new("ONLY THE ROWS OF").font(theme::font(10.5)).color(theme::FAINT));
-        ui.menu_button(format!("A host  ({})", t.hosts.len()), |ui| values_menu(ui, &t.hosts, f.host.as_deref(), Pick::Host, actions));
-        ui.menu_button(format!("A technique  ({})", t.techniques.len()), |ui| values_menu(ui, &t.techniques, f.technique.as_deref(), Pick::Technique, actions));
-        ui.menu_button("What the hunt says", |ui| hunt_menu(app, ui, actions));
-        ui.menu_button("A score", |ui| score_menu(app, ui, actions));
-        ui.menu_button("How it was found  (live, deleted…)", |ui| values_menu(ui, &t.found, f.found.as_deref(), Pick::Found, actions));
-        ui.menu_button(format!("A user  ({})", t.users.len()), |ui| values_menu(ui, &t.users, f.user.as_deref(), Pick::User, actions));
+        ui.label(RichText::new("ONLY THE ROWS OF").font(theme::font(10.5)).color(theme::FAINT)).on_hover_text("Each of these keeps only the rows with one value. Pick the value kept again to remove the filter.");
+        ui.menu_button(format!("A host  ({})", t.hosts.len()), |ui| values_menu(ui, &t.hosts, f.host.as_deref(), Pick::Host, actions)).response.on_hover_text("Show only the rows of one host. The list has every host with its rows.");
+        ui.menu_button(format!("A technique  ({})", t.techniques.len()), |ui| values_menu(ui, &t.techniques, f.technique.as_deref(), Pick::Technique, actions)).response.on_hover_text("Show only the rows of one persistence technique.");
+        ui.menu_button("What the hunt says", |ui| hunt_menu(app, ui, actions)).response.on_hover_text("Show only the rows of one hunt state: significant, candidate, habitual, baseline or not evaluated.");
+        ui.menu_button("A score", |ui| score_menu(app, ui, actions)).response.on_hover_text("Show only the rows with at least a given score.");
+        ui.menu_button("How it was found  (live, deleted…)", |ui| values_menu(ui, &t.found, f.found.as_deref(), Pick::Found, actions)).response.on_hover_text("Show only the rows of one value of the state column: live, deleted, carved.");
+        ui.menu_button(format!("A user  ({})", t.users.len()), |ui| values_menu(ui, &t.users, f.user.as_deref(), Pick::User, actions)).response.on_hover_text("Show only the rows of one account.");
         if t.systems.len() > 1 {
-            ui.menu_button("A system", |ui| values_menu(ui, &t.systems, f.system.as_deref(), Pick::System, actions));
+            ui.menu_button("A system", |ui| values_menu(ui, &t.systems, f.system.as_deref(), Pick::System, actions)).response.on_hover_text("Show only the rows of Windows hosts, or only those of Linux hosts.");
         }
         ui.separator();
-        ui.label(RichText::new("A TEXT A COLUMN HOLDS, OR DOES NOT").font(theme::font(10.5)).color(theme::FAINT));
+        ui.label(RichText::new("A TEXT A COLUMN HOLDS, OR DOES NOT").font(theme::font(10.5)).color(theme::FAINT)).on_hover_text("Filter by a text in one column: keep the rows that contain it, or hide them.");
         for (column, _) in data::TEXT_COLUMNS {
-            ui.menu_button(format!("In {column}…"), |ui| text_in_column(ui, column, typed, actions));
+            ui.menu_button(format!("In {column}…"), |ui| text_in_column(ui, column, typed, actions)).response.on_hover_text(format!("Keep, or hide, the rows whose {column} contains a text you type."));
         }
         ui.separator();
-        if ui.selectable_label(f.gone, "No longer on the live system").clicked() {
+        if ui.selectable_label(f.gone, "No longer on the live system").on_hover_text("Hide the rows whose state is \"live\": what is left was deleted, carved or recovered some other way. Click again to undo.").clicked() {
             actions.push(Action::Pick(Pick::Gone));
             ui.close();
         }
-        if ui.selectable_label(f.marked, format!("What I marked   ·   {}", t.marked)).clicked() {
+        if ui.selectable_label(f.marked, format!("What I marked   ·   {}", t.marked)).on_hover_text("Show only the rows you gave a verdict or notes. Click again to undo.").clicked() {
             actions.push(Action::Pick(Pick::Marked));
             ui.close();
         }
         ui.separator();
-        ui.label(RichText::new("A click on a chart of the overview or on a header of the table does the same; a right click on a row narrows to what it has, or leaves it out.").font(theme::font(11.0)).color(theme::FAINT));
-    });
+        ui.label(RichText::new("A click on a chart of the overview or on a header of the table does the same; a right click on a row filters by what it has, or leaves it out.").font(theme::font(11.0)).color(theme::FAINT));
+    })
+    .response
+    .on_hover_text("Every way to filter the rows: by host, technique, hunt state, score, state, user, or a text in one column.");
 }
 
-/// `300 of 6,565 row(s)` in the filter bar, `300 / 6,565` where that does not
+/// `300 of 6,565 rows` in the filter bar, `300 / 6,565` where that does not
 /// fit, and nothing where neither does: the count is the first thing to go in
 /// a narrow window, the Timeline tab carries it too.
 fn rows_shown(shown: u64, all: u64, room: f32, width_of: impl Fn(&str) -> f32) -> Option<String> {
-    [format!("{} of {} row(s)", thousands(shown), thousands(all)), format!("{} / {}", thousands(shown), thousands(all))].into_iter().find(|text| width_of(text) <= room)
+    [format!("{} of {}", thousands(shown), plural(all, "row")), format!("{} / {}", thousands(shown), thousands(all))].into_iter().find(|text| width_of(text) <= room)
 }
 
 /// The views: the usual questions, the analyst's own, and keeping the one shown.
@@ -839,44 +960,47 @@ fn views_menu(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
     let title = current.as_ref().map(|v| format!("View: {}", v.name)).unwrap_or_else(|| "Views".to_string());
     ui.menu_button(RichText::new(title).color(theme::SILVER), |ui| {
         ui.set_min_width(280.0);
-        ui.label(RichText::new("THE USUAL QUESTIONS").font(theme::font(10.5)).color(theme::FAINT));
+        ui.label(RichText::new("THE USUAL QUESTIONS").font(theme::font(10.5)).color(theme::FAINT)).on_hover_text("Views that come with faramir. Each replaces the current filters and the order of the rows.");
         for v in data::builtin_views() {
             let on = current.as_ref() == Some(&v);
-            if ui.selectable_label(on, &v.name).clicked() {
+            if ui.selectable_label(on, &v.name).on_hover_text(format!("Apply this view: its filters replace the current ones, and the rows are sorted by {}.", if v.by_score { "score, highest first" } else { "time" })).clicked() {
                 actions.push(Action::ApplyView(Box::new(v)));
                 ui.close();
             }
         }
         ui.separator();
-        ui.label(RichText::new("YOURS, KEPT IN THE CASE").font(theme::font(10.5)).color(theme::FAINT));
+        ui.label(RichText::new("YOURS, KEPT IN THE CASE").font(theme::font(10.5)).color(theme::FAINT)).on_hover_text("Views you saved. They are written to the case file, so they are there the next time the case is opened.");
         if app.views.is_empty() {
             ui.label(RichText::new("none yet").font(theme::font(12.0)).color(theme::FAINT));
         }
         for v in app.views.clone() {
             ui.horizontal(|ui| {
                 let on = current.as_ref() == Some(&v);
-                if ui.selectable_label(on, &v.name).clicked() {
+                if ui.selectable_label(on, &v.name).on_hover_text("Apply this view: its filters and its order replace the current ones.").clicked() {
                     actions.push(Action::ApplyView(Box::new(v.clone())));
                     ui.close();
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(egui::Label::new(RichText::new("delete").font(theme::font(11.0)).color(theme::FAINT)).sense(Sense::click())).clicked() {
+                    if ui.add(egui::Label::new(RichText::new("delete").font(theme::font(11.0)).color(theme::FAINT)).sense(Sense::click())).on_hover_text("Delete this saved view from the case. It is not asked twice.").clicked() {
                         actions.push(Action::DeleteView(v.name.clone()));
                     }
                 });
             });
         }
         ui.separator();
-        ui.label(RichText::new("KEEP WHAT IS SHOWN NOW").font(theme::font(10.5)).color(theme::FAINT));
+        ui.label(RichText::new("KEEP WHAT IS SHOWN NOW").font(theme::font(10.5)).color(theme::FAINT)).on_hover_text("Save the filters and the order shown now under a name, to apply them again later.");
         ui.horizontal(|ui| {
-            let edit = ui.add(egui::TextEdit::singleline(&mut app.view_name).hint_text("a name for this view").desired_width(180.0));
+            let edit = ui.add(egui::TextEdit::singleline(&mut app.view_name).hint_text(RichText::new("a name for this view").color(theme::FAINT)).desired_width(180.0)).on_hover_text("The name the view is saved under. Enter saves it.");
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (ui.button("Save").clicked() || enter) && app.case.is_some() {
+            // (with no case open the window says why nothing was kept: a view lives in a case)
+            if ui.button("Save").on_hover_text("Save the filters and the order shown now under this name, in the case.").clicked() || enter {
                 actions.push(Action::SaveView(app.view_name.clone()));
                 ui.close();
             }
         });
-    });
+    })
+    .response
+    .on_hover_text("Saved sets of filters. Pick one to apply it, or save the filters shown now under a name.");
 }
 
 // ───────────────────────────── the overview ─────────────────────────────
@@ -902,7 +1026,7 @@ pub(super) fn overview(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
     egui::ScrollArea::vertical().id_salt("overview").auto_shrink([false, false]).show(ui, |ui| {
         let w = ui.available_width() - 6.0;
         let gap = 12.0f32;
-        let (kpi_h, time_h, mid_h, low_h, list_h) = (96.0f32, 214.0f32, 236.0f32, 300.0f32, 30.0 + 30.0 * app.figures.top.len().min(12) as f32 + 34.0);
+        let (kpi_h, time_h, mid_h, low_h, list_h) = (96.0f32, 214.0f32, 236.0f32, 300.0f32, 30.0 + 30.0 * app.figures.top.len().clamp(1, 5) as f32 + 34.0);
         let (area, _) = ui.allocate_exact_size(vec2(w, kpi_h + time_h + mid_h + low_h + list_h + gap * 4.0 + 8.0), Sense::hover());
         let mut y = area.top();
         let split = |y: f32, h: f32, parts: &[f32]| -> Vec<Rect> {
@@ -926,18 +1050,18 @@ pub(super) fn overview(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
         let flagged_hosts = f.hosts.iter().filter(|h| h.1[3] + h.1[4] > 0).count();
         let evidence = app.case.as_ref().map(|c| c.evidence.len()).unwrap_or(0) as u64;
         let cards = split(y, kpi_h, &[1.0, 1.0, 1.0, 1.0, 1.0]);
-        figure(ui, cards[0], "significant", f.states[4] as u64, "pass the bar of the hunt", theme::EMBER, pace, true);
+        figure(ui, cards[0], "significant", f.states[4] as u64, "the strongest flags of the hunt", theme::EMBER, pace, true);
         figure(ui, cards[1], "candidate", f.states[3] as u64, "worth a look", theme::AMBER, pace, true);
         figure(ui, cards[2], "rows", app.shown.len() as u64, &format!("{} habitual", thousands(f.states[0] as u64)), theme::ACCENT, pace, false);
         figure(ui, cards[3], "hosts", hosts, &format!("{flagged_hosts} with something flagged"), theme::STEEL, pace, false);
-        figure(ui, cards[4], "evidence", evidence, &app.case.as_ref().and_then(|c| c.settings.baseline.clone()).map(|b| format!("investigated from {b}")).unwrap_or_else(|| "no baseline date".to_string()), theme::SILVER, pace, false);
+        figure(ui, cards[4], "evidence", evidence, &app.case.as_ref().and_then(|c| c.settings.baseline.clone()).map(|b| format!("baseline date {b}")).unwrap_or_else(|| "no baseline date".to_string()), theme::SILVER, pace, false);
         // each figure is a way in: a click narrows to it, or opens where it is read
         let on_figure: [(Action, bool, &str); 5] = [
-            (Action::Pick(Pick::State(4)), app.filter.states[4], "Click: only the significant rows (again: every row)"),
-            (Action::Pick(Pick::State(3)), app.filter.states[3], "Click: only the candidate rows (again: every row)"),
-            (Action::Show(View::Timeline), false, "Click: these rows, in the table"),
-            (Action::Show(View::Explorer), false, "Click: the hosts as a map, each opening into what persists on it"),
-            (Action::OpenOptions, false, "Click: the options of the case, the date it is investigated from among them"),
+            (Action::Pick(Pick::State(4)), app.filter.states[4], "Rows the hunt marked significant: a high-level rule fired, or the statistical test passed its bar. Click: show only these. Click again to remove this filter."),
+            (Action::Pick(Pick::State(3)), app.filter.states[3], "Rows the hunt marked candidate: flagged, but below the bar for significant. Click: show only these. Click again to remove this filter."),
+            (Action::Show(View::Timeline), false, "Rows shown with the current filters, and how many of them the hunt found habitual. Click: open these rows in the Timeline."),
+            (Action::Show(View::Explorer), false, "Hosts in the rows shown, and how many of them have a flagged row. Click: open the Explorer, the hosts as a map."),
+            (Action::OpenOptions, false, "Pieces of evidence in the case, and the baseline date: rows before it are the reference, rows after it are tested against it. Click: open the options of the case."),
         ];
         for (i, (action, on, hint)) in on_figure.into_iter().enumerate() {
             let resp = ui.interact(cards[i], ui.scope_id().with(("figure", i)), Sense::click());
@@ -950,53 +1074,13 @@ pub(super) fn overview(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
         }
         y += kpi_h + gap;
 
-        // rows over time
-        let r = Rect::from_min_size(pos2(area.left(), y), vec2(w, time_h));
-        let note = if f.histogram.undated > 0 { format!("{} row(s) with no date are not drawn · click a bar or drag to keep a span", f.histogram.undated) } else { "click a bar or drag to keep a span".to_string() };
-        let inner = charts::card(ui, r, "Persistence over time", &note);
-        let kept = app.filter.from.zip(app.filter.to);
-        if let Some(pick) = charts::over_time(ui, inner, &f.histogram, app.baseline_instant(), kept, pace) {
-            actions.push(Action::Pick(pick));
-        }
-        y += time_h + gap;
-
-        let mid = split(y, mid_h, &[0.9, 1.15, 1.0]);
-        let inner = charts::card(ui, mid[0], "What the hunt says", "");
-        if let Some(pick) = charts::states(ui, inner, f.states, app.filter.states, pace) {
-            actions.push(Action::Pick(pick));
-        }
-        let inner = charts::card(ui, mid[1], "Techniques", &format!("{} in the rows shown", f.techniques.len()));
-        if let Some(pick) = charts::named_bars(ui, inner, &f.techniques, app.filter.technique.as_deref(), false, pace) {
-            actions.push(Action::Pick(pick));
-        }
-        let inner = charts::card(ui, mid[2], "Hosts", &format!("{}", f.hosts.len()));
-        if let Some(pick) = charts::named_bars(ui, inner, &f.hosts, app.filter.host.as_deref(), true, pace) {
-            actions.push(Action::Pick(pick));
-        }
-        y += mid_h + gap;
-
-        let low = split(y, low_h, &[1.25, 1.0, 0.8]);
-        let inner = charts::card(ui, low[0], "Where it was flagged", "host by technique · the colour is the highest score");
-        if let Some(pick) = charts::heatmap(ui, inner, &f.matrix, pace) {
-            actions.push(Action::Pick(pick));
-        }
-        let inner = charts::card(ui, low[1], "When it is written", "UTC · amber: nights and weekends");
-        if let Some(pick) = charts::week(ui, inner, &f.week, app.filter.hour, pace) {
-            actions.push(Action::Pick(pick));
-        }
-        let inner = charts::card(ui, low[2], "Scores", "of what was flagged");
-        if let Some(pick) = charts::score_bars(ui, inner, f.scores, app.filter.score, pace) {
-            actions.push(Action::Pick(pick));
-        }
-        y += low_h + gap;
-
-        // the rows to read first
+        // the rows to read first: right under the figures, where they are seen without scrolling
         let r = Rect::from_min_size(pos2(area.left(), y), vec2(w, list_h));
-        let inner = charts::card(ui, r, "Read these first", "the highest scores of what was flagged · click to open the row");
+        let inner = charts::card_tip(ui, r, "Read these first", "the highest scores of what was flagged · click to open the row", "The five flagged rows with the highest score among the rows shown. A click opens the row with all its fields.");
         if f.top.is_empty() {
             charts::empty(ui, inner, "nothing flagged in the rows shown");
         }
-        for (i, &row) in f.top.iter().take(12).enumerate() {
+        for (i, &row) in f.top.iter().take(5).enumerate() {
             let line = Rect::from_min_size(inner.left_top() + vec2(0.0, 30.0 * i as f32), vec2(inner.width(), 28.0));
             let resp = ui.interact(line, ui.scope_id().with(("top", i)), Sense::click());
             let r = &app.timeline.rows[row as usize];
@@ -1018,13 +1102,55 @@ pub(super) fn overview(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                 clipped(ui, Rect::from_min_max(pos2(x, line.top()), pos2(x + width - 8.0, line.bottom())), pos2(x, mid_y), Align2::LEFT_CENTER, text, if mono { theme::mono(11.5) } else { theme::font(12.5) }, tint(color, appear));
                 x += width;
             }
-            clipped(ui, Rect::from_min_max(pos2(x, line.top()), line.right_bottom() - vec2(8.0, 0.0)), pos2(x, mid_y), Align2::LEFT_CENTER, &r.cols[col::COMMAND], theme::mono(11.5), tint(theme::TEXT, appear));
+            let command = printable(&r.cols[col::COMMAND]);
+            clipped(ui, Rect::from_min_max(pos2(x, line.top()), line.right_bottom() - vec2(8.0, 0.0)), pos2(x, mid_y), Align2::LEFT_CENTER, &command, theme::mono(11.5), tint(theme::TEXT, appear));
             let clicked = resp.clicked();
-            resp.on_hover_text(format!("{}\n\n{}", r.cols[col::COMMAND], r.cols[col::WHY]));
+            resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("Score {} · {} · {}. Click: open this row.\n\n{}\n\n{}", r.score, r.cols[col::HOST], r.technique, command, r.cols[col::WHY]));
             if clicked {
                 actions.push(Action::Select(Some(row)));
             }
         }
+        y += list_h + gap;
+
+        // rows over time
+        let r = Rect::from_min_size(pos2(area.left(), y), vec2(w, time_h));
+        let note = if f.histogram.undated > 0 { format!("{} with no date {} not drawn · click a bar or drag to keep a span", plural(f.histogram.undated as u64, "row"), if f.histogram.undated == 1 { "is" } else { "are" }) } else { "click a bar or drag to keep a span".to_string() };
+        let inner = charts::card_tip(ui, r, "Persistence over time", &note, "Rows per span of time, stacked by what the hunt says of them. Click a bar, or drag over several, to keep only that span.");
+        let kept = app.filter.from.zip(app.filter.to);
+        if let Some(pick) = charts::over_time(ui, inner, &f.histogram, app.baseline_instant(), kept, pace) {
+            actions.push(Action::Pick(pick));
+        }
+        y += time_h + gap;
+
+        let mid = split(y, mid_h, &[0.9, 1.15, 1.0]);
+        let inner = charts::card_tip(ui, mid[0], "What the hunt says", "", "The rows shown, split by the result of the hunt. Click a piece or a name to keep only that result.");
+        if let Some(pick) = charts::states(ui, inner, f.states, app.filter.states, pace) {
+            actions.push(Action::Pick(pick));
+        }
+        let inner = charts::card_tip(ui, mid[1], "Techniques", &format!("{} in the rows shown", f.techniques.len()), "The persistence techniques in the rows shown, those with flagged rows first. Click one to keep only its rows.");
+        if let Some(pick) = charts::named_bars(ui, inner, &f.techniques, app.filter.technique.as_deref(), false, pace) {
+            actions.push(Action::Pick(pick));
+        }
+        let inner = charts::card_tip(ui, mid[2], "Hosts", &format!("{}", f.hosts.len()), "The hosts in the rows shown, those with flagged rows first. Click one to keep only its rows.");
+        if let Some(pick) = charts::named_bars(ui, inner, &f.hosts, app.filter.host.as_deref(), true, pace) {
+            actions.push(Action::Pick(pick));
+        }
+        y += mid_h + gap;
+
+        let low = split(y, low_h, &[1.25, 1.0, 0.8]);
+        let inner = charts::card_tip(ui, low[0], "Where it was flagged", "host by technique · the colour is the highest score", "Flagged rows by host (lines) and technique (columns). The number counts flagged rows; a redder cell has a higher top score. Click a cell to open its rows in the Timeline.");
+        if let Some(pick) = charts::heatmap(ui, inner, &f.matrix, pace) {
+            actions.push(Action::Pick(pick));
+        }
+        let inner = charts::card_tip(ui, low[1], "When it is written", "UTC · amber: nights and weekends", "Rows by day of the week and hour of their date, in UTC, not the host's local time. A bigger dot is more rows; amber is a weekend, or before 07:00 or from 20:00.");
+        if let Some(pick) = charts::week(ui, inner, &f.week, app.filter.hour, pace) {
+            actions.push(Action::Pick(pick));
+        }
+        let inner = charts::card_tip(ui, low[2], "Scores", "of what was flagged", "Flagged rows by score, ten points a bar. A higher score is rarer among normal rows: 30 is one row in 1,000. Click a bar to keep only those scores.");
+        if let Some(pick) = charts::score_bars(ui, inner, f.scores, app.filter.score, pace) {
+            actions.push(Action::Pick(pick));
+        }
+        let _ = y;
     });
 }
 
@@ -1043,7 +1169,7 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
     let fixed = [("TIME (UTC)", 150.0f32), ("HOST", 118.0), ("HUNT", 112.0), ("SCORE", 64.0), ("TECHNIQUE", 190.0), ("STATE", 96.0), ("USER", 110.0)];
     let fixed_w: f32 = fixed.iter().map(|c| c.1).sum();
     let (head, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
-    ui.painter().rect_filled(head, 7, tint(theme::CARD, 0.9));
+    ui.painter().rect_filled(head, 7, theme::CARD);
     let mut x = head.left() + 14.0;
     let mut typed = std::mem::take(&mut app.hold_text);
     for (name, cw) in fixed {
@@ -1083,7 +1209,13 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                     _ => values_menu(ui, &t.users, f.user.as_deref(), Pick::User, actions),
                 }
             });
-            r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Click: the rows that hold a text here, or do not, or only those of one of these");
+            r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(match name {
+                "HOST" => "The machine the entry was found on. Click: show only one host, or the rows whose host contains (or does not contain) a text.",
+                "HUNT" => "What the hunt says of the row: significant, candidate, habitual, baseline or not evaluated. Click: show only the rows of one state.",
+                "TECHNIQUE" => "The persistence mechanism of the entry. Click: show only one technique, or filter by a text in it.",
+                "STATE" => "How the entry was found: live, deleted, carved. Click: show only one state, or filter by a text in it.",
+                _ => "The account the entry runs as or belongs to. Click: show only one user, or filter by a text in it.",
+            });
         }
         let on = on || narrowed;
         if let Some(by_score) = sorts {
@@ -1091,7 +1223,7 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
             if r.hovered() {
                 ui.painter().rect_filled(r.rect, 6, tint(theme::ACCENT, 0.10));
             }
-            if r.on_hover_text(if by_score { "Highest score first" } else { "In order of time" }).clicked() && app.by_score != by_score {
+            if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if by_score { "The score the hunt gave the row: higher is rarer. Click: put the highest scores first." } else { "Time of the entry, in UTC. Click: sort the rows by time." }).clicked() && app.by_score != by_score {
                 actions.push(Action::ToggleOrder);
             }
         }
@@ -1114,7 +1246,7 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
         ui.painter().rect_filled(r.rect, 6, tint(theme::ACCENT, 0.10));
     }
     egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| text_in_column(ui, "command", &mut typed, actions));
-    r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Click: the rows whose command holds a text, or does not");
+    r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("The command line the entry runs. Click: show only the rows whose command contains a text, or does not contain it.");
     let drawn = label(ui, pos2(x, head.center().y), Align2::LEFT_CENTER, "COMMAND", 10.5, if asked { theme::ACCENT } else { theme::DIM });
     let c = pos2(drawn.right() + 8.0, head.center().y + 0.5);
     ui.painter().add(egui::Shape::convex_polygon(vec![c + vec2(-3.0, -1.5), c + vec2(3.0, -1.5), c + vec2(0.0, 2.5)], if asked { theme::ACCENT } else { theme::FAINT }, Stroke::NONE));
@@ -1126,7 +1258,7 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
     }
     if app.shown.is_empty() {
         let area = ui.available_rect_before_wrap();
-        label(ui, area.center() - vec2(0.0, 14.0), Align2::CENTER_CENTER, "No row matches what is asked", 18.0, theme::TEXT);
+        label(ui, area.center() - vec2(0.0, 14.0), Align2::CENTER_CENTER, "No row passes the current filters", 18.0, theme::TEXT);
         label(ui, area.center() + vec2(0.0, 12.0), Align2::CENTER_CENTER, "Esc, or Clear at the top right, shows every row again.", 12.5, theme::DIM);
         return;
     }
@@ -1143,6 +1275,8 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
             let c = theme::state_color(r.hunt);
             let is_selected = selected == Some(index);
             let flagged = r.hunt.is_flagged();
+            // a ground of its own under every row: the backdrop never shows through the text
+            p.rect_filled(rect, 7, tint(theme::BG_DEEP, 0.62));
             if is_selected {
                 fx::halo(p, rect, 7, theme::ACCENT, 0.55);
                 p.rect_filled(rect, 7, tint(theme::ACCENT, 0.16));
@@ -1160,7 +1294,8 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
             }
             let y = rect.center().y;
             let mut x = rect.left() + 14.0;
-            let quiet = !flagged && r.hunt != Hunt::None && r.hunt != Hunt::NotEvaluated;
+            // (the row that is open is read in full ink, whatever the hunt said of it)
+            let quiet = !flagged && !is_selected && r.hunt != Hunt::None && r.hunt != Hunt::NotEvaluated;
             let ink = if quiet { theme::DIM } else { theme::TEXT };
             let cell = |x: f32, cw: f32| Rect::from_min_max(pos2(x, rect.top()), pos2(x + cw - 10.0, rect.bottom()));
             clipped(ui, cell(x, fixed[0].1), pos2(x, y), Align2::LEFT_CENTER, r.when(19), theme::mono(11.5), if r.time.is_some() { ink } else { theme::FAINT });
@@ -1184,14 +1319,14 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
             clipped(ui, cell(x, fixed[4].1), pos2(x, y), Align2::LEFT_CENTER, &r.technique, theme::font(12.5), if quiet { theme::DIM } else { theme::SILVER });
             x += fixed[4].1;
             let state = r.cols[col::STATE].as_str();
-            clipped(ui, cell(x, fixed[5].1), pos2(x, y), Align2::LEFT_CENTER, state, theme::font(11.5), theme::recovered_color(state).unwrap_or(theme::FAINT));
+            clipped(ui, cell(x, fixed[5].1), pos2(x, y), Align2::LEFT_CENTER, state, theme::font(11.5), theme::recovered_color(state).unwrap_or(if is_selected { theme::SILVER } else { theme::FAINT }));
             if theme::is_carved(state) {
                 // what was carved is known at once: a line of frost down its right edge
                 p.rect_filled(Rect::from_min_max(rect.right_top() + vec2(-3.0, 4.0), rect.right_bottom() + vec2(0.0, -4.0)), 2, theme::FROST);
                 fx::diamond(p, pos2(x - 12.0, y), 3.0, theme::FROST);
             }
             x += fixed[5].1;
-            clipped(ui, cell(x, fixed[6].1), pos2(x, y), Align2::LEFT_CENTER, r.user(), theme::font(12.0), theme::DIM);
+            clipped(ui, cell(x, fixed[6].1), pos2(x, y), Align2::LEFT_CENTER, r.user(), theme::font(12.0), if is_selected { theme::SILVER } else { theme::DIM });
             x += fixed[6].1;
             let mut right = rect.right() - 8.0;
             if r.is_marked() {
@@ -1201,8 +1336,16 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                 clipped(ui, mark, mark.center(), Align2::CENTER_CENTER, if v.is_empty() { "note" } else { v }, theme::font(11.0), theme::verdict_color(v));
                 right -= 92.0;
             }
-            clipped(ui, Rect::from_min_max(pos2(x, rect.top()), pos2(right, rect.bottom())), pos2(x, y), Align2::LEFT_CENTER, &r.cols[col::COMMAND], theme::mono(11.5), ink);
+            clipped(ui, Rect::from_min_max(pos2(x, rect.top()), pos2(right, rect.bottom())), pos2(x, y), Align2::LEFT_CENTER, &printable(&r.cols[col::COMMAND]), theme::mono(11.5), ink);
             let _ = fixed_w;
+            // what the cell under the pointer is, said on hover: one text a row, by where the pointer is
+            let resp = match resp.hover_pos() {
+                Some(at) if resp.hovered() => {
+                    let tip = row_tip(at.x - (rect.left() + 14.0), at.x > right && r.is_marked(), &fixed.map(|c| c.1), r);
+                    resp.on_hover_text(tip)
+                }
+                _ => resp,
+            };
             if resp.clicked() {
                 actions.push(Action::Select(if is_selected { None } else { Some(index) }));
             }
@@ -1215,7 +1358,7 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
             }
             egui::Popup::context_menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                 ui.set_min_width(250.0);
-                ui.label(RichText::new(format!("{} · {}", r.cols[col::HOST], r.technique)).font(theme::font(11.5)).color(theme::DIM));
+                ui.label(RichText::new(format!("{} · {}", r.cols[col::HOST], r.technique)).font(theme::font(11.5)).color(theme::DIM)).on_hover_text("The row this menu acts on.");
                 ui.separator();
                 if r.hunt != Hunt::None && ui.button(RichText::new(format!("Why this score: {}…", r.score)).color(theme::GOLD)).on_hover_text("Each rule that fired with the points it added, what the statistical test gave, and how the score comes out of the two.").clicked() {
                     actions.push(Action::Score(index));
@@ -1223,55 +1366,55 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                 }
                 // a text in the column that was clicked: the rows that hold it, or that do not
                 let (column, mut typed): (String, String) = ui.data(|d| d.get_temp(asked_id)).unwrap_or_else(|| ("command".to_string(), r.cols[col::COMMAND].clone()));
-                ui.label(RichText::new(format!("Rows whose {column}:")).font(theme::font(11.5)).color(theme::DIM));
+                ui.label(RichText::new(format!("Rows whose {column}:")).font(theme::font(11.5)).color(theme::DIM)).on_hover_text("Filter by a text in the column you right-clicked. The box starts with the value of this row.");
                 text_in_column(ui, &column, &mut typed, actions);
                 ui.data_mut(|d| d.insert_temp(asked_id, (column, typed)));
                 ui.separator();
-                if ui.button("Copy the command").clicked() {
+                if ui.button("Copy the command").on_hover_text("Copy the command line of this row to the clipboard.").clicked() {
                     actions.push(Action::Copy(r.cols[col::COMMAND].clone(), "command"));
                     ui.close();
                 }
-                if ui.button("Copy the row (as in the CSV)").clicked() {
+                if ui.button("Copy the row (as in the CSV)").on_hover_text("Copy the whole row to the clipboard, as the line the timeline file has for it.").clicked() {
                     actions.push(Action::Copy(timeline.line(index as usize), "row"));
                     ui.close();
                 }
-                if !r.cols[col::SOURCE].is_empty() && ui.button("Copy where it was read from").clicked() {
+                if !r.cols[col::SOURCE].is_empty() && ui.button("Copy where it was read from").on_hover_text("Copy the source of this row to the clipboard: the file, key or record the entry was read from.").clicked() {
                     actions.push(Action::Copy(r.cols[col::SOURCE].clone(), "source"));
                     ui.close();
                 }
                 ui.separator();
-                if ui.button(format!("Only this host: {}", r.cols[col::HOST])).clicked() {
+                if ui.button(format!("Only this host: {}", r.cols[col::HOST])).on_hover_text("Show only the rows of this host. Click again to undo.").clicked() {
                     actions.push(Action::Pick(Pick::Host(r.cols[col::HOST].clone())));
                     ui.close();
                 }
-                if ui.button(format!("Only this technique: {}", r.technique)).clicked() {
+                if ui.button(format!("Only this technique: {}", r.technique)).on_hover_text("Show only the rows of this technique. Click again to undo.").clicked() {
                     actions.push(Action::Pick(Pick::Technique(r.technique.clone())));
                     ui.close();
                 }
                 if let Some(t) = r.time {
-                    if ui.button("An hour around this moment").clicked() {
+                    if ui.button("An hour around this moment").on_hover_text("Show only the rows dated from 30 minutes before to 30 minutes after this row.").clicked() {
                         actions.push(Action::Pick(Pick::Span(t - 1800, t + 1800)));
                         ui.close();
                     }
                 }
-                if !r.user().is_empty() && ui.button(format!("Only this user: {}", r.user())).clicked() {
+                if !r.user().is_empty() && ui.button(format!("Only this user: {}", r.user())).on_hover_text("Show only the rows of this account. Click again to undo.").clicked() {
                     actions.push(Action::Pick(Pick::User(r.user().to_string())));
                     ui.close();
                 }
-                if ui.button(format!("Only what was found {}", r.cols[col::STATE])).clicked() {
+                if !r.cols[col::STATE].is_empty() && ui.button(format!("Only what was found {}", r.cols[col::STATE])).on_hover_text("Show only the rows with this value in the state column. Click again to undo.").clicked() {
                     actions.push(Action::Pick(Pick::Found(r.cols[col::STATE].clone())));
                     ui.close();
                 }
-                if r.score > 0 && ui.button(format!("Only a score of {} or more", r.score)).clicked() {
+                if r.score > 0 && ui.button(format!("Only a score of {} or more", r.score)).on_hover_text("Show only the rows whose score is at least the score of this row.").clicked() {
                     actions.push(Action::Pick(Pick::Score(r.score, 100)));
                     ui.close();
                 }
                 ui.separator();
-                if ui.button(format!("Leave this host out: {}", r.cols[col::HOST])).clicked() {
+                if ui.button(format!("Leave this host out: {}", r.cols[col::HOST])).on_hover_text("Hide every row of this host. The filter shows as a chip under the bar; click the chip to remove it.").clicked() {
                     actions.push(Action::Pick(Pick::WithoutHost(r.cols[col::HOST].clone())));
                     ui.close();
                 }
-                if ui.button(format!("Leave this technique out: {}", r.technique)).clicked() {
+                if ui.button(format!("Leave this technique out: {}", r.technique)).on_hover_text("Hide every row of this technique. The filter shows as a chip under the bar; click the chip to remove it.").clicked() {
                     actions.push(Action::Pick(Pick::WithoutTechnique(r.technique.clone())));
                     ui.close();
                 }
@@ -1286,7 +1429,7 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                 ui.separator();
                 for v in data::VERDICTS {
                     let on = r.cols[col::VERDICT] == v;
-                    if ui.selectable_label(on, format!("Mark {v}")).clicked() {
+                    if ui.selectable_label(on, format!("Mark {v}")).on_hover_text(format!("Set your verdict on this row to \"{v}\". It is saved in the timeline. Click the one already set to remove it.")).clicked() {
                         actions.push(Action::Mark(index, if on { String::new() } else { v.to_string() }, r.cols[col::NOTES].clone()));
                         ui.close();
                     }
@@ -1310,23 +1453,24 @@ fn detail(app: &mut App, ui: &mut Ui, row: u32, actions: &mut Vec<Action>) {
         let right = Rect::from_min_max(pos2(inner.right() - right_w, inner.top()), inner.max);
 
         ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(&r.technique).font(theme::font(16.0)).color(theme::TEXT).strong());
-                if ui.add(egui::Label::new(RichText::new("explain").font(theme::font(11.0)).color(theme::GOLD)).sense(Sense::click())).on_hover_text("What this technique is, where it is set, how and when it runs, and what this row has: the row as a slide. Esc comes back.").clicked() {
-                    actions.push(Action::Explain(row));
-                }
-                if ui.add(egui::Label::new(RichText::new("copy command").font(theme::font(11.0)).color(theme::ACCENT)).sense(Sense::click())).on_hover_text("The command line of this row, to the clipboard.").clicked() {
-                    actions.push(Action::Copy(r.cols[col::COMMAND].clone(), "command"));
-                }
-                if ui.add(egui::Label::new(RichText::new("in agentc00pr").font(theme::font(11.0)).color(theme::ACCENT)).sense(Sense::click())).on_hover_text("This row in agentc00pr's window: the case this timeline is in, on this row alone, next to what the other tools say of the host. A timeline that is in no case yet is taken to one first.").clicked() {
-                    actions.push(Action::ToAgent(vec![row]));
-                }
-                ui.label(RichText::new(format!("· {} · {}", r.cols[col::HOST], r.cols[col::STATE])).color(theme::DIM));
+            // what the row is first, then what can be done with it; on a narrow window the line wraps
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(&r.technique).font(theme::font(16.0)).color(theme::TEXT).strong()).on_hover_text("The persistence technique of this row. \"explain\" says what it is and how it runs.");
+                ui.label(RichText::new(format!("· {} · {}", r.cols[col::HOST], r.cols[col::STATE])).color(theme::DIM)).on_hover_text("The host the entry was found on, and its state: how it was found (live, deleted, carved).");
                 if r.hunt != Hunt::None {
-                    ui.label(RichText::new(format!("{}  {}", theme::state_label(data::state_slot(r.hunt)), r.score)).color(c).strong());
+                    ui.label(RichText::new(format!("{}  {}", theme::state_label(data::state_slot(r.hunt)), r.score)).color(c).strong()).on_hover_text(format!("{}\n\nThe number is the score: how rare the entry is on clean machines. Every 10 points is ten times rarer.", state_tip(theme::state_label(data::state_slot(r.hunt)))));
                     if ui.add(egui::Button::new(RichText::new("Why this score?").font(theme::font(12.0)).color(theme::BG_DEEP).strong()).fill(theme::GOLD).corner_radius(8).small()).on_hover_text("Each rule that fired with the points it added, what the statistical test gave, and how the score comes out of the two.").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         actions.push(Action::Score(row));
                     }
+                }
+                if ui.add(egui::Label::new(RichText::new("explain").font(theme::font(11.0)).color(theme::GOLD)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("What this technique is, where it is set, how and when it runs, and what this row has: the row as a slide. Esc comes back.").clicked() {
+                    actions.push(Action::Explain(row));
+                }
+                if ui.add(egui::Label::new(RichText::new("copy command").font(theme::font(11.0)).color(theme::ACCENT)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Copy the command line of this row to the clipboard.").clicked() {
+                    actions.push(Action::Copy(r.cols[col::COMMAND].clone(), "command"));
+                }
+                if ui.add(egui::Label::new(RichText::new("in agentc00pr").font(theme::font(11.0)).color(theme::ACCENT)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("This row in agentc00pr's window: the case this timeline is in, on this row alone, next to what the other tools say of the host. A timeline that is in no case yet is taken to one first.").clicked() {
+                    actions.push(Action::ToAgent(vec![row]));
                 }
             });
             egui::ScrollArea::vertical().id_salt("detail_fields").auto_shrink([false, false]).show(ui, |ui| {
@@ -1344,7 +1488,16 @@ fn detail(app: &mut App, ui: &mut Ui, row: u32, actions: &mut Vec<Action>) {
                     if value.is_empty() {
                         continue;
                     }
-                    fact(ui, name, 70.0, |ui| {
+                    let hint = match name {
+                        "command" => "The command line this entry runs.",
+                        "why" => "What the hunt said of this row: each rule that fired and what the statistical test gave. A rule that fired is in amber. \"Why this score?\" shows the points of each.",
+                        "source" => "Where the entry was read from: the file, registry key or record that holds it.",
+                        "process" => "What the timeline has in its process column for this entry.",
+                        "time" => "The time the evidence gives for this entry, in UTC.",
+                        "user" => "The account the entry runs as, or the account that owns it.",
+                        _ => "The kind of entry as the timeline names it: system, category and technique.",
+                    };
+                    fact(ui, name, hint, 70.0, |ui| {
                         if name == "why" {
                             // each reason on its own line; a rule that fired is what to read first
                             ui.spacing_mut().item_spacing.y = 2.0;
@@ -1353,7 +1506,7 @@ fn detail(app: &mut App, ui: &mut Ui, row: u32, actions: &mut Vec<Action>) {
                                 ui.add(egui::Label::new(RichText::new(format!("•  {}", clause.trim())).font(theme::font(12.5)).color(if rule { theme::AMBER } else { theme::SILVER })).wrap());
                             }
                         } else {
-                            ui.add(egui::Label::new(RichText::new(value).font(if mono { theme::mono(12.0) } else { theme::font(12.5) }).color(theme::TEXT)).wrap());
+                            ui.add(egui::Label::new(RichText::new(printable(value)).font(if mono { theme::mono(12.0) } else { theme::font(12.5) }).color(theme::TEXT)).wrap());
                         }
                     });
                 }
@@ -1362,9 +1515,9 @@ fn detail(app: &mut App, ui: &mut Ui, row: u32, actions: &mut Vec<Action>) {
 
         ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("YOUR VERDICT").font(theme::font(10.5)).color(theme::DIM));
+                ui.label(RichText::new("YOUR VERDICT").font(theme::font(10.5)).color(theme::DIM)).on_hover_text("What you decided about this row. It is saved in the timeline with your notes, and does not change what the hunt said.");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(egui::Label::new(RichText::new("close ×").font(theme::font(11.5)).color(theme::FAINT)).sense(Sense::click())).clicked() {
+                    if ghost(ui, "Close").on_hover_text("Close the details of this row (Esc).").clicked() {
                         actions.push(Action::Select(None));
                     }
                 });
@@ -1373,21 +1526,32 @@ fn detail(app: &mut App, ui: &mut Ui, row: u32, actions: &mut Vec<Action>) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 for v in data::VERDICTS {
-                    if chip(ui, v, current == v, theme::verdict_color(v)) {
+                    let tip = match v {
+                        "suspicious" => "Suspicious: this entry needs more looking into. Click to set it; click again to remove it.",
+                        "confirmed" => "Confirmed: this entry is part of the intrusion. Click to set it; click again to remove it.",
+                        "benign" => "Benign: this entry is legitimate. Click to set it; click again to remove it.",
+                        _ => "Click to set this verdict; click again to remove it.",
+                    };
+                    if chip_r(ui, v, current == v, theme::verdict_color(v)).on_hover_text(tip).clicked() {
                         let next = if current == v { String::new() } else { v.to_string() };
                         actions.push(Action::Mark(row, next, app.notes.clone()));
                     }
                 }
             });
             ui.add_space(2.0);
-            ui.label(RichText::new("NOTES").font(theme::font(10.5)).color(theme::DIM));
-            ui.add(egui::TextEdit::multiline(&mut app.notes).desired_rows(5).desired_width(f32::INFINITY).hint_text("What you found. Kept in the timeline, and carried onto the next one written."));
+            ui.label(RichText::new("NOTES").font(theme::font(10.5)).color(theme::DIM)).on_hover_text("Your notes on this row. They are saved in the timeline when you press Save notes.");
+            ui.add(egui::TextEdit::multiline(&mut app.notes).desired_rows(4).desired_width(f32::INFINITY).hint_text(RichText::new("What you found. Kept in the timeline, and carried onto the next one written.").color(theme::FAINT)));
             ui.horizontal(|ui| {
                 let changed = app.notes != r.cols[col::NOTES];
-                if ui.add_enabled(changed, egui::Button::new(RichText::new("Save notes").color(if changed { theme::BG_DEEP } else { theme::FAINT })).fill(if changed { theme::ACCENT } else { theme::CARD_HI }).corner_radius(8)).clicked() {
+                if ui
+                    .add_enabled(changed, egui::Button::new(RichText::new("Save notes").color(if changed { theme::BG_DEEP } else { theme::FAINT })).fill(if changed { theme::ACCENT } else { theme::CARD_HI }).corner_radius(8))
+                    .on_hover_text("Write these notes to the timeline, with the verdict of the row.")
+                    .on_disabled_hover_text("Nothing to save: the notes have not changed.")
+                    .clicked()
+                {
                     actions.push(Action::Mark(row, current.clone(), app.notes.clone()));
                 }
-                if r.is_marked() && ghost(ui, "Clear mark").clicked() {
+                if r.is_marked() && ghost(ui, "Clear mark").on_hover_text("Remove the verdict and delete the notes of this row. It is not asked twice.").clicked() {
                     app.notes.clear();
                     actions.push(Action::Mark(row, String::new(), String::new()));
                 }
@@ -1429,12 +1593,12 @@ pub(super) fn options(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Acti
         option_title(
             ui,
             1,
-            "The date the investigation starts from",
+            "The baseline date",
             "What was written before this date is what the machines looked like when they were trusted: it becomes the reference (baseline) and is not judged. What was written after it is tested against that reference. Without a date, entries are compared between hosts instead, and with one host only the rules and the stock lists apply.",
         );
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut app.opt_baseline).hint_text("2026-10-20  or  2026-10-20 14:30:00").desired_width(260.0));
-            ui.label(RichText::new("UTC · empty: no baseline").font(theme::font(11.5)).color(theme::FAINT));
+            ui.add(egui::TextEdit::singleline(&mut app.opt_baseline).hint_text(RichText::new("2026-10-20  or  2026-10-20 14:30:00").color(theme::FAINT)).desired_width(260.0)).on_hover_text("The baseline date. Rows before it are the reference; rows after it are tested against it. A day, or a day and a time, in UTC.");
+            ui.label(RichText::new("UTC · empty: no baseline").font(theme::font(11.5)).color(theme::FAINT)).on_hover_text("The date is read as UTC. Left empty, the case has no baseline date and the entries are compared between hosts.");
         });
 
         option_title(
@@ -1443,7 +1607,7 @@ pub(super) fn options(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Acti
             "Carve registry hives out of the raw bytes",
             "Also scans every disk image, sector by sector, for registry hives no file points to any more: deleted, in unallocated space, in the pagefile. It finds persistence an attacker removed. The same pass reads the pieces of event logs that are in no log any more (a log that was cleared) and adds the services, tasks and WMI subscriptions they say were installed. The same pass puts back hives whose start is gone from the pieces left of them, reads the records of files that are in no folder any more, and looks in the free space for Linux units, crontabs and SSH keys that were deleted. It reads the whole image, so it takes as long as the image is big. Rows it finds have the state \"carved\".",
         );
-        ui.checkbox(&mut app.opt.carve, "Carve hives from disk images");
+        ui.checkbox(&mut app.opt.carve, "Carve hives from disk images").on_hover_text("On: every disk image is also scanned block by block for what no file holds any more. It finds deleted persistence and takes as long as the image is big. Off: only the files of the image are read.");
         ui.add_enabled_ui(app.opt.carve, |ui| {
             ui.checkbox(&mut app.opt_carve_free, "Read only the free space of each image")
                 .on_hover_text("Skips every byte that belongs to a file (NTFS and ext volumes say which). Quicker, and nothing a file still holds comes out twice. What is left out is what lies inside files: a hive in the pagefile, the old blocks a shadow copy keeps. It is how the runs started from this window read; the case does not remember it.");
@@ -1455,8 +1619,8 @@ pub(super) fn options(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Acti
             "Clean hosts to compare with",
             "Timelines faramir wrote of machines you know are clean (a fresh install of the same build, a golden image). What they have is known good on every host of the case and is never flagged. One file per line.",
         );
-        ui.add(egui::TextEdit::multiline(&mut app.opt_known_good).desired_rows(2).desired_width(f32::INFINITY).hint_text("none: one path per line").font(theme::mono(12.0)));
-        if ghost(ui, "Add a timeline…").clicked() {
+        ui.add(egui::TextEdit::multiline(&mut app.opt_known_good).desired_rows(2).desired_width(f32::INFINITY).hint_text(RichText::new("none: one path per line").color(theme::FAINT)).font(theme::mono(12.0))).on_hover_text("Paths of timelines faramir wrote of clean machines, one per line. What they have is treated as known good and is never flagged.");
+        if ghost(ui, "Add a timeline…").on_hover_text("Choose the CSV timelines of clean machines with a file dialog. Their paths are added to the list.").clicked() {
             if let Some(files) = rfd::FileDialog::new().add_filter("faramir timeline", &["csv"]).pick_files() {
                 for f in files {
                     if !app.opt_known_good.is_empty() && !app.opt_known_good.ends_with('\n') {
@@ -1474,11 +1638,12 @@ pub(super) fn options(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Acti
             "Alpha is the share of \"significant\" rows you accept to be false alarms: 0.05 is one in twenty. Lower it and fewer rows pass the bar. With the hunt off, the three hunt columns are left empty and the timeline is only what persists.",
         );
         ui.horizontal(|ui| {
-            ui.label(RichText::new("alpha").color(theme::DIM));
-            ui.add(egui::TextEdit::singleline(&mut app.opt_alpha).desired_width(70.0));
+            const ALPHA: &str = "Alpha: the share of significant rows you accept to be false alarms. 0.05 is one in twenty. A lower value lets fewer rows pass the bar.";
+            ui.label(RichText::new("alpha").color(theme::DIM)).on_hover_text(ALPHA);
+            ui.add(egui::TextEdit::singleline(&mut app.opt_alpha).desired_width(70.0)).on_hover_text(ALPHA);
             ui.add_space(18.0);
             let mut hunt = !app.opt.no_hunt;
-            ui.checkbox(&mut hunt, "Hunt the timeline");
+            ui.checkbox(&mut hunt, "Hunt the timeline").on_hover_text("On: every row gets a hunt state, a score and the reasons for them. Off: the three hunt columns are left empty and the timeline only lists what persists.");
             app.opt.no_hunt = !hunt;
         });
         ui.horizontal(|ui| {
@@ -1488,7 +1653,7 @@ pub(super) fn options(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Acti
                 0 => "rules: all as the catalogue has them".to_string(),
                 _ => format!("rules: {off} off, {} at another level", changed - off),
             };
-            ui.label(RichText::new(said).color(if changed == 0 { theme::DIM } else { theme::AMBER }));
+            ui.label(RichText::new(said).color(if changed == 0 { theme::DIM } else { theme::AMBER })).on_hover_text("How many rules of the hunt this case runs at another level than the catalogue gives them, and how many it has turned off.");
             if ghost(ui, "Edit the rules…").on_hover_text("Every rule of the hunt with what it is worth: turn one off, or give it another level.").clicked() {
                 app.rules_open = true;
             }
@@ -1500,15 +1665,15 @@ pub(super) fn options(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Acti
         }
         ui.add_space(14.0);
         ui.horizontal(|ui| {
-            let what = match (new_case, app.queued.len()) {
-                (true, n) => format!("Create the case and analyse {n} piece(s)"),
-                (false, 0) => "Save and hunt again".to_string(),
-                (false, n) => format!("Save and analyse {n} new"),
+            let (what, tip) = match (new_case, app.queued.len()) {
+                (true, n) => (format!("Create the case and analyse {n} piece{}", ending(n as u64)), "Create the case with these options, read its evidence, hunt the rows and write the timeline."),
+                (false, 0) => ("Save and hunt again".to_string(), "Save these options in the case and run the hunt again over the rows already read. No evidence is read again."),
+                (false, n) => (format!("Save and analyse {n} new"), "Save these options, read the new pieces of evidence and hunt the rows of the whole case again."),
             };
-            if primary(ui, &what, app.time, app.effects) {
+            if primary_r(ui, &what, app.time, app.effects).on_hover_text(tip).clicked() {
                 actions.push(Action::ApplyOptions);
             }
-            if ghost(ui, "Cancel").clicked() {
+            if ghost(ui, "Cancel").on_hover_text("Close without saving (Esc).").clicked() {
                 close = true;
             }
             if !new_case && !app.busy() {
@@ -1536,14 +1701,14 @@ pub(super) fn notes(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action
         ui.label(RichText::new("What you know so far: the alert that started it, what each host turned out to be, what is left to check. Kept in the case file, next to its evidence and its views.").font(theme::font(12.0)).color(theme::DIM));
         ui.add_space(10.0);
         egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
-            ui.add(egui::TextEdit::multiline(&mut app.case_notes_edit).desired_rows(16).desired_width(f32::INFINITY).hint_text("2026-10-26 10:43 UTC: first entries written on DC01 …"));
+            ui.add(egui::TextEdit::multiline(&mut app.case_notes_edit).desired_rows(16).desired_width(f32::INFINITY).hint_text(RichText::new("2026-10-26 10:43 UTC: first entries written on DC01 …").color(theme::FAINT)));
         });
         ui.add_space(12.0);
         ui.horizontal(|ui| {
-            if primary(ui, "Save the notes", app.time, app.effects) {
+            if primary_r(ui, "Save notes", app.time, app.effects).on_hover_text("Write these notes to the case file and close this box.").clicked() {
                 actions.push(Action::SaveNotes);
             }
-            if ghost(ui, "Cancel").clicked() {
+            if ghost(ui, "Cancel").on_hover_text("Close without saving what was typed (Esc).").clicked() {
                 close = true;
             }
         });
@@ -1573,9 +1738,9 @@ pub(super) fn score(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action
         let text = |ui: &mut Ui, t: &str, size: f32, color: Color32| {
             ui.add(egui::Label::new(RichText::new(t).font(theme::font(size)).color(color)).wrap());
         };
-        let section = |ui: &mut Ui, t: &str| {
+        let section = |ui: &mut Ui, t: &str, tip: &str| {
             ui.add_space(12.0);
-            ui.label(RichText::new(t).font(theme::font(10.5)).color(theme::ACCENT));
+            ui.label(RichText::new(t).font(theme::font(10.5)).color(theme::ACCENT)).on_hover_text(tip);
         };
         // the points on the left, in a column of their own, and what gave them beside
         let line = |ui: &mut Ui, points: &str, color: Color32, what: &str, ink: Color32| {
@@ -1585,14 +1750,14 @@ pub(super) fn score(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action
             });
         };
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("Why {} points", b.score)).font(theme::font(20.0)).color(theme::TEXT).strong());
+            ui.label(RichText::new(format!("Why {} points", b.score)).font(theme::font(20.0)).color(theme::TEXT).strong()).on_hover_text("The score of this row, taken apart: what each rule added, what the statistical test gave, and how the two make the score.");
             if !b.state.is_empty() {
-                ui.label(RichText::new(theme::state_label(data::state_slot(r.hunt))).font(theme::font(13.0)).color(c).strong());
+                ui.label(RichText::new(theme::state_label(data::state_slot(r.hunt))).font(theme::font(13.0)).color(c).strong()).on_hover_text(state_tip(theme::state_label(data::state_slot(r.hunt))));
             }
         });
-        ui.add(egui::Label::new(RichText::new(format!("{} · {}", r.technique, r.cols[col::COMMAND])).font(theme::mono(11.5)).color(theme::DIM)).truncate());
+        ui.add(egui::Label::new(RichText::new(format!("{} · {}", r.technique, printable(&r.cols[col::COMMAND]))).font(theme::mono(11.5)).color(theme::DIM)).truncate()).on_hover_text("The row this is about: its technique and its command line.");
 
-        section(ui, "RULES THAT FIRED");
+        section(ui, "RULES THAT FIRED", "The rules of the hunt whose pattern this row matches. The points on the left are what each added to the score; +0 is a rule that fired and did not count.");
         if b.parts.is_empty() {
             text(ui, "None.", 13.0, theme::SILVER);
         }
@@ -1615,21 +1780,21 @@ pub(super) fn score(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action
             text(ui, &format!("The points of a rule are how rare its pattern is on clean {} machines; they are measured, not chosen.", if artifact.starts_with("linux:") { "Linux" } else { "Windows" }), 12.0, theme::DIM);
         }
 
-        section(ui, "STATISTICAL TEST");
+        section(ui, "STATISTICAL TEST", "The comparison of this row with the reference rows: how unusual it is among them, as points.");
         match &b.test {
             Some(t) => {
                 line(ui, &format!("{}", t.points), theme::AMBER, &t.clause, theme::TEXT);
                 text(ui, &format!("p = {}: the share of reference rows at least as unusual as this one.", t.p), 12.0, theme::DIM);
             }
-            None => text(ui, "It did not judge this row. It needs something to compare with: a date the investigation starts from, or several hosts.", 13.0, theme::SILVER),
+            None => text(ui, "It did not judge this row. It needs something to compare with: a baseline date, or several hosts.", 13.0, theme::SILVER),
         }
 
         if !b.words.is_empty() {
-            section(ui, "ALSO SAID");
+            section(ui, "ALSO SAID", "What else the hunt wrote in the why column of this row, with no points of its own.");
             text(ui, &b.words.join("  ·  "), 13.0, theme::SILVER);
         }
 
-        section(ui, "THE SCORE");
+        section(ui, "THE SCORE", "How the points of the rules and of the statistical test make the score of the row.");
         text(ui, &b.conclusion(), 13.5, theme::TEXT);
         if !b.adds_up {
             text(ui, "The parts do not add up to the score of the timeline: it was written by another version of faramir or with other settings. Hunt the case again to bring them together.", 12.5, theme::AMBER);
@@ -1638,10 +1803,10 @@ pub(super) fn score(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action
 
         ui.add_space(14.0);
         ui.horizontal(|ui| {
-            if ghost(ui, "Close").clicked() {
+            if ghost(ui, "Close").on_hover_text("Close this box (Esc).").clicked() {
                 close = true;
             }
-            if app.case.is_some() && ghost(ui, "Change the rules…").on_hover_text("Turn a rule off or give it another level, for this case.").clicked() {
+            if app.case.is_some() && ghost(ui, "Edit the rules…").on_hover_text("Turn a rule off or give it another level, for this case.").clicked() {
                 actions.push(Action::OpenRules);
             }
         });
@@ -1671,10 +1836,10 @@ pub(super) fn rules(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action
         );
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut app.rules_find).hint_text("find: an id, a word of the title, changed").desired_width(300.0));
+            ui.add(egui::TextEdit::singleline(&mut app.rules_find).hint_text(RichText::new("find: an id, a word of the title, changed").color(theme::FAINT)).desired_width(300.0)).on_hover_text("Shows only the rules whose id or title contains what is typed. \"changed\" lists the rules you changed; a level (off, low, medium, high) lists the rules you set to it.");
             let changed = app.opt.rules.len();
-            ui.label(RichText::new(if changed == 0 { "none changed".to_string() } else { format!("{changed} changed") }).color(if changed == 0 { theme::FAINT } else { theme::AMBER }));
-            if changed > 0 && ghost(ui, "All as the catalogue").clicked() {
+            ui.label(RichText::new(if changed == 0 { "none changed".to_string() } else { format!("{changed} changed") }).color(if changed == 0 { theme::FAINT } else { theme::AMBER })).on_hover_text("Rules of this case that are at another level than the catalogue gives them, or off.");
+            if changed > 0 && ghost(ui, "All as the catalogue").on_hover_text("Put every rule back to the level the catalogue gives it. Your changes are dropped.").clicked() {
                 app.opt.rules.clear();
             }
         });
@@ -1695,16 +1860,17 @@ pub(super) fn rules(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action
                     "H2" => format!("{} pt", points(Os::Linux)),
                     _ => format!("{} / {} pt", points(Os::Windows), points(Os::Linux)),
                 };
+                let two_figures = worth.contains('/');
                 ui.horizontal(|ui| {
-                    ui.add_sized([46.0, 20.0], egui::Label::new(RichText::new(rule.id).font(theme::mono(12.0)).color(if set.is_some() { theme::AMBER } else { theme::SILVER })));
+                    ui.add_sized([46.0, 20.0], egui::Label::new(RichText::new(rule.id).font(theme::mono(12.0)).color(if set.is_some() { theme::AMBER } else { theme::SILVER }))).on_hover_text("The id of the rule, as the why column of a row and --rule name it. In amber: you changed its level.");
                     for choice in ["off", "low", "medium", "high"] {
-                        let color = match choice {
-                            "off" => theme::FAINT,
-                            "low" => theme::SILVER,
-                            "medium" => theme::AMBER,
-                            _ => theme::EMBER,
+                        let (color, tip) = match choice {
+                            "off" => (theme::FAINT, "Off: the rule is not run."),
+                            "low" => (theme::SILVER, "Low: the rule adds its points, and gives no state by itself."),
+                            "medium" => (theme::AMBER, "Medium: a row the rule fires on is a candidate."),
+                            _ => (theme::EMBER, "High: a row the rule fires on is significant."),
                         };
-                        if chip(ui, choice, now == choice, color) && now != choice {
+                        if chip_r(ui, choice, now == choice, color).on_hover_text(tip).clicked() && now != choice {
                             if choice == rule.level.label() {
                                 app.opt.rules.remove(rule.id);
                             } else {
@@ -1712,7 +1878,11 @@ pub(super) fn rules(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action
                             }
                         }
                     }
-                    ui.add_sized([64.0, 20.0], egui::Label::new(RichText::new(worth).font(theme::mono(11.5)).color(theme::DIM))).on_hover_text("What the rule adds to the score: on Windows, on Linux. 0: it fires on more than one clean row in ten there, and does not count.");
+                    ui.add_sized([64.0, 20.0], egui::Label::new(RichText::new(worth).font(theme::mono(11.5)).color(theme::DIM))).on_hover_text(if two_figures {
+                        "What the rule adds to the score: the first figure on Windows, the second on Linux. 0: it fires on more than one clean row in ten there, and does not count."
+                    } else {
+                        "What the rule adds to the score. 0: it fires on more than one clean row in ten, and does not count."
+                    });
                     let title = if set.is_some() { format!("{}  ({} by default)", rule.title, rule.level.label()) } else { rule.title.to_string() };
                     ui.add(egui::Label::new(RichText::new(title).font(theme::font(12.5)).color(if now == "off" { theme::FAINT } else { theme::TEXT })).truncate()).on_hover_text(format!("{} · ATT&CK {}", rule.title, rule.attack));
                 });
@@ -1720,7 +1890,7 @@ pub(super) fn rules(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action
         });
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            if primary(ui, "Done", app.time, app.effects) {
+            if primary_r(ui, "Done", app.time, app.effects).on_hover_text("Close the rules (Esc). The changes are kept with the case when its options are saved.").clicked() {
                 close = true;
             }
             ui.label(RichText::new("Kept with the case when its options are saved; the hunt then runs again over the rows already read.").font(theme::font(11.5)).color(theme::FAINT));
@@ -1766,7 +1936,7 @@ pub(super) fn removal(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Acti
                     text(ui, &rem.about, 13.0, theme::SILVER);
                 }
                 ui.add_space(14.0);
-                if ghost(ui, "Close").clicked() {
+                if ghost(ui, "Close").on_hover_text("Close this box (Esc). Nothing was changed on this computer.").clicked() {
                     close = true;
                 }
             }
@@ -1814,17 +1984,17 @@ pub(super) fn removal(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Acti
                 ui.add_space(14.0);
                 ui.horizontal(|ui| {
                     if rem.done.is_none() {
-                        if ui.add(egui::Button::new(RichText::new("Remove").color(Color32::WHITE).strong()).fill(tint(theme::EMBER, 0.75)).corner_radius(8).min_size(vec2(96.0, 30.0))).clicked() {
+                        if ui.add(egui::Button::new(RichText::new("Remove").color(Color32::WHITE).strong()).fill(tint(theme::EMBER, 0.75)).corner_radius(8).min_size(vec2(96.0, 30.0))).on_hover_text("Save the backup first, then remove this entry from this computer. The commands are under \"Show commands\".").clicked() {
                             actions.push(Action::DoRemoval);
                         }
-                        if ghost(ui, "Cancel").clicked() {
+                        if ghost(ui, "Cancel").on_hover_text("Close without removing anything (Esc).").clicked() {
                             close = true;
                         }
                     } else {
-                        if ghost(ui, "Close").clicked() {
+                        if ghost(ui, "Close").on_hover_text("Close this box (Esc).").clicked() {
                             close = true;
                         }
-                        if done && ghost(ui, "Open the backup folder").clicked() {
+                        if done && ghost(ui, "Open the backup folder").on_hover_text("Open the folder the backup of this entry was saved in.").clicked() {
                             actions.push(Action::OpenFolder(plan.backup.clone()));
                         }
                     }
@@ -1875,11 +2045,20 @@ pub(super) fn about(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action
                 ui.label(RichText::new("What will still be there when the machine reboots: every autostart, hijack and backdoor of a Windows or Linux host, live or deleted, each row flagged by how much it deserves a look.").font(theme::font(12.0)).color(theme::FAINT));
                 ui.add_space(4.0);
                 ui.label(RichText::new("By Alejandro Gamboa (@Alexgpsec) and Toño Díaz (@jupyterj0nes). Successor of Boromir, Alejandro Gamboa's persistence hunter. AGPL-3.0.").font(theme::font(12.0)).color(theme::mix(theme::DIM, theme::GOLD, 0.6)));
+                ui.hyperlink_to(RichText::new("github.com/jupyterj0nes/faramir").font(theme::font(12.0)).color(theme::ACCENT), "https://github.com/jupyterj0nes/faramir").on_hover_text("The project page: source code, documentation and releases. Opens in the browser.");
             });
         });
         ui.add_space(12.0);
         let line = |ui: &mut Ui, name: &str, value: String| {
-            fact(ui, name, 112.0, |ui| {
+            let hint = match name {
+                "drawn by" => "The graphics backend that draws this window, and whether its motion is on.",
+                "a frame" => "The time faramir takes to build one frame of this window.",
+                "case" => "The file of the case that is open.",
+                "timeline" => "The CSV file the rows of this window are read from.",
+                "temporary files" => "The folder faramir writes its temporary files in while it reads evidence.",
+                _ => "",
+            };
+            fact(ui, name, hint, 112.0, |ui| {
                 ui.add(egui::Label::new(RichText::new(value).font(theme::font(12.5)).color(theme::TEXT)).wrap());
             });
         };
@@ -1890,21 +2069,23 @@ pub(super) fn about(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action
         }
         if let Some(t) = app.timeline_path() {
             line(ui, "timeline", t.display().to_string());
-            line(ui, "", format!("{} row(s), opened in {:.0} ms, narrowed and charted in {:.1} ms", thousands(app.timeline.rows.len() as u64), app.took_load_ms, app.took_filter_ms));
+            line(ui, "", format!("{}, opened in {:.0} ms, filtered and charted in {:.1} ms", plural(app.timeline.rows.len() as u64, "row"), app.took_load_ms, app.took_filter_ms));
         }
         line(ui, "temporary files", crate::resources::temp_root().display().to_string());
         ui.add_space(12.0);
         ui.label(RichText::new("KEYS").font(theme::display(11.0)).color(theme::mix(theme::DIM, theme::GOLD, 0.6)));
         egui::Grid::new("about_keys").num_columns(4).spacing([14.0, 5.0]).show(ui, |ui| {
             let keys = [
-                ("Ctrl+F", "search every column"),
+                ("Ctrl+F", "search the text of the rows"),
                 ("Ctrl+O", "open a case"),
                 ("1  2  3  4", "overview · chronicle · explorer · timeline"),
                 ("↑ ↓  or  K J", "the row before · after"),
                 ("PgUp  PgDn", "fifteen rows at a time"),
                 ("N", "the next row the hunt flagged"),
                 ("Esc", "close the row, then clear the filter"),
-                ("right click", "copy, narrow or mark a row"),
+                ("right click", "copy, filter or mark a row"),
+                ("F5", "present the rows, one by one"),
+                ("← →", "the host, or the slide, before · after"),
                 ("F1", "this box"),
                 ("drop a file", "add evidence, or open a case"),
             ];
@@ -1922,7 +2103,7 @@ pub(super) fn about(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action
         });
         ui.add_space(14.0);
         ui.horizontal(|ui| {
-            if primary(ui, "Close", app.time, false) {
+            if ghost(ui, "Close").on_hover_text("Close this box (Esc).").clicked() {
                 close = true;
             }
             ui.label(RichText::new("Every button of this window is a faramir --case command line: faramir --help").font(theme::font(11.5)).color(theme::FAINT));
@@ -1947,7 +2128,7 @@ pub(super) fn rites(app: &mut App, ui: &mut Ui, area: Rect) {
     if app.stage.hunting || demo.as_deref() == Some("hunt") {
         let rows = if app.stage.hunting { app.stage.hunting_rows } else { app.timeline.rows.len() as u64 };
         p.rect_filled(area, 10, tint(theme::BG_DEEP, 0.88));
-        super::rites::hunting(&p, area.shrink(8.0), app.time, &format!("{} row(s) of the whole case, each weighed against the others", thousands(rows)), app.effects, 1.0);
+        super::rites::hunting(&p, area.shrink(8.0), app.time, &format!("{} of the whole case, each weighed against the others", plural(rows, "row")), app.effects, 1.0);
         moving = true;
     } else if !carving.is_empty() || demo.as_deref() == Some("carve") {
         // (each image with how far it is, when there are several: the bar is all of them as one)
@@ -2035,7 +2216,7 @@ pub(super) fn overlays(app: &mut App, ctx: &egui::Context) {
         p.rect_filled(zone, 22, tint(theme::ACCENT, 0.07));
         fx::marching_border(&p, zone, app.time, theme::ACCENT, 2.4);
         mark(app, &p, zone.center() - vec2(0.0, 84.0), 150.0, 1.0);
-        p.text(zone.center() + vec2(0.0, 26.0), Align2::CENTER_CENTER, if app.case_path.is_some() { format!("Add {hovering} piece(s) of evidence to the case") } else { format!("Start a case with {hovering} piece(s) of evidence") }, theme::font(26.0), theme::TEXT);
+        p.text(zone.center() + vec2(0.0, 26.0), Align2::CENTER_CENTER, if app.case_path.is_some() { format!("Add {hovering} piece{} of evidence to the case", ending(hovering as u64)) } else { format!("Start a case with {hovering} piece{} of evidence", ending(hovering as u64)) }, theme::font(26.0), theme::TEXT);
         p.text(zone.center() + vec2(0.0, 60.0), Align2::CENTER_CENTER, "only what is new is read; the hunt runs again over the whole case", theme::font(13.5), theme::DIM);
         ctx.request_repaint();
     }
@@ -2090,8 +2271,9 @@ mod tests {
     fn the_count_of_rows_shown_is_never_written_over_the_chips() {
         // seven pixels a character
         let width_of = |text: &str| text.chars().count() as f32 * 7.0;
-        assert_eq!(rows_shown(300, 6565, 400.0, width_of).as_deref(), Some("300 of 6,565 row(s)"));
-        assert_eq!(rows_shown(300, 6565, 19.0 * 7.0, width_of).as_deref(), Some("300 of 6,565 row(s)"));
+        assert_eq!(rows_shown(300, 6565, 400.0, width_of).as_deref(), Some("300 of 6,565 rows"));
+        assert_eq!(rows_shown(300, 6565, 17.0 * 7.0, width_of).as_deref(), Some("300 of 6,565 rows"));
+        assert_eq!(rows_shown(1, 1, 400.0, width_of).as_deref(), Some("1 of 1 row"));
         assert_eq!(rows_shown(300, 6565, 100.0, width_of).as_deref(), Some("300 / 6,565"));
         assert_eq!(rows_shown(300, 6565, 60.0, width_of), None);
         assert_eq!(rows_shown(300, 6565, -20.0, width_of), None, "the chips already take more than the bar");

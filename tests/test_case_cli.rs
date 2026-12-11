@@ -359,7 +359,7 @@ fn an_entry_is_removed_from_this_machine_only_when_it_is_of_it_and_can_be() {
         run(&a)
     };
     let unsupported = !cfg!(windows);
-    for (row, says) in [("1", "only what --live read on this machine"), ("2", "will not remove"), ("3", "nothing to remove"), ("4", "not there now"), ("9", "has no row 9"), ("0", "has no row 0")] {
+    for (row, says) in [("1", "only what --live read on this machine"), ("2", "will not remove"), ("3", "nothing to remove"), ("4", "by itself in this version"), ("9", "has no row 9"), ("0", "has no row 0")] {
         for yes in [false, true] {
             let (code, out, err) = ask(row, yes);
             assert_eq!(code, 1, "row {row}: {out} {err}");

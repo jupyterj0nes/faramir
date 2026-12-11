@@ -101,7 +101,24 @@ impl Diagnostic {
 /// A row as the case stores it: the fields of an [`Event`], in order, without
 /// their names (a case holds every row of every piece of evidence).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct Row(pub String, pub String, pub String, pub u64, pub u32, pub String, pub String, pub String, pub Option<String>, pub String);
+pub struct Row(
+    pub String,
+    pub String,
+    pub String,
+    pub u64,
+    pub u32,
+    pub String,
+    pub String,
+    pub String,
+    pub Option<String>,
+    pub String,
+    /// `confidence`: a case written before 0.7 has none, and reads as empty.
+    #[serde(default)]
+    pub String,
+    /// `recovered_from`
+    #[serde(default)]
+    pub String,
+);
 
 impl From<&Event> for Row {
     fn from(e: &Event) -> Row {
@@ -116,6 +133,8 @@ impl From<&Event> for Row {
             e.processname.clone(),
             e.commandline.clone(),
             e.source_file.clone(),
+            e.confidence.clone(),
+            e.recovered_from.clone(),
         )
     }
 }
@@ -133,7 +152,8 @@ impl From<&Row> for Event {
             processname: r.7.clone(),
             commandline: r.8.clone(),
             source_file: r.9.clone(),
-            ..Default::default()
+            confidence: r.10.clone(),
+            recovered_from: r.11.clone(),
         }
     }
 }

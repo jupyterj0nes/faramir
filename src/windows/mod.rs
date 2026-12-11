@@ -154,7 +154,9 @@ pub fn persistence_to_event_in(p: &Persistence, computer_name: &str, root: Optio
         subject_username: p.access_gained.clone(),
         target_username: p.access_gained.clone(),
         processname,
-        commandline: Some(p.value.clone()),
+        // a file of a Startup folder is its own command: said from the root of the
+        // evidence, as `source_file` is, and not from where this run copied it out to
+        commandline: Some(if p.technique == TechniqueId::StartupPrograms.label() { relative_to(&p.value, root) } else { p.value.clone() }),
         source_file: source_file_of(p, root),
         confidence: p.confidence.clone(),
         recovered_from: p.recovered_from.clone(),
