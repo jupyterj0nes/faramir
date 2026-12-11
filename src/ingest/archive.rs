@@ -136,7 +136,8 @@ pub fn is_relevant_artifact(entry_name: &str) -> bool {
         || file_name == "psscripts.ini"
         // (the configuration of IIS and the copies it keeps of it: inetsrv\config, inetpub\history)
         || file_name == "applicationhost.config"
-        || (file_name == "web.config" && lower.contains("/inetpub/") && !lower.contains("/inetpub/history/"))
+        // (a package whose root is the volume has `inetpub/...` with nothing before it)
+        || (file_name == "web.config" && (lower.contains("/inetpub/") || lower.starts_with("inetpub/")) && !lower.contains("inetpub/history/"))
         || (file_name == "manifest.json" && lower.contains("/extensions/"))
         || lower.contains("/policies/managed/")
         || lower.contains("/start menu/programs/startup/")
@@ -458,6 +459,18 @@ mod hostile_name_tests {
     fn the_shell_profiles_the_parser_reads_are_unpacked() {
         for name in ["home/bob/.bash_profile", "home/bob/.bash_login", "home/bob/.zprofile", "home/bob/.profile", "home/bob/.bashrc"] {
             assert!(is_relevant_artifact(name), "{name}");
+        }
+    }
+
+    /// The `web.config` of a site of IIS is taken from a package, wherever the
+    /// package starts, and the copies IIS keeps of its own configuration are not sites.
+    #[test]
+    fn the_web_config_of_a_site_is_taken_from_a_package() {
+        for name in ["inetpub/wwwroot/web.config", "C/inetpub/wwwroot/app/Web.config", "host/C/inetpub/site/web.config"] {
+            assert!(is_relevant_artifact(name), "{name}");
+        }
+        for name in ["inetpub/history/CFGHISTORY_0000000001/web.config", "Users/bob/source/web.config"] {
+            assert!(!is_relevant_artifact(name), "{name}");
         }
     }
 }
