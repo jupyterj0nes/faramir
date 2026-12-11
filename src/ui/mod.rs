@@ -167,6 +167,8 @@ pub(crate) struct Inventory {
     pub(crate) line: String,
     /// What was left out, each with why.
     pub(crate) left_out: Vec<(String, String)>,
+    /// Each piece found, with its kind: `("disk image", "dc01.E01")`.
+    pub(crate) pieces: Vec<(&'static str, String)>,
     /// Why the folder was not walked whole, when it was not.
     pub(crate) truncated: Option<String>,
 }
@@ -178,6 +180,14 @@ impl Inventory {
         for (key, one) in [("images", "disk image"), ("archives", "package"), ("folders", "folder"), ("files", "file")] {
             if count(key) > 0 {
                 parts.push(views::plural(count(key), one));
+            }
+        }
+        let mut pieces: Vec<(&'static str, String)> = Vec::new();
+        for (key, one) in [("images", "disk image"), ("archives", "package"), ("folders", "folder"), ("files", "file")] {
+            for name in v.get(key).and_then(|x| x.as_array()).into_iter().flatten().filter_map(|x| x.as_str()) {
+                // (a folder is said by its path: its last part is its name)
+                let short = Path::new(name).file_name().map(|f| f.to_string_lossy().to_string()).filter(|f| !f.is_empty()).unwrap_or_else(|| name.to_string());
+                pieces.push((one, short));
             }
         }
         let left_out: Vec<(String, String)> = v
@@ -196,6 +206,7 @@ impl Inventory {
         Inventory {
             line: if parts.is_empty() { "nothing faramir reads".to_string() } else { parts.join(" · ") },
             left_out,
+            pieces,
             truncated: v.get("truncated").and_then(|x| x.as_str()).map(str::to_string),
         }
     }
@@ -299,6 +310,8 @@ pub(crate) enum Action {
     ClearNamed,
     /// The presentation starts, or ends when it is going on.
     Present,
+    /// Hunt the rows of the whole case again, with the options and rules it has.
+    Hunt,
     /// The presentation starts on this row: the row, explained.
     Explain(u32),
     /// The presentation goes this many rows on, or back.
@@ -329,6 +342,12 @@ pub struct App {
     pub(crate) stage: rites::Stage,
     /// What the hunt of the run just ended found: when, significant, candidate, rows.
     pub(crate) found: Option<(f64, u64, u64, u64)>,
+    /// The run has ended with this code, and the picture of its hunt is still owed some seconds.
+    ended_held: Option<Option<i32>>,
+    /// What the run going on found under the evidence it was given, each piece with its kind, and when it said so first.
+    pub(crate) found_pieces: Vec<(&'static str, String)>,
+    pub(crate) found_left_out: usize,
+    pub(crate) found_at: Option<f64>,
     pub(crate) demo: Option<String>,
     /// The step of the tour the window is at, when it shows itself.
     tour: Option<usize>,
@@ -453,6 +472,10 @@ impl App {
             explorer: explorer::State::on(start.host.clone(), start.technique.clone()),
             stage: Default::default(),
             found: None,
+            ended_held: None,
+            found_pieces: Vec::new(),
+            found_left_out: 0,
+            found_at: None,
             demo: start.demo.clone(),
             tour: start.tour.then_some(0),
             figures: Figures::default(),
@@ -1061,6 +1084,10 @@ impl App {
         }
         self.live.clear();
         self.inventory.clear();
+        self.found_pieces.clear();
+        self.found_left_out = 0;
+        self.found_at = None;
+        self.ended_held = None;
         self.run_said.clear();
         self.reading = Default::default();
         self.run_phase = "starting".into();
@@ -1096,7 +1123,11 @@ impl App {
                             self.run_phase = if self.live.is_empty() { "hunting".into() } else { format!("reading {} of evidence", views::plural(self.live.len() as u64, "piece")) };
                         }
                         "inventory" => {
-                            self.inventory.insert(s("evidence"), Inventory::of(&v));
+                            let found = Inventory::of(&v);
+                            self.found_pieces.extend(found.pieces.iter().cloned());
+                            self.found_left_out += found.left_out.len();
+                            self.found_at.get_or_insert(self.time);
+                            self.inventory.insert(s("evidence"), found);
                         }
                         "target_start" => {
                             self.live.insert(s("evidence"), Live::Reading(s("target")));
@@ -1122,6 +1153,16 @@ impl App {
                         _ => {}
                     }
                 }
+            }
+        }
+        // (a hunt that took an instant is shown all the same: the run has ended, and what it
+        // found waits for the seconds its picture still owes; a run stopped or ended badly waits for nothing)
+        if let Some(code) = ended.take().or(self.ended_held.take()) {
+            let stopped = self.run.as_ref().is_some_and(|r| r.stopped);
+            if code == Some(0) && !stopped && self.effects && self.stage.hunt_owes(self.time) > 0.0 {
+                self.ended_held = Some(code);
+            } else {
+                ended = Some(code);
             }
         }
         if let Some(code) = ended {
@@ -1277,6 +1318,14 @@ impl App {
                 self.start(extra, ctx);
             }
             Action::Reanalyse => self.start(vec!["--reanalyse".into()], ctx),
+            Action::Hunt => {
+                if self.busy() || self.case.is_none() {
+                    return;
+                }
+                // (asked for by name: a case kept with the hunt off is hunted now)
+                self.opt.no_hunt = false;
+                self.start(Vec::new(), ctx);
+            }
             Action::Stop => {
                 if let Some(r) = self.run.as_mut() {
                     r.stop();
@@ -2004,6 +2053,9 @@ mod kept_tests {
         let i = Inventory::of(&v);
         assert_eq!(i.line, "2 disk images · 1 package · 1 left out");
         assert_eq!(i.left_out, vec![("old.7z".to_string(), "7z is not opened".to_string())]);
+        assert_eq!(i.pieces, vec![("disk image", "a.E01".to_string()), ("disk image", "b.vmdk".to_string()), ("package", "t.zip".to_string())]);
+        let folder = Inventory::of(&serde_json::json!({"folders": ["D:\\intake\\host7"], "files": ["NTUSER.DAT"]}));
+        assert_eq!(folder.pieces, vec![("folder", "host7".to_string()), ("file", "NTUSER.DAT".to_string())]);
         assert!(i.tip().contains("left out: old.7z (7z is not opened)"), "{}", i.tip());
         assert_eq!(Inventory::of(&serde_json::json!({"event": "inventory"})).line, "nothing faramir reads");
         let cut = Inventory::of(&serde_json::json!({"folders": ["x"], "truncated": "more than 200,000 files"}));

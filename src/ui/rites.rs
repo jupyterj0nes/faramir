@@ -224,6 +224,9 @@ pub const FOUND_SECONDS: f32 = 3.6;
 
 // ───────────────────────────── the steps of a run ─────────────────────────────
 
+/// The seconds the picture of the hunt stays on screen at the least.
+pub(crate) const HUNT_SHOWN: f64 = 4.5;
+
 /// Where a run is, from what it says as it goes: which picture the window owes.
 /// One step hands over to the next with nothing in between: the last image
 /// carved stays on screen until the hunt starts, and the hunt until the run
@@ -235,6 +238,8 @@ pub(crate) struct Stage {
     held: Vec<String>,
     pub(crate) hunting: bool,
     pub(crate) hunting_rows: u64,
+    /// When the run said it was hunting.
+    hunting_since: Option<f64>,
     /// What the hunt found (significant, candidate, rows), kept until the run ends.
     pending: Option<(u64, u64, u64)>,
     /// How far each image is, as the run says it: its name, the bytes gone over, its size.
@@ -351,9 +356,24 @@ impl Stage {
                 self.pending = None;
                 self.hunting = v.get("enabled").and_then(|x| x.as_bool()) != Some(false);
                 self.hunting_rows = n("rows");
+                if self.hunting {
+                    self.hunting_since.get_or_insert(now);
+                } else {
+                    self.hunting_since = None;
+                }
             }
             "hunt" if self.hunting => self.pending = Some((n("significant"), n("candidate"), n("rows"))),
             _ => {}
+        }
+    }
+
+    /// Seconds the picture of the hunt still owes at `now`: a hunt that took an
+    /// instant is shown [`HUNT_SHOWN`] seconds all the same, so that what it
+    /// found does not come out of nowhere. Zero when no hunt is on screen.
+    pub(crate) fn hunt_owes(&self, now: f64) -> f64 {
+        match self.hunting_since {
+            Some(since) if self.hunting => (HUNT_SHOWN - (now - since)).max(0.0),
+            _ => 0.0,
         }
     }
 
@@ -380,6 +400,24 @@ mod tests {
     }
 
     const GB: u64 = 1 << 30;
+
+    #[test]
+    fn a_hunt_that_took_an_instant_still_owes_its_picture() {
+        let mut s = Stage::default();
+        assert_eq!(s.hunt_owes(3.0), 0.0, "no hunt: nothing owed");
+        said_at(&mut s, json!({"event": "hunting", "rows": 12}), 10.0);
+        assert!((s.hunt_owes(11.0) - (super::HUNT_SHOWN - 1.0)).abs() < 1e-9);
+        // (said again: the clock of the picture does not start over)
+        said_at(&mut s, json!({"event": "hunting", "rows": 12}), 12.0);
+        assert!((s.hunt_owes(12.0) - (super::HUNT_SHOWN - 2.0)).abs() < 1e-9);
+        assert_eq!(s.hunt_owes(10.0 + super::HUNT_SHOWN + 0.1), 0.0);
+        // a run that does not hunt owes nothing
+        let mut off = Stage::default();
+        said_at(&mut off, json!({"event": "hunting", "rows": 5, "enabled": false}), 1.0);
+        assert_eq!(off.hunt_owes(1.5), 0.0);
+        s.end(true);
+        assert_eq!(s.hunt_owes(11.0), 0.0, "over: nothing owed");
+    }
 
     #[test]
     fn how_far_a_carving_is_is_what_the_run_said_last() {

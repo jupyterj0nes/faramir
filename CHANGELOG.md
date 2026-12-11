@@ -44,6 +44,9 @@
 
 ### The window
 
+- **Hunt, as a button.** Top right in an open case: it hunts the rows of the whole case again with the options and rules the case has, and writes the timeline. Nothing is read again. It is `faramir --case CASE --hunt`.
+- **What was found under what you gave is listed first.** A folder with several things in it (disk images, triage packages, folders of a host) is shown as a list when the run starts, each piece on its line with its kind, before the techniques light up. The reading goes on meanwhile: the list delays nothing.
+- **The picture of the hunt stays at least four and a half seconds.** The hunt of a few thousand rows takes about a second, and what it found used to appear out of nowhere. The run is not slower: it has ended, and the window shows what it found when the picture has had its time. With motion off nothing waits.
 - **Cancel and Esc in the options undo what was typed**, also on a new case; "Read all the evidence again" runs with what was saved. Saving while a run is busy keeps the dialog open and says why.
 - **A mark on a timeline that changed on disk** reads it again first, finds the row again and marks that one; if the row is gone, nothing is written and it says so.
 - **A saved view that cannot be read does not take the others with it:** it is kept as it is and written back untouched.

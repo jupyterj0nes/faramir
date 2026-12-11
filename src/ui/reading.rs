@@ -238,6 +238,88 @@ pub struct Shown<'a> {
     pub elapsed: f64,
     /// Why the run is held back, when it is.
     pub waiting: Option<&'a str>,
+    /// What the run found under the evidence it was given, shown first.
+    pub found: Option<Found<'a>>,
+}
+
+/// What a run found under the evidence it was given: each piece with its
+/// kind, how many things it left out, and when it said so.
+pub struct Found<'a> {
+    pub pieces: &'a [(&'static str, String)],
+    pub left_out: usize,
+    pub since: f64,
+}
+
+impl Found<'_> {
+    /// The seconds the list stays: longer for a longer list, never long.
+    pub fn stays(&self) -> f64 {
+        (2.4 + 0.3 * self.pieces.len() as f64).clamp(3.6, 6.5)
+    }
+
+    /// `5 disk images · 1 package`, in the order the kinds are read.
+    pub fn line(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        for kind in ["disk image", "package", "folder", "file"] {
+            let n = self.pieces.iter().filter(|(k, _)| *k == kind).count() as u64;
+            if n > 0 {
+                parts.push(super::views::plural(n, kind));
+            }
+        }
+        if self.left_out > 0 {
+            parts.push(format!("{} left out", self.left_out));
+        }
+        parts.join("  ·  ")
+    }
+}
+
+fn kind_color(kind: &str) -> egui::Color32 {
+    match kind {
+        "disk image" => theme::ACCENT,
+        "package" => theme::GOLD,
+        "folder" => theme::STEEL,
+        _ => theme::SILVER,
+    }
+}
+
+/// What was found under the evidence, as a list: each piece on its line with
+/// its kind, one after the other.
+fn found_picture(p: &Painter, field: Rect, found: &Found, time: f64, fade: f32) {
+    let t = (time - found.since).max(0.0);
+    // (it leaves in its last instants, for the techniques)
+    let fade = fade * ((found.stays() - t) / 0.45).clamp(0.0, 1.0) as f32;
+    let top = field.top() + 6.0;
+    p.text(pos2(field.center().x, top + 8.0), Align2::CENTER_CENTER, "F O U N D   I N   W H A T   Y O U   G A V E", theme::display(12.5), tint(theme::GOLD, fade));
+    p.text(pos2(field.center().x, top + 32.0), Align2::CENTER_CENTER, found.line(), theme::font(15.0), tint(theme::TEXT, fade));
+    let list = Rect::from_min_max(pos2(field.left(), top + 56.0), field.right_bottom());
+    let line = 27.0;
+    let fit = ((list.height() / line).floor() as usize).max(1);
+    let n = found.pieces.len();
+    let cols = n.div_ceil(fit).clamp(1, 3);
+    let per = n.div_ceil(cols).min(fit);
+    let w = (list.width() / cols as f32).min(430.0);
+    let left = list.center().x - w * cols as f32 * 0.5;
+    let shown = (per * cols).min(n);
+    for (i, (kind, name)) in found.pieces.iter().take(shown).enumerate() {
+        let (col, row) = (i / per, i % per);
+        // one after the other
+        let a = (((t - 0.25 - i as f64 * 0.16) / 0.3).clamp(0.0, 1.0) as f32) * fade;
+        if a <= 0.0 {
+            continue;
+        }
+        let y = list.top() + row as f32 * line + line * 0.5;
+        let x = left + col as f32 * w + 10.0 + (1.0 - a) * 8.0;
+        let color = kind_color(kind);
+        let chip = Rect::from_min_size(pos2(x, y - 9.5), vec2(86.0, 19.0));
+        p.rect_filled(chip, 9, tint(color, 0.16 * a));
+        p.rect_stroke(chip, 9, Stroke::new(1.0, tint(color, 0.7 * a)), egui::StrokeKind::Inside);
+        p.text(chip.center(), Align2::CENTER_CENTER, *kind, theme::font(11.0), tint(color, a));
+        let room = ((w - 116.0) / 7.4).max(8.0) as usize;
+        let text: String = if name.chars().count() > room { name.chars().take(room.saturating_sub(1)).chain(['…']).collect() } else { name.clone() };
+        p.text(pos2(chip.right() + 10.0, y), Align2::LEFT_CENTER, text, theme::mono(12.5), tint(theme::TEXT, a));
+    }
+    if shown < n {
+        p.text(pos2(list.center().x, list.bottom() - 4.0), Align2::CENTER_BOTTOM, format!("and {} more", n - shown), theme::font(11.5), tint(theme::DIM, fade));
+    }
 }
 
 fn clock(seconds: f64) -> String {
@@ -385,6 +467,11 @@ pub fn draw(p: &Painter, rect: Rect, time: f64, shown: &Shown, alive: bool, fade
     said(p, log, shown, time, lines, fade);
     // the techniques, between the two
     let field = Rect::from_min_max(pos2(rect.left() + 28.0, b.bottom() + 34.0), pos2(rect.right() - 28.0, log.top() - 16.0));
+    // what was found under the evidence comes first, when it is more than one thing: the reading goes on meanwhile
+    if let Some(found) = shown.found.as_ref().filter(|f| f.pieces.len() > 1 && time - f.since < f.stays() && field.height() > 120.0) {
+        found_picture(p, field, found, time, fade);
+        return;
+    }
     let tiles = shown.reading.tiles();
     if tiles.is_empty() || field.height() < 40.0 || field.width() < 160.0 {
         // nothing read yet: the image is being opened, its volumes copied out
@@ -417,6 +504,16 @@ pub fn draw(p: &Painter, rect: Rect, time: f64, shown: &Shown, alive: bool, fade
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn what_was_found_is_said_by_kind_and_stays_longer_when_it_is_more() {
+        let pieces = vec![("disk image", "a.E01".to_string()), ("package", "t.zip".to_string()), ("disk image", "b.vmdk".to_string()), ("folder", "host7".to_string())];
+        let f = Found { pieces: &pieces, left_out: 2, since: 0.0 };
+        assert_eq!(f.line(), "2 disk images  ·  1 package  ·  1 folder  ·  2 left out");
+        assert_eq!(f.stays(), 3.6);
+        let many: Vec<(&'static str, String)> = (0..40).map(|i| ("package", format!("t{i}.zip"))).collect();
+        assert_eq!(Found { pieces: &many, left_out: 0, since: 0.0 }.stays(), 6.5);
+    }
 
     fn technique(ev: &str, name: &str, rows: u64, done: u64, of: u64) -> serde_json::Value {
         json!({"event": "technique", "evidence": ev, "os": "windows", "technique": name, "rows": rows, "done": done, "of": of})

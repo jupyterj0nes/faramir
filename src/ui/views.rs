@@ -136,6 +136,7 @@ const THIS_MACHINE_HINT: &str = "Reads the persistence of this computer as it is
 const REMOVE_HINT: &str = "Removes this entry from this computer. You are asked first, and a backup is saved so it can be put back.";
 const PRESENT_HINT: &str = "The rows told one by one, for somebody who has not seen them: when each entry runs, where it is set and what it runs, what the technique is and how it is configured, and what this host has. It tells the rows shown when they are a choice (up to 200), and what the hunt flagged otherwise. F5 starts it, the arrows go through it, Esc leaves.";
 
+const HUNT_HINT: &str = "Hunts the rows of the whole case again, with the options and the rules the case has, and writes the timeline: every row gets its state, its score and why. Nothing is read again. From the command line: faramir --case CASE --hunt.";
 const ANALYSE_HINT: &str = "Reads the pieces of evidence that are new, then hunts the rows of the whole case again and writes the timeline. A new case asks for its options first.";
 const ADD_FILES_HINT: &str = "Choose evidence files to add: disk images (E01, VMDK, VHDX, QCOW2, raw) or triage packages (zip, tar).";
 const ADD_FOLDER_HINT: &str = "Choose a folder to add as evidence: a mounted volume, or a triage that was extracted.";
@@ -234,6 +235,9 @@ pub(super) fn header(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                 } else if app.case_path.is_some() {
                     if !app.queued.is_empty() && primary_r(ui, &format!("Analyse {} new", app.queued.len()), app.time, app.effects).on_hover_text(ANALYSE_HINT).clicked() {
                         actions.push(if app.case.is_none() { Action::OpenOptions } else { Action::Analyse });
+                    }
+                    if app.queued.is_empty() && app.case.is_some() && !app.timeline.rows.is_empty() && primary_r(ui, "Hunt", app.time, app.effects).on_hover_text(HUNT_HINT).clicked() {
+                        actions.push(Action::Hunt);
                     }
                     if !app.timeline.rows.is_empty() && ghost(ui, "Present").on_hover_text(PRESENT_HINT).clicked() {
                         actions.push(Action::Present);
@@ -582,6 +586,7 @@ fn reading_picture(app: &App, p: &egui::Painter, rect: Rect) {
         pieces: (done, app.live.len()),
         elapsed: app.run.as_ref().map(|r| r.started.elapsed().as_secs_f64()).unwrap_or(0.0),
         waiting: app.run_waiting.as_deref(),
+        found: app.found_at.map(|since| super::reading::Found { pieces: &app.found_pieces, left_out: app.found_left_out, since }),
     };
     super::reading::draw(p, rect, app.time, &shown, app.effects, 1.0);
 }
@@ -2198,7 +2203,13 @@ pub(super) fn rites(app: &mut App, ui: &mut Ui, area: Rect) {
     } else if demo.as_deref() == Some("read") {
         // (the reading by the clock alone, to show it and to check it)
         let reading = super::reading::Reading::demo(app.time);
-        let shown = super::reading::Shown { reading: &reading, names: "disk.E01".to_string(), pieces: (0, 1), elapsed: app.time % (6.0 + 73.0 * 0.16 + 3.0), waiting: None };
+        let elapsed = app.time % (6.0 + 73.0 * 0.16 + 3.0);
+        // (what a folder of a case may hold, to show the list of what was found)
+        let pieces: Vec<(&'static str, String)> = [("disk image", "dc01.E01"), ("disk image", "ws02.vmdk"), ("disk image", "srv03.raw"), ("package", "triage-ws04.zip"), ("package", "triage-ws05.zip"), ("package", "web01-uac.tar.gz"), ("folder", "host7")]
+            .iter()
+            .map(|(k, n)| (*k, n.to_string()))
+            .collect();
+        let shown = super::reading::Shown { reading: &reading, names: "intake".to_string(), pieces: (0, 7), elapsed, waiting: None, found: Some(super::reading::Found { pieces: &pieces, left_out: 1, since: app.time - elapsed }) };
         p.rect_filled(area, 10, tint(theme::BG_DEEP, 0.92));
         covers = true;
         super::reading::draw(&p, area.shrink(8.0), app.time, &shown, app.effects, 1.0);
