@@ -460,7 +460,7 @@ fn map(app: &mut App, p: &Painter, rect: Rect, resp: &egui::Response, actions: &
     let tip: Option<String> = if let Some(i) = over {
         let card = &cards[i];
         let shares: Vec<&str> = links.iter().filter_map(|&(a, b, _)| if a == i { Some(b) } else if b == i { Some(a) } else { None }).map(|other| cards[other].name.as_str()).collect();
-        let mut text = format!("{}\n{}\n{} row(s) · {} significant · {} candidate", card.name, os_name(card.os), thousands(card.total() as u64), thousands(card.counts[4] as u64), thousands(card.counts[3] as u64));
+        let mut text = format!("{}\n{}\n{} · {} significant · {} candidate", card.name, os_name(card.os), super::views::plural(card.total() as u64, "row"), thousands(card.counts[4] as u64), thousands(card.counts[3] as u64));
         if card.top_score > 0 {
             text.push_str(&format!(" · highest score {}", card.top_score));
         }
@@ -587,9 +587,9 @@ fn one(app: &mut App, ui: &mut Ui, p: &Painter, rect: Rect, host: &str, actions:
     }
     os_glyph(p, c, 15.0, card.os, theme::MOON);
     ui.interact(Rect::from_center_size(c, vec2(58.0, 58.0)), ui.scope_id().with("explorer_head_ring"), Sense::hover()).on_hover_text(format!(
-        "{}\nThe ring: its {} row(s) by hunt result.\n{} significant · {} candidate · {} habitual · {} baseline · {} not evaluated",
+        "{}\nThe ring: its {} by hunt result.\n{} significant · {} candidate · {} habitual · {} baseline · {} not evaluated",
         os_name(card.os),
-        thousands(card.total() as u64),
+        super::views::plural(card.total() as u64, "row"),
         thousands(card.counts[4] as u64),
         thousands(card.counts[3] as u64),
         thousands(card.counts[0] as u64),

@@ -216,7 +216,7 @@ pub fn found(p: &Painter, rect: Rect, since: f32, significant: u64, candidate: u
     p.text(c - vec2(0.0, 26.0), Align2::CENTER_CENTER, big, theme::display(if flagged == 0 { 34.0 } else { 76.0 }), tint(color, fade));
     p.text(c + vec2(0.0, 34.0), Align2::CENTER_CENTER, line, theme::display(15.0), tint(theme::MOON, fade));
     fx::flourish(p, c + vec2(0.0, 58.0), 150.0, tint(theme::GOLD, fade));
-    p.text(c + vec2(0.0, 80.0), Align2::CENTER_CENTER, format!("{} row(s) hunted", super::charts::thousands(rows)), theme::font(12.5), tint(theme::DIM, fade));
+    p.text(c + vec2(0.0, 80.0), Align2::CENTER_CENTER, format!("{} hunted", super::views::plural(rows, "row")), theme::font(12.5), tint(theme::DIM, fade));
 }
 
 /// How long what the hunt found stays on the window.

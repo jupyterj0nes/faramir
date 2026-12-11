@@ -21,7 +21,9 @@
 //! * **none** (one host, no baseline): nothing can be compared with anything;
 //!   the test is skipped and the run says so. Rules and stock lists still apply.
 //!
-//! Stock and known-good rows are reference, never tested.
+//! Stock and known-good rows are never tested. They are reference like any
+//! other row: with a baseline, those written before the date; one written
+//! after it, or undated, is neither reference nor tested.
 
 use std::collections::{HashMap, HashSet};
 

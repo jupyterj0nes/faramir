@@ -285,6 +285,8 @@ pub enum FaramirError {
     /// An entry of the Winsock catalogue whose packed item has no library path (3053)
     BitsQueueUnreadable(String),
     BitsJobCut(String),
+    /// A configuration file of IIS (`applicationHost.config`, a `web.config`) that is not well-formed XML (3056)
+    IisConfigParseError(String),
     InitramfsUnreadable(String),
     WinsockCatalogItem(String),
     /// Kernel module syntax error (4017)
@@ -525,6 +527,7 @@ impl FaramirError {
             Self::GitConfigSyntax(_) => "ERR_LNX_GITCONFIG_SYNTAX",
             Self::BitsQueueUnreadable(_) => "ERR_WIN_BITS_QUEUE_UNREADABLE",
             Self::BitsJobCut(_) => "ERR_WIN_BITS_JOB_CUT",
+            Self::IisConfigParseError(_) => "ERR_WIN_IIS_CONFIG_PARSE",
             Self::InitramfsUnreadable(_) => "ERR_LNX_INITRAMFS_UNREADABLE",
             Self::WinsockCatalogItem(_) => "ERR_WIN_WINSOCK_ITEM",
             Self::KernelModuleSyntax(_) => "ERR_LNX_MOD_SYNTAX",
@@ -712,6 +715,7 @@ impl FaramirError {
             Self::GitConfigSyntax(_) => 4028,
             Self::BitsQueueUnreadable(_) => 3054,
             Self::BitsJobCut(_) => 3055,
+            Self::IisConfigParseError(_) => 3056,
             Self::InitramfsUnreadable(_) => 4029,
             Self::WinsockCatalogItem(_) => 3053,
             Self::KernelModuleSyntax(_) => 4017,
@@ -819,6 +823,7 @@ impl FaramirError {
             | Self::GitConfigSyntax(_)
             | Self::BitsQueueUnreadable(_)
             | Self::BitsJobCut(_)
+            | Self::IisConfigParseError(_)
             | Self::InitramfsUnreadable(_)
             | Self::WinsockCatalogItem(_) => Severity::Warning,
 
@@ -993,6 +998,7 @@ impl FaramirError {
             | Self::GitConfigSyntax(s)
             | Self::BitsQueueUnreadable(s)
             | Self::BitsJobCut(s)
+            | Self::IisConfigParseError(s)
             | Self::InitramfsUnreadable(s)
             | Self::WinsockCatalogItem(s)
             | Self::KernelModuleSyntax(s)
@@ -1176,6 +1182,7 @@ impl FaramirError {
             Self::GitConfigSyntax(e()),
             Self::BitsQueueUnreadable(e()),
             Self::BitsJobCut(e()),
+            Self::IisConfigParseError(e()),
             Self::InitramfsUnreadable(e()),
             Self::WinsockCatalogItem(e()),
             Self::KernelModuleSyntax(e()),
@@ -1362,6 +1369,7 @@ impl fmt::Display for FaramirError {
             Self::GitConfigSyntax(e) => write!(f, "git configuration syntax error: {}", e),
             Self::BitsQueueUnreadable(e) => write!(f, "BITS queue not read: {}", e),
             Self::BitsJobCut(e) => write!(f, "BITS job that could not be read whole: {}", e),
+            Self::IisConfigParseError(e) => write!(f, "IIS configuration parse error: {}", e),
             Self::InitramfsUnreadable(e) => write!(f, "initramfs not read in full: {}", e),
             Self::WinsockCatalogItem(e) => write!(f, "Winsock catalogue entry without a library path: {}", e),
             Self::KernelModuleSyntax(e) => write!(f, "Kernel module syntax error: {}", e),

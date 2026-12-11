@@ -216,6 +216,17 @@ fn copy_out(fs: &dyn FileSystem, entry: &Entry, dest: &Path) -> bool {
 }
 
 /// The files of one folder whose name passes `wanted`.
+/// The `web.config` files of a site of IIS, down to four folders under `inetpub`.
+fn site_configs(fs: &dyn FileSystem, dir: &str, dest: &Path, depth: usize) -> usize {
+    let mut n = copy_matching(fs, dir, dest, |name| name.eq_ignore_ascii_case(crate::windows::techniques::IIS_SITE_CONFIG_FILE));
+    if depth < 4 {
+        for (name, e) in listing(fs, dir).into_iter().filter(|(_, e)| e.kind == EntryKind::Dir) {
+            n += site_configs(fs, &e.path, &dest.join(&name), depth + 1);
+        }
+    }
+    n
+}
+
 fn copy_matching(fs: &dyn FileSystem, dir: &str, dest: &Path, wanted: impl Fn(&str) -> bool) -> usize {
     listing(fs, dir).iter().filter(|(name, e)| wanted(name) && copy_out(fs, e, &dest.join(name))).count()
 }
@@ -357,6 +368,10 @@ fn stage_windows(fs: &dyn FileSystem, part_dir: &Path, snapshot: bool) -> usize 
     total += copy_matching(fs, "/Windows/System32/inetsrv/config", &["Windows", "System32", "inetsrv", "config"].iter().fold(part_dir.to_path_buf(), |p, c| p.join(c)), iis_config);
     for (name, kept) in listing(fs, "/inetpub/history").into_iter().filter(|(_, e)| e.kind == EntryKind::Dir) {
         total += copy_matching(fs, &kept.path, &part_dir.join("inetpub").join("history").join(&name), iis_config);
+    }
+    // the web.config of each site: the managed modules it adds (inetpub/<site>/..., four folders deep)
+    for (name, site) in listing(fs, "/inetpub").into_iter().filter(|(n, e)| e.kind == EntryKind::Dir && !n.eq_ignore_ascii_case("history")) {
+        total += site_configs(fs, &site.path, &part_dir.join("inetpub").join(&name), 1);
     }
     for rel in [&["Program Files", "Google", "Chrome", "Application"][..], &["Program Files (x86)", "Google", "Chrome", "Application"][..], &["Program Files (x86)", "Microsoft", "Edge", "Application"][..]] {
         total += copy_matching(fs, &format!("/{}", rel.join("/")), &rel.iter().fold(part_dir.to_path_buf(), |p, c| p.join(c)), |name| name.to_lowercase().ends_with("external_extensions.json"));

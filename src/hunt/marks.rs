@@ -98,6 +98,20 @@ impl Marks {
         self.map.get(&row_hash(base))
     }
 
+    /// How many of the marked rows are none of `rows` (each the 14 event
+    /// columns of a row of the new timeline): marks of rows the evidence no
+    /// longer gives, which the new timeline cannot carry.
+    pub fn unmatched<B: AsRef<[String]>>(&self, rows: impl IntoIterator<Item = B>) -> usize {
+        let mut left: std::collections::HashSet<u64> = self.map.keys().copied().collect();
+        for base in rows {
+            if left.is_empty() {
+                break;
+            }
+            left.remove(&row_hash(base.as_ref()));
+        }
+        left.len()
+    }
+
     pub fn len(&self) -> usize {
         self.map.len()
     }
@@ -184,5 +198,22 @@ mod tests {
         assert!(m.is_empty());
         assert_eq!(errs[0].error_number(), 7014);
         assert!(errs[0].to_string().contains("verdict/notes"), "{}", errs[0]);
+    }
+
+    #[test]
+    fn the_marks_of_rows_that_are_gone_are_counted() {
+        let p = tmp("gone.csv");
+        let row = |command: &str, verdict: &str| format!("2026-10-28 12:00:00.000,H,linux:cron:system_job,0,,root,,,,root,,,{command},crond,,,,{verdict},\n");
+        std::fs::write(&p, format!("{}\n{}{}{}", crate::csv_out::HEADER, row("/usr/bin/a", "benign"), row("/usr/bin/b", "confirmed"), row("/usr/bin/c", ""))).unwrap();
+        let (m, _) = Marks::load(std::slice::from_ref(&p));
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(m.len(), 2);
+        let base = |command: &str| -> Vec<String> { ["2026-10-28 12:00:00.000", "H", "linux:cron:system_job", "0", "", "root", "", "", "", "root", "", "", command, "crond"].iter().map(|s| s.to_string()).collect() };
+        // every marked row is still there, twice over: none is left behind
+        assert_eq!(m.unmatched([base("/usr/bin/a"), base("/usr/bin/b"), base("/usr/bin/a"), base("/usr/bin/c")]), 0);
+        // the row of b is gone: its mark is of no row
+        assert_eq!(m.unmatched([base("/usr/bin/a"), base("/usr/bin/c")]), 1);
+        assert_eq!(m.unmatched(Vec::<Vec<String>>::new()), 2);
+        assert_eq!(Marks::default().unmatched([base("/usr/bin/a")]), 0);
     }
 }

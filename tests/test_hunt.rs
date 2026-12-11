@@ -108,10 +108,10 @@ fn cli_rejects_bad_baseline_and_alpha() {
     let root = linux_tree(&d);
     let out = d.join("out.csv");
     let (code, _, err) = run(&["-d", root.to_str().unwrap(), "-o", out.to_str().unwrap(), "--baseline", "31/10/2026", "--silent"]);
-    assert_eq!(code, 1);
+    assert_eq!(code, 2);
     assert!(err.contains("7001"), "{err}");
     let (code, _, err) = run(&["-d", root.to_str().unwrap(), "-o", out.to_str().unwrap(), "--alpha", "1.5", "--silent"]);
-    assert_eq!(code, 1);
+    assert_eq!(code, 2);
     assert!(err.contains("7002"), "{err}");
     assert!(!out.exists());
 }

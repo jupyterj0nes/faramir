@@ -195,10 +195,10 @@ fn the_case_remembers_how_it_is_hunted() {
     // a date or an alpha that cannot be: said, and the case is left as it was
     let before = std::fs::read(&file).unwrap();
     let (code, _, err) = run(&["--case", &case, "--baseline", "yesterday"]);
-    assert_eq!(code, 1);
+    assert_eq!(code, 2);
     assert!(err.contains("ERR_HUNT_BASELINE_INVALID") || err.contains("Baseline date not understood"), "{err}");
     let (code, _, _) = run(&["--case", &case, "--alpha", "3"]);
-    assert_eq!(code, 1);
+    assert_eq!(code, 2);
     assert_eq!(std::fs::read(&file).unwrap(), before);
 }
 
@@ -244,7 +244,7 @@ fn evidence_is_taken_out_and_what_cannot_be_read_is_said() {
     assert!(rows(&d.join("lab.csv")).iter().all(|r| r[1] == "WS02"));
     assert!(a.join("SOFTWARE").is_file());
     let (code, _, err) = run(&["--case", &case, "--remove", "WS01"]);
-    assert_eq!(code, 1);
+    assert_eq!(code, 2);
     assert!(err.contains("No such evidence"), "{err}");
 
     // a piece that is not there: the run says so, keeps it as failed and ends with 2
@@ -271,12 +271,12 @@ fn what_only_a_case_understands_asks_for_one() {
         let mut args = vec!["-d", "."];
         args.extend(flag.iter().copied());
         let (code, _, err) = run(&args);
-        assert_eq!(code, 1, "{flag:?}");
+        assert_eq!(code, 2, "{flag:?}");
         assert!(err.contains("ERR_CASE_FLAG_NEEDS_CASE") || err.contains("Only with --case"), "{flag:?}: {err}");
     }
     // a new case with nothing in it, and a file that is not a case
     let (code, _, err) = run(&["--case", &s(&d.join("empty"))]);
-    assert_eq!(code, 1);
+    assert_eq!(code, 2);
     assert!(err.contains("needs evidence"), "{err}");
     assert!(!d.join("empty.faramir").exists());
     d.write("notes.faramir", b"not a case");
@@ -359,7 +359,7 @@ fn an_entry_is_removed_from_this_machine_only_when_it_is_of_it_and_can_be() {
         run(&a)
     };
     let unsupported = !cfg!(windows);
-    for (row, says) in [("1", "only what --live read on this machine"), ("2", "will not remove"), ("3", "nothing to remove"), ("4", "by itself in this version"), ("9", "has no row 9"), ("0", "has no row 0")] {
+    for (row, says) in [("1", "only what --live read on this machine"), ("2", "will not remove"), ("3", "nothing to remove"), ("4", "not there now"), ("9", "has no row 9"), ("0", "has no row 0")] {
         for yes in [false, true] {
             let (code, out, err) = ask(row, yes);
             assert_eq!(code, 1, "row {row}: {out} {err}");
@@ -498,7 +498,7 @@ fn a_row_says_why_it_has_its_score_and_a_rule_is_set_for_the_case() {
     // a row the timeline does not have
     for bad in ["0", "9999"] {
         let (code, _, err) = run(&["--case", &case, "--why", bad]);
-        assert_eq!(code, 1, "{err}");
+        assert_eq!(code, 2, "{err}");
         assert!(err.contains("No such row") && err.contains("1 is the first row under the header"), "{err}");
     }
 
@@ -593,7 +593,7 @@ fn the_work_on_a_case_is_done_from_the_command_line() {
         let mut full = vec!["--case", case.as_str()];
         full.extend(args.iter().copied());
         let (code, _, err) = run(&full);
-        assert_eq!(code, 1, "{args:?}: {err}");
+        assert_eq!(code, 2, "{args:?}: {err}");
         assert!(err.contains(said), "{args:?}: {err}");
     }
     assert_eq!(std::fs::read(&timeline).unwrap(), before);

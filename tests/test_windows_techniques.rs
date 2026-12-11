@@ -814,7 +814,76 @@ fn the_modules_of_iis_are_read_and_dated_by_the_history_iis_keeps() {
     let scoped = row(r"modules\RequestTap (location Default Web Site/api)");
     assert_eq!(scoped.value, "Contoso.Web.Hooks.RequestTap, Contoso.Web.Hooks");
     assert_eq!(scoped.timestamp, "2023-11-18 09:33:20.000");
-    assert!(!diag::has("ERR_WIN_TASK_XML_PARSE"));
+    assert!(!diag::has("ERR_WIN_IIS_CONFIG_PARSE"));
+}
+
+/// A site adds managed modules in its own `web.config`. IIS keeps no history
+/// of that file, so its modules are dated by the file; one that is too deep,
+/// or in the history, or not under `inetpub`, is not read.
+#[test]
+fn the_modules_a_site_adds_in_its_web_config_are_rows_dated_by_the_file() {
+    const SITE: &str = r#"<?xml version="1.0"?>
+<configuration>
+  <system.webServer>
+    <modules>
+      <remove name="WebDAVModule" />
+      <add name="TraceTap" type="Contoso.Site.TraceTap, Contoso.Site" />
+      <add name="Session" type="System.Web.SessionState.SessionStateModule" />
+      <add name="UriCacheModule" />
+    </modules>
+  </system.webServer>
+</configuration>
+"#;
+    let d = TempDir::new("t_iis_site");
+    write_at(&d, "C/Windows/System32/inetsrv/config/applicationHost.config", &iis_config("", ""), 1_700_300_000);
+    write_at(&d, "C/inetpub/wwwroot/web.config", SITE, 1_700_400_000);
+    write_at(&d, "C/inetpub/wwwroot/app/api/web.config", &SITE.replace("TraceTap", "ApiTap"), 1_700_500_000);
+    // not read: five folders under inetpub, a copy inside the history, a web.config of something else
+    write_at(&d, "C/inetpub/wwwroot/a/b/c/d/web.config", SITE, 1_700_600_000);
+    write_at(&d, "C/inetpub/history/CFGHISTORY_0000000001/web.config", SITE, 1_700_600_000);
+    write_at(&d, "C/Users/bob/source/web.config", SITE, 1_700_600_000);
+    diag::clear();
+    let mut set = HiveSet::empty();
+    let p = run_technique(TechniqueId::IisModules, &mut set, Some(&d.path));
+    let of_sites: Vec<_> = p.iter().filter(|x| x.origin.to_lowercase().ends_with("web.config")).collect();
+    // two sites, two typed modules each: the <remove> and the line with no type are not rows
+    assert_eq!(of_sites.len(), 4, "{of_sites:?}");
+    let row = |ends: &str, path: &str| of_sites.iter().find(|x| x.origin.replace('\\', "/").ends_with(ends) && x.path == path).unwrap_or_else(|| panic!("no row {path} in {ends}: {of_sites:?}"));
+    let tap = row("inetpub/wwwroot/web.config", r"modules\TraceTap");
+    assert_eq!(tap.value, "Contoso.Site.TraceTap, Contoso.Site");
+    assert_eq!(tap.timestamp, "2023-11-19 13:20:00.000");
+    assert_eq!(tap.technique, "IIS Module");
+    assert_eq!(row("inetpub/wwwroot/web.config", r"modules\Session").value, "System.Web.SessionState.SessionStateModule");
+    let api = row("inetpub/wwwroot/app/api/web.config", r"modules\ApiTap");
+    assert_eq!(api.timestamp, "2023-11-20 17:06:40.000");
+    assert!(!diag::has("ERR_WIN_IIS_CONFIG_PARSE"));
+
+    // a web.config that is not XML is said, and the server's own modules are still read
+    write_at(&d, "C/inetpub/wwwroot/web.config", "<configuration><system.webServer><modules><add name=", 1_700_400_000);
+    diag::clear();
+    let p = run_technique(TechniqueId::IisModules, &mut set, Some(&d.path));
+    assert!(diag::has("ERR_WIN_IIS_CONFIG_PARSE"));
+    assert!(p.iter().any(|x| x.path == r"globalModules\UriCacheModule") && p.iter().any(|x| x.path == r"modules\ApiTap"), "{p:?}");
+}
+
+#[test]
+fn where_a_web_config_of_a_site_is() {
+    use std::path::Path;
+    for yes in ["inetpub/wwwroot/web.config", "C/inetpub/wwwroot/app/web.config", "partition_0/Inetpub/sites/shop/api/v2/Web.Config"] {
+        assert!(is_iis_site_config(Path::new(yes)), "{yes}");
+    }
+    for no in ["inetpub/web.config", "inetpub/history/CFGHISTORY_0000000001/web.config", "inetpub/wwwroot/a/b/c/d/web.config", "Users/bob/web.config", "inetpub/wwwroot/app.config"] {
+        assert!(!is_iis_site_config(Path::new(no)), "{no}");
+    }
+}
+
+#[test]
+fn a_configuration_of_iis_that_is_not_xml_has_its_own_code() {
+    use faramir::errors::{FaramirError, Severity};
+    let e = FaramirError::IisConfigParseError("applicationHost.config: unexpected end of stream".into());
+    assert_eq!((e.code(), e.error_number(), e.severity()), ("ERR_WIN_IIS_CONFIG_PARSE", 3056, Severity::Warning));
+    assert!(e.to_string().contains("IIS configuration parse error") && e.to_string().contains("unexpected end of stream"));
+    assert!(FaramirError::catalog().iter().any(|c| c.code() == "ERR_WIN_IIS_CONFIG_PARSE" && c.error_number() == 3056));
 }
 
 #[test]
@@ -832,7 +901,7 @@ fn a_server_with_no_history_gives_its_modules_with_no_date_and_a_broken_file_giv
     broken.write("C/Windows/System32/inetsrv/config/applicationHost.config", b"<configuration><system.webServer><globalModules><add name=");
     diag::clear();
     assert!(run_technique(TechniqueId::IisModules, &mut set, Some(&broken.path)).is_empty());
-    assert!(diag::has("ERR_WIN_TASK_XML_PARSE"));
+    assert!(diag::has("ERR_WIN_IIS_CONFIG_PARSE") && !diag::has("ERR_WIN_TASK_XML_PARSE"));
     assert!(run_technique(TechniqueId::IisModules, &mut set, None).is_empty());
 }
 

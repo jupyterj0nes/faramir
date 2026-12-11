@@ -106,7 +106,7 @@ impl App {
             (Some(exe), Some(folder)) => match window_arguments(&folder, &events).and_then(|args| start_window(&exe, &args)) {
                 Ok(()) => {
                     let left = if unnamed > 0 { format!(" ({unnamed} without a host left out)") } else { String::new() };
-                    self.say(format!("agentc00pr opened on {folder}, on {} row(s){left}", events.len()), theme::ACCENT)
+                    self.say(format!("agentc00pr opened on {folder}, on {}{left}", super::views::plural(events.len() as u64, "row")), theme::ACCENT)
                 }
                 Err(e) => self.say(e, theme::EMBER),
             },
@@ -148,7 +148,7 @@ impl App {
         let events = d.events.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         d.rx = Some(rx);
-        d.msg = format!("Putting {} timeline(s) into {folder}…", files.len());
+        d.msg = format!("Putting {} into {folder}…", super::views::plural(files.len() as u64, "timeline"));
         std::thread::spawn(move || {
             let _ = tx.send(take(&exe, &folder, new_name.as_deref(), &files, &events));
         });
@@ -217,7 +217,7 @@ impl App {
                 ui.label(RichText::new("No timeline is open.").font(theme::font(12.0)).color(theme::DIM));
             }
             if !d.events.is_empty() {
-                ui.label(RichText::new(format!("Once the timeline is in a case, agentc00pr opens on the {} row(s) picked here, and only them.", d.events.len())).font(theme::font(12.0)).color(theme::ACCENT)).on_hover_text("The rows picked here are named to agentc00pr, which opens showing only them.");
+                ui.label(RichText::new(format!("Once the timeline is in a case, agentc00pr opens on the {} picked here, and only {}.", super::views::plural(d.events.len() as u64, "row"), if d.events.len() == 1 { "it" } else { "them" })).font(theme::font(12.0)).color(theme::ACCENT)).on_hover_text("The rows picked here are named to agentc00pr, which opens showing only them.");
             }
             match &d.link {
                 Some(Link::OpenedFrom(folder)) => {

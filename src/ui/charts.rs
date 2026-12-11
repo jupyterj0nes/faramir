@@ -246,7 +246,7 @@ pub fn over_time(ui: &mut Ui, rect: Rect, h: &Histogram, baseline: Option<i64>, 
         let b = &h.buckets[i];
         let (from, to) = h.range(i);
         let total: u32 = b.iter().sum();
-        let mut tip = format!("{} to {} (UTC)\n{} row(s)", data::format_time(from, true), data::format_time(to, true), thousands(total as u64));
+        let mut tip = format!("{} to {} (UTC)\n{}", data::format_time(from, true), data::format_time(to, true), super::views::plural(total as u64, "row"));
         for slot in (0..5).rev() {
             if b[slot] > 0 {
                 tip.push_str(&format!("\n{} {}", b[slot], theme::state_label(slot)));
@@ -348,8 +348,8 @@ pub fn states(ui: &mut Ui, rect: Rect, counts: [u32; 5], on: [bool; 5], pace: Pa
         ring.on_hover_text_at_pointer(state_tip(slot, counts[slot], total));
     } else if hover.is_some_and(|h| (h - c).length() < r0 - 2.0) {
         ring.on_hover_text_at_pointer(format!(
-            "{} flagged row(s) among the {} shown: {} significant and {} candidate.\nFlagged means the hunt found the row unusual enough to review.",
-            thousands(flagged as u64),
+            "{} among the {} shown: {} significant and {} candidate.\nFlagged means the hunt found the row unusual enough to review.",
+            super::views::plural(flagged as u64, "flagged row"),
             thousands(total as u64),
             thousands(counts[4] as u64),
             thousands(counts[3] as u64)
@@ -390,9 +390,9 @@ fn state_tip(slot: usize, n: u32, total: u32) -> String {
     ][slot.min(4)];
     let share = if total == 0 { 0.0 } else { n as f32 * 100.0 / total as f32 };
     format!(
-        "{}: {} row(s), {share:.1}% of the rows shown\n{meaning}\nClick: keep only the rows of this state. Click again: every state.",
+        "{}: {}, {share:.1}% of the rows shown\n{meaning}\nClick: keep only the rows of this state. Click again: every state.",
         theme::state_label(slot),
-        thousands(n as u64)
+        super::views::plural(n as u64, "row")
     )
 }
 
@@ -444,8 +444,8 @@ pub fn named_bars(ui: &mut Ui, rect: Rect, items: &[Named], selected: Option<&st
         text(&p, pos2(row.right(), row.center().y), Align2::RIGHT_CENTER, thousands(total as u64), 11.5, theme::DIM);
         let clicked = resp.clicked();
         resp.on_hover_text(format!(
-            "{name}\n{} row(s): {} significant, {} candidate, {} habitual, {} baseline, {} not evaluated\nClick: keep only the rows of this {what}. Click again: every {what}.",
-            thousands(total as u64),
+            "{name}\n{}: {} significant, {} candidate, {} habitual, {} baseline, {} not evaluated\nClick: keep only the rows of this {what}. Click again: every {what}.",
+            super::views::plural(total as u64, "row"),
             b[4],
             b[3],
             b[0],
@@ -462,7 +462,11 @@ pub fn named_bars(ui: &mut Ui, rect: Rect, items: &[Named], selected: Option<&st
         let at = if fit > 1 { pos2(rect.right(), rect.top() + line * (shown.len() as f32 + 0.5)) } else { pos2(rect.right(), rect.bottom() - 6.0) };
         let said = text(&p, at, Align2::RIGHT_CENTER, format!("+{left_out} more"), 10.5, theme::FAINT);
         ui.interact(said.expand(3.0), ui.scope_id().with(("bar_more", host)), Sense::hover())
-            .on_hover_text(format!("{left_out} more {what}(s) do not fit in this card. They come after these in the same order: what the hunt flagged first."));
+            .on_hover_text(if left_out == 1 {
+                format!("1 more {what} does not fit in this card. It comes after these in the same order: what the hunt flagged first.")
+            } else {
+                format!("{left_out} more {what}s do not fit in this card. They come after these in the same order: what the hunt flagged first.")
+            });
     }
     picked
 }
@@ -521,7 +525,7 @@ pub fn heatmap(ui: &mut Ui, rect: Rect, m: &Matrix, pace: Pace) -> Option<Pick> 
                 text(&p, cell.center(), Align2::CENTER_CENTER, n, 11.0, if score >= 20 { theme::BG_DEEP } else { theme::TEXT });
             }
             let clicked = resp.clicked();
-            resp.on_hover_text(format!("{host} · {technique}\n{n} flagged row(s), highest score {score}\nClick: open these rows in the Timeline."));
+            resp.on_hover_text(format!("{host} · {technique}\n{}, highest score {score}\nClick: open these rows in the Timeline.", super::views::plural(n as u64, "flagged row")));
             if clicked {
                 picked = Some(Pick::Cell(host.clone(), technique.clone()));
             }
@@ -537,7 +541,7 @@ pub fn heatmap(ui: &mut Ui, rect: Rect, m: &Matrix, pace: Pace) -> Option<Pick> 
         let shape = egui::epaint::TextShape::new(at, galley, color).with_angle(-LEAN);
         p.with_clip_rect(rect.expand(6.0)).add(shape);
         let (rows, hosts) = m.cells.iter().fold((0u64, 0usize), |(rows, hosts), line| (rows + line[k].0 as u64, hosts + usize::from(line[k].0 > 0)));
-        resp.on_hover_text(format!("{t}\n{} flagged row(s) on {hosts} host(s)", thousands(rows)));
+        resp.on_hover_text(format!("{t}\n{} on {}", super::views::plural(rows, "flagged row"), super::views::plural(hosts as u64, "host")));
     }
     for (h, host) in m.hosts.iter().enumerate() {
         let y = grid.top() + ch * h as f32;
@@ -546,7 +550,7 @@ pub fn heatmap(ui: &mut Ui, rect: Rect, m: &Matrix, pace: Pace) -> Option<Pick> 
         let color = if resp.hovered() || lit.is_some_and(|(l, _)| l == h) { theme::TEXT } else { theme::mix(theme::DIM, theme::TEXT, 0.6) };
         clipped(&p, zone, pos2(rect.left(), y + ch / 2.0), Align2::LEFT_CENTER, host, 11.5, color);
         let (rows, techniques) = m.cells[h].iter().fold((0u64, 0usize), |(rows, techniques), cell| (rows + cell.0 as u64, techniques + usize::from(cell.0 > 0)));
-        resp.on_hover_text(format!("{host}\n{} flagged row(s) in {techniques} technique(s)", thousands(rows)));
+        resp.on_hover_text(format!("{host}\n{} in {}", super::views::plural(rows, "flagged row"), super::views::plural(techniques as u64, "technique")));
     }
     picked
 }
@@ -598,7 +602,7 @@ pub fn score_bars(ui: &mut Ui, rect: Rect, bins: [u32; 10], kept: Option<(u8, u8
         if resp.clicked() {
             picked = Some(Pick::Score(lo, hi));
         }
-        let mut tip = format!("score {lo} to {hi}: {n} row(s) flagged");
+        let mut tip = format!("score {lo} to {hi}: {} flagged", super::views::plural(n as u64, "row"));
         // at score 0 the odds say nothing: one row in one
         if lo > 0 {
             tip.push_str(&format!("\none normal row in {} shows this much", thousands(huntscale::score::one_in(i as u32 * 10))));
@@ -632,9 +636,9 @@ pub fn week(ui: &mut Ui, rect: Rect, w: &[[u32; 24]; 7], kept: Option<(u8, u8)>,
         let zone = Rect::from_min_max(pos2(rect.left(), grid.top() + ch * d as f32), pos2(grid.left() - 1.0, grid.top() + ch * (d + 1) as f32));
         let total: u64 = w[d].iter().map(|n| *n as u64).sum();
         ui.interact(zone, ui.scope_id().with(("week_day", d)), Sense::hover()).on_hover_text(format!(
-            "{} (UTC): {} row(s) written{}",
+            "{} (UTC): {} written{}",
             DAYS[d],
-            thousands(total),
+            super::views::plural(total, "row"),
             if d >= 5 { "\nAmber: a weekend." } else { "" }
         ));
     }
@@ -667,8 +671,9 @@ pub fn week(ui: &mut Ui, rect: Rect, w: &[[u32; 24]; 7], kept: Option<(u8, u8)>,
                 picked = Some(Pick::Hour(d as u8, hour as u8));
             }
             resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!(
-                "{} {hour:02}:00 to {hour:02}:59 UTC: {n} row(s)\nClick: keep only the rows written then. Click again: every hour.\nAmber: a weekend, or before 07:00 or from 20:00 UTC.",
-                DAYS[d]
+                "{} {hour:02}:00 to {hour:02}:59 UTC: {}\nClick: keep only the rows written then. Click again: every hour.\nAmber: a weekend, or before 07:00 or from 20:00 UTC.",
+                DAYS[d],
+                super::views::plural(n as u64, "row")
             ));
         }
     }

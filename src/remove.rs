@@ -8,18 +8,30 @@
 //! step the command an administrator would type. Nothing is done until
 //! [`carry_out`] is called with that plan.
 //!
-//! Three rules keep it safe:
-//! - the entry is looked for on the system as it is **now**; if it is not
-//!   found exactly once, nothing is planned;
-//! - only kinds whose removal cannot leave Windows unable to start or to log
-//!   on are removed (a Run value, a task, a service that is not a driver…);
-//!   for the rest faramir says where the entry is and leaves it to a person;
-//! - whatever is removed is copied first, and the plan says how to put it back.
+//! Four rules keep it safe:
+//! - the entry is looked for on the system as it is **now**, and what it runs
+//!   now is compared with what the row said: a value's data, the values of a
+//!   key, a service's ImagePath, the actions of a task. If it is not there, or
+//!   it runs something else, nothing is planned;
+//! - what Windows needs is refused whatever the row says: a driver, a service
+//!   that starts with the boot, a service of Windows itself (svchost, or an
+//!   image under System32), and any registry path that is not under the keys
+//!   the technique is read from, or that touches Winlogon, the Session
+//!   Manager, the LSA, a whole service or a whole Run key (`guard`);
+//! - whatever is removed is copied first, and the plan says how to put it
+//!   back. No step that deletes is done without its copy before it;
+//! - kinds whose removal can leave Windows unable to start or to log on are
+//!   not removed at all: faramir says where the entry is and leaves it to a
+//!   person.
 //!
 //! Every program run is Windows' own, by full path under the system folder.
 
 use crate::errors::FaramirError;
-use crate::windows::techniques::{KeyRoot, Root, POLICIES_RUN_ROOTS, RUNONCE_ROOTS, RUN_ROOTS};
+use crate::windows::extra::SHELLEX_HANDLERS;
+use crate::windows::techniques::{
+    KeyRoot, Root, ACTIVE_SETUP_ROOTS, APP_PATHS_ROOTS, APP_SHIM_ROOTS, CLASSES_ROOTS, CMD_AUTORUN_ROOTS, COM_CLSID_ROOTS, COM_TREATAS_ROOTS, DISK_CLEANUP_ROOTS, ENVIRONMENT_ROOTS, EXPLORER_HOOK_ROOTS, IFEO_ROOTS,
+    NETSH_ROOTS, OFFICE_TEST_ROOTS, POLICIES_RUN_ROOTS, RUNONCE_ROOTS, RUN_ROOTS, SILENT_PROCESS_EXIT_ROOTS, SSODL_ROOTS, TELEMETRY_ROOTS,
+};
 use std::path::{Path, PathBuf};
 
 /// What a row of the timeline says of an entry.
@@ -33,16 +45,22 @@ pub struct Row<'a> {
     pub command: &'a str,
 }
 
+/// The name `reg query` gives the unnamed value of a key, and a row too.
+const DEFAULT_VALUE: &str = "(Default)";
+
 /// One thing done to the system, or one copy made before it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
     /// A key and all under it, exported to a `.reg` file (a double click puts it back).
     ExportKey { key: String, file: PathBuf },
+    /// `(Default)` is the unnamed value of the key.
     DeleteValue { key: String, value: String },
     DeleteKey { key: String },
     CopyFile { from: PathBuf, to: PathBuf },
     /// The file is moved into the backup folder: it is gone from where it ran.
     MoveFile { from: PathBuf, to: PathBuf },
+    /// The XML of a task as the Task Scheduler gives it, written to a file.
+    ExportTask { name: String, file: PathBuf },
     DeleteTask { name: String },
     /// Stopped if it is running; a service that was not running is no failure.
     StopService { name: String },
@@ -56,17 +74,19 @@ fn q(s: &str) -> String {
 impl Step {
     /// Does this step change the system (and not only copy out of it)?
     pub fn changes(&self) -> bool {
-        !matches!(self, Step::ExportKey { .. } | Step::CopyFile { .. })
+        !matches!(self, Step::ExportKey { .. } | Step::CopyFile { .. } | Step::ExportTask { .. })
     }
 
     /// The step as the command an administrator would type.
     pub fn command_line(&self) -> String {
         match self {
             Step::ExportKey { key, file } => format!("reg export {} {} /y /reg:64", q(key), q(&file.to_string_lossy())),
+            Step::DeleteValue { key, value } if value.eq_ignore_ascii_case(DEFAULT_VALUE) => format!("reg delete {} /ve /f /reg:64", q(key)),
             Step::DeleteValue { key, value } => format!("reg delete {} /v {} /f /reg:64", q(key), q(value)),
             Step::DeleteKey { key } => format!("reg delete {} /f /reg:64", q(key)),
             Step::CopyFile { from, to } => format!("copy {} {}", q(&from.to_string_lossy()), q(&to.to_string_lossy())),
             Step::MoveFile { from, to } => format!("move {} {}", q(&from.to_string_lossy()), q(&to.to_string_lossy())),
+            Step::ExportTask { name, file } => format!("schtasks /query /tn {} /xml > {}", q(name), q(&file.to_string_lossy())),
             Step::DeleteTask { name } => format!("schtasks /delete /tn {} /f", q(name)),
             Step::StopService { name } => format!("sc stop {}", q(name)),
             Step::DeleteService { name } => format!("sc delete {}", q(name)),
@@ -79,7 +99,7 @@ impl Step {
 pub struct Plan {
     /// The entry by its name alone: the value, the key, the task, the file.
     pub name: String,
-    /// What it runs.
+    /// What it runs on the system now (what was compared with the row).
     pub runs: String,
     /// What is removed, in a line.
     pub what: String,
@@ -115,11 +135,16 @@ pub trait System {
     fn value_exists(&self, key: &str, name: &str) -> bool;
     /// The values of a key: (name, data as `reg query` prints it).
     fn values(&self, key: &str) -> Vec<(String, String)>;
+    /// The data of the unnamed value of a key, when the key is there.
+    fn default_value(&self, key: &str) -> Option<String>;
+    /// The values of a key and of every key under it: (name, data).
+    fn tree_values(&self, key: &str) -> Vec<(String, String)>;
     /// The profiles of the machine: (SID, folder of the profile).
     fn profiles(&self) -> Vec<(String, String)>;
     fn file_exists(&self, path: &Path) -> bool;
-    fn task_exists(&self, name: &str) -> bool;
-    fn service_exists(&self, name: &str) -> bool;
+    /// The XML of a task as `schtasks /query /tn <name> /xml` prints it;
+    /// `None` when there is no such task (or it cannot be seen).
+    fn task_xml(&self, name: &str) -> Option<String>;
     /// `C:`
     fn drive(&self) -> String;
     /// `C:\Windows`
@@ -131,7 +156,7 @@ pub trait System {
 enum Kind {
     /// A value among the values of an autostart key, found by what it runs.
     RunValue(&'static [KeyRoot]),
-    /// The key or the value the row names.
+    /// The key or the value the row names, under the keys its technique reads.
     Registry,
     StartupFile,
     Task,
@@ -141,6 +166,26 @@ enum Kind {
 /// Kinds faramir does not remove yet, and whose removal would not harm Windows.
 const HARMLESS_BUT_NOT_YET: [&str; 8] = ["iis_module", "browser_extension", "bits_job", "wmi_event_subscription", "office_add-in", "outlook_home_page_or_macro", "powershell_profile_script", "windows_terminal_startonuserlogin"];
 
+/// The kinds removed as a key or a value of the registry. Each has its places in [`places`].
+const REGISTRY_KINDS: [&str; 16] = [
+    "app_paths",
+    "active_setup_stubpath",
+    "com_object_hijacking",
+    "com_treatas_redirect",
+    "netsh_helper_dll",
+    "shell_extension___bho",
+    "shellserviceobjectdelayload",
+    "service_failure_command",
+    "telemetry_controller_command",
+    "disk_cleanup_handler",
+    "application_shim_database",
+    "image_file_execution_options",
+    "silent_process_exit_monitor",
+    "command_processor_autorun_key",
+    "user_init_mpr_logon_script",
+    "office_test_dll",
+];
+
 fn kind_of(slug: &str) -> Option<Kind> {
     Some(match slug {
         "registry_run_key" => Kind::RunValue(RUN_ROOTS),
@@ -149,11 +194,112 @@ fn kind_of(slug: &str) -> Option<Kind> {
         "startup_folder" => Kind::StartupFile,
         "scheduled_task" | "scheduled_task__xml_" => Kind::Task,
         "windows_service" => Kind::Service,
-        "app_paths" | "active_setup_stubpath" | "com_object_hijacking" | "com_treatas_redirect" | "netsh_helper_dll" | "shell_extension___bho" | "shellserviceobjectdelayload"
-        | "service_failure_command" | "telemetry_controller_command" | "disk_cleanup_handler" | "application_shim_database" | "group_policy_extension_dll" | "image_file_execution_options"
-        | "silent_process_exit_monitor" | "command_processor_autorun_key" | "user_init_mpr_logon_script" | "office_test_dll" => Kind::Registry,
+        s if REGISTRY_KINDS.contains(&s) => Kind::Registry,
         _ => return None,
     })
+}
+
+/// What a row of a registry kind names, and so what is deleted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Target {
+    /// A key: it goes whole, when a value under it runs what the row said.
+    Key,
+    /// A value of a key: the last part of the path is its name.
+    Value,
+    /// The row names a key; what runs is its value of this name, and only that value goes.
+    ValueNamed(&'static str),
+    /// A value whose name is all there is to it (its data is a date): it is there or it is not.
+    Listed,
+}
+
+/// One shape a row of a technique has below a root the technique reads.
+#[derive(Debug, Clone, Copy)]
+struct Form {
+    /// How many parts the path has below the root: never none, so never the root itself.
+    depth: usize,
+    target: Target,
+    /// The names the last part may have; empty when any name is right.
+    last: &'static [&'static str],
+}
+
+const A_KEY: &[Form] = &[Form { depth: 1, target: Target::Key, last: &[] }];
+const A_VALUE: &[Form] = &[Form { depth: 1, target: Target::Value, last: &[] }];
+const STUB_PATH: &[Form] = &[Form { depth: 1, target: Target::ValueNamed("StubPath"), last: &[] }];
+const MONITOR_PROCESS: &[Form] = &[Form { depth: 1, target: Target::ValueNamed("MonitorProcess"), last: &[] }];
+const A_SERVER: &[Form] = &[Form { depth: 2, target: Target::Key, last: &["InprocServer32", "LocalServer32"] }];
+const TREAT_AS: &[Form] = &[Form { depth: 2, target: Target::Key, last: &["TreatAs"] }];
+const FAILURE_COMMAND: &[Form] = &[Form { depth: 2, target: Target::Value, last: &["FailureCommand"] }];
+const A_COMMAND: &[Form] = &[Form { depth: 2, target: Target::Value, last: &["Command"] }];
+const A_CLEANUP: &[Form] = &[Form { depth: 1, target: Target::Key, last: &[] }, Form { depth: 2, target: Target::Value, last: &["PreCleanupString", "CleanupString"] }];
+const A_SHIM: &[Form] = &[Form { depth: 2, target: Target::Listed, last: &[] }];
+const A_DEBUGGER: &[Form] = &[Form { depth: 2, target: Target::Value, last: &["Debugger"] }];
+const AUTORUN: &[Form] = &[Form { depth: 1, target: Target::Value, last: &["AutoRun"] }];
+const LOGON_SCRIPT: &[Form] = &[Form { depth: 1, target: Target::Value, last: &["UserInitMprLogonScript"] }];
+const THE_DEFAULT: &[Form] = &[Form { depth: 1, target: Target::Value, last: &[DEFAULT_VALUE] }];
+
+/// A key a technique reads, in one hive, and the shapes of its rows below it.
+struct Place {
+    root: Root,
+    /// Inside the hive, as the technique's table has it.
+    path: String,
+    forms: &'static [Form],
+}
+
+/// Where the rows of a registry kind are: the roots its technique reads, and
+/// nowhere else. A row that points anywhere else is not removed.
+fn places(slug: &str) -> Vec<Place> {
+    fn of(roots: &'static [KeyRoot], forms: &'static [Form]) -> Vec<Place> {
+        roots.iter().map(|r| Place { root: r.root, path: r.path.to_string(), forms }).collect()
+    }
+    match slug {
+        "app_paths" => of(APP_PATHS_ROOTS, A_KEY),
+        "active_setup_stubpath" => of(ACTIVE_SETUP_ROOTS, STUB_PATH),
+        "com_object_hijacking" => of(COM_CLSID_ROOTS, A_SERVER),
+        "com_treatas_redirect" => of(COM_TREATAS_ROOTS, TREAT_AS),
+        "netsh_helper_dll" => of(NETSH_ROOTS, A_VALUE),
+        "shellserviceobjectdelayload" => of(SSODL_ROOTS, A_VALUE),
+        "shell_extension___bho" => {
+            let mut all = of(EXPLORER_HOOK_ROOTS, A_KEY);
+            for r in CLASSES_ROOTS {
+                for handler in SHELLEX_HANDLERS {
+                    let path = if r.path.is_empty() { handler.to_string() } else { format!("{}\\{handler}", r.path) };
+                    all.push(Place { root: r.root, path, forms: A_KEY });
+                }
+            }
+            all
+        }
+        // (the control set a row names is the one in use on the running system)
+        "service_failure_command" => vec![Place { root: Root::System, path: "CurrentControlSet\\Services".to_string(), forms: FAILURE_COMMAND }],
+        "telemetry_controller_command" => of(TELEMETRY_ROOTS, A_COMMAND),
+        "disk_cleanup_handler" => of(DISK_CLEANUP_ROOTS, A_CLEANUP),
+        "application_shim_database" => APP_SHIM_ROOTS.iter().map(|r| Place { root: r.root, path: r.path.to_string(), forms: if r.path.to_ascii_lowercase().ends_with("installedsdb") { A_KEY } else { A_SHIM } }).collect(),
+        "image_file_execution_options" => of(IFEO_ROOTS, A_DEBUGGER),
+        "silent_process_exit_monitor" => of(SILENT_PROCESS_EXIT_ROOTS, MONITOR_PROCESS),
+        "command_processor_autorun_key" => of(CMD_AUTORUN_ROOTS, AUTORUN),
+        "user_init_mpr_logon_script" => of(ENVIRONMENT_ROOTS, LOGON_SCRIPT),
+        "office_test_dll" => of(OFFICE_TEST_ROOTS, THE_DEFAULT),
+        _ => Vec::new(),
+    }
+}
+
+/// The shape of a row of `slug` whose path inside the hive `root` is `inner`;
+/// `None` when the path is not below a key the technique reads, or is that key itself.
+fn reach(slug: &str, root: Root, inner: &str) -> Option<Form> {
+    let lower = inner.to_ascii_lowercase();
+    for place in places(slug).iter().filter(|p| p.root == root) {
+        let base = place.path.to_ascii_lowercase();
+        let below = if base.is_empty() { Some(lower.as_str()) } else { lower.strip_prefix(base.as_str()).and_then(|r| r.strip_prefix('\\')) };
+        let Some(below) = below else { continue };
+        let parts: Vec<&str> = below.split('\\').collect();
+        if parts.iter().any(|p| p.is_empty() || *p == "." || *p == "..") {
+            continue;
+        }
+        let last = parts[parts.len() - 1];
+        if let Some(form) = place.forms.iter().find(|f| f.depth == parts.len() && (f.last.is_empty() || f.last.iter().any(|l| l.eq_ignore_ascii_case(last)))) {
+            return Some(*form);
+        }
+    }
+    None
 }
 
 /// The technique of a row that is on the system now: `windows:persistence:<slug>`.
@@ -164,22 +310,28 @@ pub fn slug_of(artifact: &str) -> Option<&str> {
 }
 
 /// Can faramir remove the entry of this row itself? (Whether it is still on
-/// the system is found out by [`plan`].)
+/// the system, runs what the row said and is not Windows' own is found out by [`plan`].)
 pub fn removable(artifact: &str) -> bool {
-    slug_of(artifact).and_then(kind_of).is_some_and(released)
-}
-
-/// The kinds faramir removes by itself in this version: a value of a Run key,
-/// found by what it runs and compared with the system as it is now, and a file
-/// of a Startup folder, which is moved and not deleted. A task, a service and a
-/// registry key are found by their name alone: until what is there now is
-/// compared with what the row said, they are left to a person.
-fn released(kind: Kind) -> bool {
-    matches!(kind, Kind::RunValue(_) | Kind::StartupFile)
+    slug_of(artifact).and_then(kind_of).is_some()
 }
 
 fn refused(why: impl Into<String>) -> FaramirError {
     FaramirError::LiveRemoveRefused(why.into())
+}
+
+/// What is not on the system now. (`not there now` is what [`plan_here`] looks for.)
+fn gone(what: &str) -> FaramirError {
+    refused(format!("{what} is not there now: it was removed since the machine was read. Read this machine again"))
+}
+
+/// What is on the system now and does not run what the row said.
+fn changed(what: &str, now: &str) -> FaramirError {
+    refused(format!("{what} does not run what the row says now (it has: {}): it was removed or changed since the machine was read. Read this machine again", if now.trim().is_empty() { "nothing" } else { now }))
+}
+
+/// A technique's slug as words.
+fn spoken(slug: &str) -> String {
+    slug.replace('_', " ").split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The source of a row without the folder of the volume: `config\SOFTWARE:Microsoft\…`.
@@ -257,18 +409,6 @@ fn system_path(path: &str) -> String {
     }
 }
 
-/// What a row adds after the path to say more of it: ` (description)`, ` [note]`.
-fn without_note(path: &str) -> &str {
-    for (open, close) in [(" (", ')'), (" [", ']')] {
-        if path.ends_with(close) {
-            if let Some(at) = path.rfind(open) {
-                return &path[..at];
-            }
-        }
-    }
-    path
-}
-
 fn plain(text: &str, what: &str) -> Result<(), FaramirError> {
     if text.contains(['"', '\r', '\n', '\0']) || text.is_empty() {
         return Err(refused(format!("{what} has a character faramir does not pass to a command: {text:?}. Remove it by hand")));
@@ -276,31 +416,197 @@ fn plain(text: &str, what: &str) -> Result<(), FaramirError> {
     Ok(())
 }
 
-/// The folder the copies of one removal go to.
-pub fn backup_folder(slug: &str) -> PathBuf {
-    let kind = slug.split('_').filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-");
-    crate::live::home().join("removed").join(format!("{}-{kind}", chrono::Local::now().format("%Y%m%d-%H%M%S")))
+/// Two texts that say the same, the case and the spaces around them aside.
+fn same(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim())
 }
 
-/// Finds the entry of `row` on the running system and says what removing it
-/// takes. Nothing is changed.
-pub fn plan(row: Row<'_>, sys: &dyn System, backup: &Path) -> Result<Plan, FaramirError> {
-    if let Some(slug) = slug_of(row.artifact) {
-        if kind_of(slug).is_some_and(|k| !released(k)) {
-            let name = slug.replace('_', " ");
-            let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-            return Err(refused(format!("faramir does not remove a {name} by itself in this version: it removes values of the Run keys and files of the Startup folders. Remove it by hand. It is at {}", row.source)));
+/// What a row says is run, when it says `<label> -> <what is run>`.
+fn expected(said: &str) -> &str {
+    said.rsplit_once(" -> ").map(|(_, run)| run).unwrap_or(said).trim()
+}
+
+/// Does `live`, a text of the system as it is now, say what the row said
+/// (`said`)? The text itself when it does. A class (`{CLSID}`) says it through
+/// the library the class loads now (`classes`), as the reading did.
+fn agreed(live: &str, said: &str, classes: &dyn Fn(&str) -> Vec<String>) -> Option<String> {
+    let live = live.trim();
+    if live.is_empty() {
+        return None;
+    }
+    if same(live, said) || same(live, expected(said)) {
+        return Some(live.to_string());
+    }
+    by_class(live, said, classes)
+}
+
+/// A class id of the system that the row names, and whose library now is the row's.
+fn by_class(live: &str, said: &str, classes: &dyn Fn(&str) -> Vec<String>) -> Option<String> {
+    let live = live.trim();
+    if !(live.starts_with('{') && live.ends_with('}') && live.len() >= 10) {
+        return None;
+    }
+    if !said.to_ascii_lowercase().contains(&live.to_ascii_lowercase()) {
+        return None;
+    }
+    if said.contains(" -> ") {
+        classes(live).into_iter().find(|dll| same(dll, expected(said)))
+    } else {
+        // (the reading found no library for the class: the class itself is what the row has)
+        Some(live.to_string())
+    }
+}
+
+/// The libraries a class loads on the running system, looked for where the reading looks.
+fn class_dlls(sys: &dyn System, root: Root, live: &str, clsid: &str) -> Vec<String> {
+    let bases: Vec<String> = match root {
+        Root::Software => vec![format!("{live}\\Classes\\CLSID"), format!("{live}\\Classes\\Wow6432Node\\CLSID")],
+        Root::UserProfile => vec![format!("{live}\\Software\\Classes\\CLSID")],
+        Root::UsrClass => vec![format!("{live}\\CLSID")],
+        Root::System => Vec::new(),
+    };
+    let mut out = Vec::new();
+    for base in bases {
+        for server in ["InprocServer32", "LocalServer32"] {
+            if let Some(dll) = sys.default_value(&format!("{base}\\{clsid}\\{server}")) {
+                if !dll.trim().is_empty() {
+                    out.push(dll.trim().to_string());
+                }
+            }
         }
     }
-    plan_any(row, sys, backup)
+    out
 }
 
-/// The plan for any kind faramir knows how to remove, released or not.
-fn plan_any(row: Row<'_>, sys: &dyn System, backup: &Path) -> Result<Plan, FaramirError> {
+/// A number as `reg query` prints it: `0x10`, `2`.
+fn number(text: &str) -> Option<u32> {
+    let text = text.trim();
+    match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        Some(hex) => u32::from_str_radix(hex, 16).ok(),
+        None => text.parse().ok(),
+    }
+}
+
+/// Is this image (an ImagePath, a ServiceDll) under System32 or SysWOW64 of the running Windows?
+fn in_system_folder(image: &str, sys: &dyn System) -> bool {
+    let windows = sys.windows().to_string_lossy().to_ascii_lowercase();
+    let text = image.to_ascii_lowercase().replace('"', "");
+    let text = text.trim();
+    let text = text.strip_prefix("\\??\\").unwrap_or(text);
+    let relative = if text.starts_with("system32\\") || text.starts_with("syswow64\\") { text } else { "" };
+    let rest = ["\\systemroot\\", "%systemroot%\\", "%windir%\\"].iter().find_map(|p| text.strip_prefix(*p)).or_else(|| text.strip_prefix(windows.as_str()).and_then(|r| r.strip_prefix('\\'))).unwrap_or(relative);
+    rest.starts_with("system32\\") || rest.starts_with("syswow64\\")
+}
+
+/// The actions of a task, each `command arguments`, read from its XML as text.
+pub fn task_actions(xml: &str) -> Vec<String> {
+    fn unescaped(s: &str) -> String {
+        s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+    }
+    fn inside(text: &str, tag: &str) -> String {
+        let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
+        match text.find(&open) {
+            Some(at) => {
+                let from = at + open.len();
+                text[from..].find(&close).map(|len| unescaped(text[from..from + len].trim())).unwrap_or_default()
+            }
+            None => String::new(),
+        }
+    }
+    let mut out = Vec::new();
+    let mut rest = xml;
+    loop {
+        // (`<Exec>` or `<Exec …>`, never `<ExecutionTimeLimit>`)
+        let at = match (rest.find("<Exec>"), rest.find("<Exec ")) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(a), None) | (None, Some(a)) => a,
+            (None, None) => break,
+        };
+        let body = &rest[at..];
+        let end = body.find("</Exec>").unwrap_or(body.len());
+        let exec = &body[..end];
+        let (command, arguments) = (inside(exec, "Command"), inside(exec, "Arguments"));
+        if !command.is_empty() {
+            out.push(if arguments.is_empty() { command } else { format!("{command} {arguments}") });
+        }
+        rest = &body[end..];
+    }
+    out
+}
+
+/// What faramir never deletes in the registry, whatever a row says and
+/// whatever kind it is: `whole` is a key with all under it, else one value of `key`.
+fn critical(key: &str, whole: bool) -> Result<(), FaramirError> {
+    let parts: Vec<String> = key.split('\\').map(|p| p.to_ascii_lowercase()).collect();
+    let no = |why: &str| Err(refused(format!("{key} is {why}: faramir does not delete there. If you are sure, remove it by hand")));
+    let least = if whole { 4 } else { 3 };
+    if parts.len() < least || parts.iter().any(|p| p.is_empty()) {
+        return no("too close to the root of the registry");
+    }
+    if parts.iter().any(|p| p == "winlogon" || p == "session manager") || parts.windows(2).any(|w| w[0] == "control" && w[1] == "lsa") {
+        return no("part of how Windows starts and logs on");
+    }
+    if whole {
+        let last = parts[parts.len() - 1].as_str();
+        if matches!(last, "run" | "runonce" | "runex" | "runonceex" | "services") {
+            return no("a key every program of its kind is listed in");
+        }
+        if parts.len() == 5 && parts[1] == "system" && parts[3] == "services" {
+            return no("a whole service");
+        }
+    }
+    Ok(())
+}
+
+/// The last check of every plan, made again before it is carried out: no
+/// step deletes in a place [`critical`] names, and no step deletes what a
+/// step before it has not copied.
+fn guard(steps: &[Step]) -> Result<(), FaramirError> {
+    for (i, step) in steps.iter().enumerate() {
+        let before = &steps[..i];
+        let exported = |wanted: &str| before.iter().any(|b| matches!(b, Step::ExportKey { key, .. } if key.eq_ignore_ascii_case(wanted)));
+        let copied = match step {
+            Step::DeleteValue { key, .. } => {
+                critical(key, false)?;
+                exported(key)
+            }
+            Step::DeleteKey { key } => {
+                critical(key, true)?;
+                exported(key)
+            }
+            Step::DeleteTask { name } => before.iter().any(|b| matches!(b, Step::ExportTask { name: n, .. } if n == name)),
+            Step::DeleteService { name } => before.iter().any(|b| matches!(b, Step::ExportKey { key, .. } if key.to_ascii_lowercase().ends_with(&format!("\\services\\{}", name.to_ascii_lowercase())))),
+            _ => true,
+        };
+        if !copied {
+            return Err(refused(format!("`{}` would be done with no copy made before it: faramir does not delete what it has not copied", step.command_line())));
+        }
+    }
+    Ok(())
+}
+
+/// The folder the copies of one removal go to: one that is not there yet.
+pub fn backup_folder(slug: &str) -> PathBuf {
+    let kind = slug.split('_').filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-");
+    let base = crate::live::home().join("removed");
+    let name = format!("{}-{kind}", chrono::Local::now().format("%Y%m%d-%H%M%S"));
+    let mut folder = base.join(&name);
+    let mut n = 2;
+    while folder.exists() {
+        folder = base.join(format!("{name}-{n}"));
+        n += 1;
+    }
+    folder
+}
+
+const RESTORE_KEY: &str = "double-click key.reg in the backup folder and accept; Windows writes the whole key back as it was when it was copied (a value changed there since is overwritten).";
+
+/// Finds the entry of `row` on the running system, compares what it runs now
+/// with what the row said, and says what removing it takes. Nothing is changed.
+pub fn plan(row: Row<'_>, sys: &dyn System, backup: &Path) -> Result<Plan, FaramirError> {
     let slug = slug_of(row.artifact).ok_or_else(|| refused("this entry is not on the system any more (it was deleted, or only a log mentions it): there is nothing to remove"))?;
     let kind = kind_of(slug).ok_or_else(|| {
-        let name = slug.replace('_', " ");
-        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        let name = spoken(slug);
         if HARMLESS_BUT_NOT_YET.contains(&slug) {
             refused(format!("faramir cannot remove a {name} yet. It is at {}", row.source))
         } else {
@@ -308,7 +614,7 @@ fn plan_any(row: Row<'_>, sys: &dyn System, backup: &Path) -> Result<Plan, Faram
         }
     })?;
     let import = |file: &Path| format!("reg import \"{}\"", file.display());
-    match kind {
+    let made = match kind {
         Kind::RunValue(roots) => {
             let (hive, _) = hive_of(row.source).ok_or_else(|| refused(format!("faramir does not know which registry {} is", row.source)))?;
             let wanted = match hive {
@@ -330,62 +636,98 @@ fn plan_any(row: Row<'_>, sys: &dyn System, backup: &Path) -> Result<Plan, Faram
             plain(&key, "the key")?;
             plain(&value, "the name of the value")?;
             let file = backup.join("key.reg");
-            Ok(Plan {
+            Plan {
                 name: value.trim().to_string(),
                 runs: row.command.to_string(),
                 effect: "The value is deleted from the registry. The program it starts stays on disk; it just no longer starts by itself.".into(),
-                restore: "double-click key.reg in the backup folder and accept; Windows writes the key back.".into(),
+                restore: RESTORE_KEY.into(),
                 what: format!("the value {value}, which runs {}", row.command),
                 place: format!("{key}\\{value}"),
                 steps: vec![Step::ExportKey { key: key.clone(), file: file.clone() }, Step::DeleteValue { key, value }],
                 undo: import(&file),
                 backup: backup.to_path_buf(),
-            })
+            }
         }
         Kind::Registry => {
             let (hive, path) = hive_of(row.source).filter(|(_, p)| !p.is_empty()).ok_or_else(|| refused(format!("the row does not say which key it is: {}", row.source)))?;
+            let wanted = match &hive {
+                Hive::Software => Root::Software,
+                Hive::System => Root::System,
+                Hive::User(_) => Root::UserProfile,
+                Hive::UserClasses(_) => Root::UsrClass,
+            };
+            let inner = if hive == Hive::System {
+                system_path(path)
+            } else if slug == "user_init_mpr_logon_script" && path.to_ascii_lowercase().starts_with("userinitmprlogonscript") {
+                // (the row is `UserInitMprLogonScript <what it runs>`: the value is in the user's Environment key)
+                "Environment\\UserInitMprLogonScript".to_string()
+            } else {
+                path.to_string()
+            };
+            let form = reach(slug, wanted, &inner).ok_or_else(|| refused(format!("{} is not under the keys a {} is read from, or is one of those keys itself: faramir removes this kind only below them. Remove it by hand", row.source, spoken(slug))))?;
             let root = live_root(&hive, sys)?;
-            let mut tried = Vec::new();
-            for candidate in [path, without_note(path)] {
-                let inner = if hive == Hive::System { system_path(candidate) } else { candidate.to_string() };
-                let full = format!("{root}\\{inner}");
-                if tried.contains(&full) {
-                    continue;
-                }
-                plain(&full, "the key")?;
-                if sys.key_exists(&full) {
-                    let file = backup.join("key.reg");
-                    return Ok(Plan {
-                        name: full.rsplit('\\').next().unwrap_or(&full).trim().to_string(),
-                        runs: row.command.to_string(),
+            let full = format!("{root}\\{inner}");
+            plain(&full, "the key")?;
+            let classes = |clsid: &str| -> Vec<String> { class_dlls(sys, wanted, &root, clsid) };
+            let file = backup.join("key.reg");
+            match form.target {
+                Target::Key => {
+                    if !sys.key_exists(&full) {
+                        return Err(gone(&full));
+                    }
+                    let name = full.rsplit('\\').next().unwrap_or(&full).to_string();
+                    let live = sys.tree_values(&full);
+                    let found = live.iter().find_map(|(_, data)| agreed(data, row.command, &classes)).or_else(|| by_class(&name, row.command, &classes));
+                    let Some(runs) = found else {
+                        return Err(changed(&full, &live.iter().map(|(n, d)| format!("{n} = {d}")).collect::<Vec<_>>().join("; ")));
+                    };
+                    Plan {
+                        name: name.trim().to_string(),
                         effect: "The key is deleted from the registry, with everything under it. The file it points to stays on disk; Windows just no longer loads it from here.".into(),
-                        restore: "double-click key.reg in the backup folder and accept; Windows writes the key back.".into(),
-                        what: format!("the key {}, which runs {}", full.rsplit('\\').next().unwrap_or(&full), row.command),
+                        restore: RESTORE_KEY.into(),
+                        what: format!("the key {name}, which runs {runs}"),
+                        runs,
                         place: full.clone(),
                         steps: vec![Step::ExportKey { key: full.clone(), file: file.clone() }, Step::DeleteKey { key: full }],
                         undo: import(&file),
                         backup: backup.to_path_buf(),
-                    });
-                }
-                if let Some((key, value)) = full.rsplit_once('\\') {
-                    if sys.value_exists(key, value) {
-                        let file = backup.join("key.reg");
-                        return Ok(Plan {
-                            name: value.trim().to_string(),
-                            runs: row.command.to_string(),
-                            effect: "The value is deleted from the registry. The program it starts stays on disk; it just no longer starts by itself.".into(),
-                            restore: "double-click key.reg in the backup folder and accept; Windows writes the key back.".into(),
-                            what: format!("the value {value}, which runs {}", row.command),
-                            place: full.clone(),
-                            steps: vec![Step::ExportKey { key: key.to_string(), file: file.clone() }, Step::DeleteValue { key: key.to_string(), value: value.to_string() }],
-                            undo: import(&file),
-                            backup: backup.to_path_buf(),
-                        });
                     }
                 }
-                tried.push(full);
+                Target::Value | Target::ValueNamed(_) | Target::Listed => {
+                    let (key, value) = match form.target {
+                        Target::ValueNamed(named) => (full.clone(), named.to_string()),
+                        _ => {
+                            let (k, v) = full.rsplit_once('\\').unwrap_or((full.as_str(), ""));
+                            (k.to_string(), v.to_string())
+                        }
+                    };
+                    let place = format!("{key}\\{value}");
+                    plain(&value, "the name of the value")?;
+                    let data = if value.eq_ignore_ascii_case(DEFAULT_VALUE) { sys.default_value(&key) } else { sys.values(&key).into_iter().find(|(n, _)| n.eq_ignore_ascii_case(&value)).map(|(_, d)| d) };
+                    let Some(data) = data else {
+                        return Err(gone(&place));
+                    };
+                    let runs = if form.target == Target::Listed {
+                        row.command.to_string()
+                    } else {
+                        match agreed(&data, row.command, &classes) {
+                            Some(runs) => runs,
+                            None => return Err(changed(&place, &data)),
+                        }
+                    };
+                    Plan {
+                        name: value.trim().to_string(),
+                        effect: "The value is deleted from the registry. The program it starts stays on disk; it just no longer starts by itself.".into(),
+                        restore: RESTORE_KEY.into(),
+                        what: format!("the value {value}, which runs {runs}"),
+                        runs,
+                        place,
+                        steps: vec![Step::ExportKey { key: key.clone(), file: file.clone() }, Step::DeleteValue { key, value }],
+                        undo: import(&file),
+                        backup: backup.to_path_buf(),
+                    }
+                }
             }
-            Err(refused(format!("neither a key nor a value is at {} now: it was removed since the machine was read, or the row names it in a way faramir cannot follow. Read this machine again", tried.join(" or "))))
         }
         Kind::StartupFile => {
             let rel = within_volume(row.source);
@@ -395,10 +737,10 @@ fn plan_any(row: Row<'_>, sys: &dyn System, backup: &Path) -> Result<Plan, Faram
             }
             let from = PathBuf::from(format!("{}\\{rel}", sys.drive()));
             if !sys.file_exists(&from) {
-                return Err(refused(format!("{} is not there now: it was removed since the machine was read", from.display())));
+                return Err(gone(&from.display().to_string()));
             }
             let to = backup.join(from.file_name().unwrap_or_default());
-            Ok(Plan {
+            Plan {
                 name: from.file_name().unwrap_or_default().to_string_lossy().to_string(),
                 runs: row.command.to_string(),
                 effect: "The file is moved out of the Startup folder into the backup folder, so it no longer opens at logon. Nothing is deleted.".into(),
@@ -408,74 +750,133 @@ fn plan_any(row: Row<'_>, sys: &dyn System, backup: &Path) -> Result<Plan, Faram
                 undo: format!("move \"{}\" \"{}\"", to.display(), from.parent().unwrap_or(Path::new("")).display()),
                 steps: vec![Step::MoveFile { from, to }],
                 backup: backup.to_path_buf(),
-            })
+            }
         }
         Kind::Task => {
             let rest = within_volume(row.source);
             let name = if let Some(under) = rest.strip_prefix("System32_Tasks") {
                 under.to_string()
             } else {
-                // `…\TaskCache\Tasks\{GUID} (\Folder\Name)`
-                match rest.rfind(" (\\") {
-                    Some(at) if rest.ends_with(')') => rest[at + 2..rest.len() - 1].to_string(),
-                    _ => return Err(refused(format!("the row does not name the task: {}", row.source))),
+                // `…\TaskCache\Tasks\{GUID} (\Folder\Name)`: the name is what follows the GUID
+                let lower = rest.to_ascii_lowercase();
+                let named = lower.find("\\taskcache\\tasks\\{").and_then(|at| rest[at..].find("} (").map(|close| at + close + 3)).filter(|from| rest.ends_with(')') && *from < rest.len());
+                match named {
+                    Some(from) => rest[from..rest.len() - 1].to_string(),
+                    None => return Err(refused(format!("the row does not name the task: {}", row.source))),
                 }
             };
             plain(&name, "the name of the task")?;
             if !name.starts_with('\\') || name.contains("..") {
                 return Err(refused(format!("{name} is not the name of a task")));
             }
-            if !sys.task_exists(&name) {
-                return Err(refused(format!("the task {name} is not there now: it was removed since the machine was read")));
+            let Some(xml) = sys.task_xml(&name) else {
+                return Err(gone(&format!("the task {name}")));
+            };
+            if !xml.contains("<Task") {
+                return Err(refused(format!("Windows gives no XML of the task {name}: there would be no copy to put it back from. Remove it by hand")));
             }
-            let xml = sys.windows().join("System32").join("Tasks").join(name.trim_start_matches('\\'));
+            let actions = task_actions(&xml);
+            let runs = actions.join(" ; ");
+            if !(same(&runs, row.command) || actions.iter().any(|a| same(a, row.command))) {
+                return Err(changed(&format!("the task {name}"), &runs));
+            }
             let file = backup.join("task.xml");
-            let mut steps = Vec::new();
-            if sys.file_exists(&xml) {
-                steps.push(Step::CopyFile { from: xml, to: file.clone() });
+            let stock = name.to_ascii_lowercase().starts_with("\\microsoft\\windows\\");
+            Plan {
+                name: name.trim_start_matches('\\').to_string(),
+                effect: format!(
+                    "{}The task is deleted from the Task Scheduler, so it no longer runs. The program or script it ran stays on disk.",
+                    if stock { "Warning: this task is under \\Microsoft\\Windows\\, where the tasks that came with Windows are: be sure it is the one to remove. " } else { "" }
+                ),
+                restore: "run the restore command below (Show commands): it creates the task again from task.xml.".into(),
+                what: format!("the scheduled task {name}, which runs {runs}"),
+                runs,
+                place: format!("Task Scheduler: {name}"),
+                undo: format!("schtasks /create /tn \"{name}\" /xml \"{}\"", file.display()),
+                steps: vec![Step::ExportTask { name: name.clone(), file }, Step::DeleteTask { name }],
+                backup: backup.to_path_buf(),
             }
-            let undo = if steps.is_empty() { "it has no file to copy: it cannot be put back".to_string() } else { format!("schtasks /create /tn \"{name}\" /xml \"{}\"", file.display()) };
-            steps.push(Step::DeleteTask { name: name.clone() });
-            let restore = if steps.len() == 1 { "it cannot be put back: Windows gave no file of the task to copy." } else { "run the restore command below (Show commands): it creates the task again from task.xml." }.to_string();
-            Ok(Plan { name: name.trim_start_matches('\\').to_string(), runs: row.command.to_string(), effect: "The task is deleted from the Task Scheduler, so it no longer runs. The program or script it ran stays on disk.".into(), restore, what: format!("the scheduled task {name}, which runs {}", row.command), place: format!("Task Scheduler: {name}"), steps, undo, backup: backup.to_path_buf() })
         }
         Kind::Service => {
             let (hive, path) = hive_of(row.source).ok_or_else(|| refused(format!("the row does not say which service it is: {}", row.source)))?;
-            let inner = system_path(without_note(path));
-            let name = inner.strip_prefix("CurrentControlSet\\Services\\").filter(|n| hive == Hive::System && !n.is_empty() && !n.contains('\\')).ok_or_else(|| refused(format!("the row does not name a service: {}", row.source)))?;
+            let inner = system_path(path);
+            let rest = inner.strip_prefix("CurrentControlSet\\Services\\").filter(|n| hive == Hive::System && !n.is_empty()).ok_or_else(|| refused(format!("the row does not name a service: {}", row.source)))?;
+            let services = "HKLM\\SYSTEM\\CurrentControlSet\\Services";
+            let usable = |name: &str| !name.is_empty() && !name.contains(['\\', '"', '\r', '\n', '\0']);
+            // The service is the one named exactly as the row has it. What a row adds after the name,
+            // ` (display name)`, is taken off only when no service has the whole text for a name and
+            // the service of the shorter name has that very display name: `Spooler (x)` is not Spooler.
+            let mut name: Option<&str> = (usable(rest) && sys.key_exists(&format!("{services}\\{rest}"))).then_some(rest);
+            if name.is_none() && rest.ends_with(')') {
+                for (at, _) in rest.match_indices(" (") {
+                    let (candidate, note) = (&rest[..at], &rest[at + 2..rest.len() - 1]);
+                    if !usable(candidate) {
+                        continue;
+                    }
+                    let key = format!("{services}\\{candidate}");
+                    if sys.key_exists(&key) && sys.values(&key).iter().any(|(n, d)| n.eq_ignore_ascii_case("DisplayName") && same(d, note)) {
+                        name = Some(candidate);
+                        break;
+                    }
+                }
+            }
+            let Some(name) = name else {
+                return Err(refused(format!("the service {rest} is not there now, by that name and display name: it was removed or changed since the machine was read. Read this machine again")));
+            };
             plain(name, "the name of the service")?;
-            let image = row.command.trim().trim_matches('"').to_ascii_lowercase();
-            if image.ends_with(".sys") || image.contains("\\drivers\\") {
-                return Err(refused(format!("{name} is a driver ({}). faramir will not remove drivers: Windows may not start without one", row.command)));
+            let key = format!("{services}\\{name}");
+            let values = sys.values(&key);
+            let get = |wanted: &str| values.iter().find(|(n, _)| n.eq_ignore_ascii_case(wanted)).map(|(_, d)| d.trim().to_string());
+            let image = get("ImagePath").unwrap_or_default();
+            // what Windows needs is refused first, by what the registry says now and not by the row
+            match get("Type").and_then(|t| number(&t)) {
+                Some(t) if t & 0x0f == 0 && !image.to_ascii_lowercase().trim_end_matches('"').ends_with(".sys") => {}
+                Some(t) => return Err(refused(format!("{name} is a driver (Type {t:#x}, {image}). faramir will not remove drivers: Windows may not start without one"))),
+                None => return Err(refused(format!("the Type of the service {name} cannot be read now, so faramir cannot tell it from a driver. Remove it by hand if you are sure"))),
             }
-            if !sys.service_exists(name) {
-                return Err(refused(format!("the service {name} is not there now: it was removed since the machine was read")));
+            match get("Start").and_then(|s| number(&s)) {
+                Some(s @ (0 | 1)) => return Err(refused(format!("{name} starts with the boot of Windows (Start {s}). faramir will not remove it: Windows may not start without it"))),
+                Some(_) => {}
+                None => return Err(refused(format!("the Start of the service {name} cannot be read now, so faramir cannot tell whether Windows boots with it. Remove it by hand if you are sure"))),
             }
-            let key = format!("HKLM\\SYSTEM\\CurrentControlSet\\Services\\{name}");
+            let dll = get("ServiceDll").or_else(|| sys.values(&format!("{key}\\Parameters")).into_iter().find(|(n, _)| n.eq_ignore_ascii_case("ServiceDll")).map(|(_, d)| d.trim().to_string()));
+            if image.to_ascii_lowercase().contains("svchost.exe") || in_system_folder(&image, sys) || dll.as_deref().is_some_and(|d| in_system_folder(d, sys)) {
+                let shown = match &dll {
+                    Some(d) => format!("{image}, {d}"),
+                    None => image.clone(),
+                };
+                return Err(refused(format!("{name} is a service of Windows itself ({shown}): faramir will not remove it. Remove it by hand if you are sure")));
+            }
+            if image.is_empty() || !same(&image, row.command) {
+                return Err(changed(&format!("the service {name}"), &image));
+            }
             let file = backup.join("service.reg");
-            Ok(Plan {
+            Plan {
                 name: name.to_string(),
-                runs: row.command.to_string(),
                 effect: "The service is stopped and deleted, so it no longer starts with Windows. Its program stays on disk.".into(),
-                restore: "double-click service.reg in the backup folder, accept, and restart Windows.".into(),
-                what: format!("the service {name}, which runs {}", row.command),
+                restore: "double-click service.reg in the backup folder, accept, and restart Windows; the whole key of the service is written back as it was when it was copied.".into(),
+                what: format!("the service {name}, which runs {image}"),
+                runs: image,
                 place: key.clone(),
                 steps: vec![Step::ExportKey { key, file: file.clone() }, Step::StopService { name: name.to_string() }, Step::DeleteService { name: name.to_string() }],
                 undo: format!("{}, then restart Windows", import(&file)),
                 backup: backup.to_path_buf(),
-            })
+            }
         }
-    }
+    };
+    guard(&made.steps)?;
+    Ok(made)
 }
 
-/// The values `reg query <key>` prints for the key itself: (name, data).
-pub fn parse_values(printed: &str) -> Vec<(String, String)> {
+/// The value lines `reg query` prints: those of the first key alone, or
+/// (`below`) those of every key printed.
+fn read_values(printed: &str, below: bool) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut in_key = false;
     for line in printed.lines() {
         let line = line.trim_end_matches('\r');
         if line.starts_with("HKEY_") {
-            if in_key {
+            if in_key && !below {
                 break; // (a sub-key: its values are not this key's)
             }
             in_key = true;
@@ -490,6 +891,16 @@ pub fn parse_values(printed: &str) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+/// The values `reg query <key>` prints for the key itself: (name, data).
+pub fn parse_values(printed: &str) -> Vec<(String, String)> {
+    read_values(printed, false)
+}
+
+/// The values `reg query <key> /s` prints, of the key and of every key under it: (name, data).
+pub fn parse_tree_values(printed: &str) -> Vec<(String, String)> {
+    read_values(printed, true)
 }
 
 /// The profiles `reg query …\ProfileList /s /v ProfileImagePath` prints: (SID, folder).
@@ -546,17 +957,21 @@ mod sys {
         fn values(&self, key: &str) -> Vec<(String, String)> {
             parse_values(&printed("reg.exe", &["query", key, "/reg:64"]))
         }
+        fn default_value(&self, key: &str) -> Option<String> {
+            // (asked for by `/ve` and not by its name, which Windows prints in its own language)
+            parse_values(&printed("reg.exe", &["query", key, "/ve", "/reg:64"])).into_iter().next().map(|(_, data)| data)
+        }
+        fn tree_values(&self, key: &str) -> Vec<(String, String)> {
+            parse_tree_values(&printed("reg.exe", &["query", key, "/s", "/reg:64"]))
+        }
         fn profiles(&self) -> Vec<(String, String)> {
             parse_profiles(&printed("reg.exe", &["query", r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList", "/s", "/v", "ProfileImagePath", "/reg:64"]))
         }
         fn file_exists(&self, path: &Path) -> bool {
             path.is_file()
         }
-        fn task_exists(&self, name: &str) -> bool {
-            ok("schtasks.exe", &["/query", "/tn", name])
-        }
-        fn service_exists(&self, name: &str) -> bool {
-            ok("sc.exe", &["qc", name])
+        fn task_xml(&self, name: &str) -> Option<String> {
+            run("schtasks.exe", &["/query", "/tn", name, "/xml"]).ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).to_string())
         }
         fn drive(&self) -> String {
             let drive = std::env::var("SystemDrive").unwrap_or_default();
@@ -582,10 +997,17 @@ mod sys {
         };
         match step {
             Step::ExportKey { key, file } => said(run("reg.exe", &["export", key, &file.to_string_lossy(), "/y", "/reg:64"])).and_then(|()| if file.is_file() { Ok(()) } else { Err("the export wrote no file".into()) }),
+            Step::DeleteValue { key, value } if value.eq_ignore_ascii_case(DEFAULT_VALUE) => said(run("reg.exe", &["delete", key, "/ve", "/f", "/reg:64"])),
             Step::DeleteValue { key, value } => said(run("reg.exe", &["delete", key, "/v", value, "/f", "/reg:64"])),
             Step::DeleteKey { key } => said(run("reg.exe", &["delete", key, "/f", "/reg:64"])),
             Step::CopyFile { from, to } => std::fs::copy(from, to).map(|_| ()).map_err(|e| e.to_string()),
             Step::MoveFile { from, to } => std::fs::rename(from, to).or_else(|_| std::fs::copy(from, to).and_then(|_| std::fs::remove_file(from))).map_err(|e| e.to_string()),
+            Step::ExportTask { name, file } => match run("schtasks.exe", &["/query", "/tn", name, "/xml"]) {
+                // (the bytes as Windows printed them: what `schtasks /query /xml > task.xml` leaves)
+                Ok(o) if o.status.success() && String::from_utf8_lossy(&o.stdout).contains("<Task") => std::fs::write(file, &o.stdout).map_err(|e| e.to_string()),
+                Ok(o) => Err(format!("Windows gave no XML of the task. {}", String::from_utf8_lossy(&o.stderr).trim()).trim().to_string()),
+                Err(e) => Err(e.to_string()),
+            },
             Step::DeleteTask { name } => said(run("schtasks.exe", &["/delete", "/tn", name, "/f"])),
             Step::StopService { name } => {
                 let _ = run("sc.exe", &["stop", name]);
@@ -606,7 +1028,7 @@ pub fn plan_here(row: Row<'_>) -> Result<Plan, FaramirError> {
         let slug = slug_of(row.artifact).unwrap_or("entry");
         plan(row, &Windows, &backup_folder(slug)).map_err(|e| match e {
             // without administrator rights, what is not seen may well be there
-            FaramirError::LiveRemoveRefused(why) if (why.contains("not there now") || why.contains("neither a key nor a value")) && !crate::live::is_elevated() => {
+            FaramirError::LiveRemoveRefused(why) if why.contains("not there now") && !crate::live::is_elevated() => {
                 FaramirError::LiveRemoveRefused(format!("{why}. Or it is there and cannot be seen without administrator rights: this faramir does not have them"))
             }
             other => other,
@@ -621,23 +1043,38 @@ pub fn plan_here(row: Row<'_>) -> Result<Plan, FaramirError> {
 
 /// Does what the plan says, in order, and stops at the first step that fails:
 /// what was copied stays copied, and nothing after the failure is done. The
-/// plan is written beside the copies. Returns the steps done, as their commands.
+/// plan is checked once more before anything is done (`guard`). The copies go
+/// to a folder made for this removal alone; the plan is written beside them,
+/// and under it every step as it is done, or the one that failed. Returns the
+/// steps done, as their commands.
 pub fn carry_out(plan: &Plan) -> Result<Vec<String>, FaramirError> {
     #[cfg(windows)]
     {
-        std::fs::create_dir_all(&plan.backup).map_err(|e| FaramirError::LiveRemoveFailed(format!("the folder for the copies could not be made ({}): {e}. Nothing was removed", plan.backup.display())))?;
-        let _ = std::fs::write(plan.backup.join("what-was-removed.txt"), plan.text());
+        guard(&plan.steps)?;
+        let made = match plan.backup.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => std::fs::create_dir_all(parent).and_then(|()| std::fs::create_dir(&plan.backup)),
+            _ => std::fs::create_dir(&plan.backup),
+        };
+        // (a folder that is already there holds the copies of another removal: they are not written over)
+        made.map_err(|e| FaramirError::LiveRemoveFailed(format!("the folder for the copies could not be made ({}): {e}. Nothing was removed", plan.backup.display())))?;
+        let note = plan.backup.join("what-was-removed.txt");
+        let mut record = format!("{}\nWhat was done:\n", plan.text());
+        let _ = std::fs::write(&note, &record);
         let mut done = Vec::new();
         for s in &plan.steps {
             if let Err(why) = sys::step(s) {
+                let why = if why.is_empty() { "no reason given".to_string() } else { why };
+                record.push_str(&format!("  FAILED  {}\n          {why}\n          (no step after it was done)\n", s.command_line()));
+                let _ = std::fs::write(&note, &record);
                 let changed = plan.steps.iter().take(done.len()).any(Step::changes);
                 return Err(FaramirError::LiveRemoveFailed(format!(
-                    "`{}` failed: {}. {}",
+                    "`{}` failed: {why}. {}",
                     s.command_line(),
-                    if why.is_empty() { "no reason given" } else { &why },
                     if changed { format!("The steps before it were done; the copies are in {}", plan.backup.display()) } else { "Nothing was removed".to_string() }
                 )));
             }
+            record.push_str(&format!("  done    {}\n", s.command_line()));
+            let _ = std::fs::write(&note, &record);
             done.push(s.command_line());
         }
         Ok(done)
@@ -654,14 +1091,16 @@ mod tests {
     use super::*;
     use std::collections::{BTreeMap, BTreeSet};
 
+    const SERVICES: &str = "HKLM\\SYSTEM\\CurrentControlSet\\Services";
+
     /// A system that is described.
     #[derive(Default)]
     struct Fake {
         keys: BTreeMap<String, Vec<(String, String)>>,
         profiles: Vec<(String, String)>,
         files: BTreeSet<PathBuf>,
-        tasks: BTreeSet<String>,
-        services: BTreeSet<String>,
+        /// The XML the Task Scheduler gives of each task.
+        tasks: BTreeMap<String, String>,
     }
 
     impl Fake {
@@ -673,6 +1112,14 @@ mod tests {
             let mut s = self.key("HKU\\S-1-5-21-1-2-3-1001", &[]);
             s.profiles.push(("S-1-5-21-1-2-3-1001".into(), "C:\\Users\\ana".into()));
             s
+        }
+        fn task(mut self, name: &str, xml: &str) -> Self {
+            self.tasks.insert(name.to_string(), xml.to_string());
+            self
+        }
+        /// A service as its key has it: `kind` and `start` as `reg query` prints them.
+        fn service(self, name: &str, display: &str, image: &str, kind: &str, start: &str) -> Self {
+            self.key(&format!("{SERVICES}\\{name}"), &[("DisplayName", display), ("ImagePath", image), ("Type", kind), ("Start", start)])
         }
     }
 
@@ -686,17 +1133,22 @@ mod tests {
         fn values(&self, key: &str) -> Vec<(String, String)> {
             self.keys.get(&key.to_ascii_lowercase()).cloned().unwrap_or_default()
         }
+        fn default_value(&self, key: &str) -> Option<String> {
+            self.values(key).into_iter().find(|(n, _)| n == DEFAULT_VALUE).map(|(_, d)| d)
+        }
+        fn tree_values(&self, key: &str) -> Vec<(String, String)> {
+            let key = key.to_ascii_lowercase();
+            let under = format!("{key}\\");
+            self.keys.iter().filter(|(k, _)| **k == key || k.starts_with(&under)).flat_map(|(_, values)| values.clone()).collect()
+        }
         fn profiles(&self) -> Vec<(String, String)> {
             self.profiles.clone()
         }
         fn file_exists(&self, path: &Path) -> bool {
             self.files.contains(path)
         }
-        fn task_exists(&self, name: &str) -> bool {
-            self.tasks.contains(name)
-        }
-        fn service_exists(&self, name: &str) -> bool {
-            self.services.contains(name)
+        fn task_xml(&self, name: &str) -> Option<String> {
+            self.tasks.get(name).cloned()
         }
         fn drive(&self) -> String {
             "C:".into()
@@ -720,21 +1172,36 @@ mod tests {
         e.to_string()
     }
 
+    /// The XML of a task with these actions: (command, arguments).
+    fn xml(actions: &[(&str, &str)]) -> String {
+        let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n  <Settings>\r\n    <ExecutionTimeLimit>PT72H</ExecutionTimeLimit>\r\n  </Settings>\r\n  <Actions Context=\"Author\">\r\n");
+        for (command, arguments) in actions {
+            out.push_str(&format!("    <Exec>\r\n      <Command>{command}</Command>\r\n"));
+            if !arguments.is_empty() {
+                out.push_str(&format!("      <Arguments>{arguments}</Arguments>\r\n"));
+            }
+            out.push_str("    </Exec>\r\n");
+        }
+        out.push_str("  </Actions>\r\n</Task>\r\n");
+        out
+    }
+
     #[test]
     fn a_run_value_is_found_by_what_it_runs_and_copied_before_it_goes() {
         let sys = Fake::default().ana().key("HKU\\S-1-5-21-1-2-3-1001\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", &[("OneDrive", "\"C:\\od.exe\" /background"), ("Updater", "C:\\Users\\Public\\u.exe")]);
-        let p = plan_any(row("windows:persistence:registry_run_key", "partition_0\\Users\\ana_NTUSER.DAT", "C:\\Users\\Public\\u.exe"), &sys, &b()).unwrap();
+        let p = plan(row("windows:persistence:registry_run_key", "partition_0\\Users\\ana_NTUSER.DAT", "C:\\Users\\Public\\u.exe"), &sys, &b()).unwrap();
         let key = "HKU\\S-1-5-21-1-2-3-1001\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run".to_string();
         assert_eq!(p.steps, [Step::ExportKey { key: key.clone(), file: b().join("key.reg") }, Step::DeleteValue { key: key.clone(), value: "Updater".into() }]);
         assert!(!p.steps[0].changes() && p.steps[1].changes(), "the copy comes first and changes nothing");
         assert_eq!(p.steps[1].command_line(), format!("reg delete \"{key}\" /v \"Updater\" /f /reg:64"));
         assert!(p.text().contains("What this does: The value is deleted") && p.text().contains("Backup folder: B") && p.text().contains("To put it back: double-click key.reg") && p.text().contains("\n  reg import \""), "{}", p.text());
+        assert!(p.restore.contains("the whole key back as it was"), "the plan says what a restore writes over: {}", p.restore);
     }
 
     #[test]
     fn a_run_value_of_the_machine_is_looked_for_in_both_views() {
         let sys = Fake::default().key("HKLM\\SOFTWARE\\Wow6432Node\\Microsoft\\Windows\\CurrentVersion\\Run", &[("x", "x.exe")]);
-        let p = plan_any(row("windows:persistence:registry_run_key", "partition_0\\config\\SOFTWARE", "x.exe"), &sys, &b()).unwrap();
+        let p = plan(row("windows:persistence:registry_run_key", "partition_0\\config\\SOFTWARE", "x.exe"), &sys, &b()).unwrap();
         assert_eq!(p.place, "HKLM\\SOFTWARE\\Wow6432Node\\Microsoft\\Windows\\CurrentVersion\\Run\\x");
     }
 
@@ -742,8 +1209,8 @@ mod tests {
     fn what_is_not_found_exactly_once_is_not_removed() {
         let run = "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run";
         let r = row("windows:persistence:registry_run_key", "partition_0\\config\\SOFTWARE", "x.exe");
-        assert!(why(plan_any(r, &Fake::default().key(run, &[("x", "y.exe")]), &b())).contains("removed or changed since"));
-        assert!(why(plan_any(r, &Fake::default().key(run, &[("a", "x.exe"), ("b", "x.exe")]), &b())).contains("2 values run exactly this"));
+        assert!(why(plan(r, &Fake::default().key(run, &[("x", "y.exe")]), &b())).contains("removed or changed since"));
+        assert!(why(plan(r, &Fake::default().key(run, &[("a", "x.exe"), ("b", "x.exe")]), &b())).contains("2 values run exactly this"));
     }
 
     #[test]
@@ -751,49 +1218,197 @@ mod tests {
         let mut sys = Fake::default();
         sys.profiles.push(("S-1-5-21-9".into(), "C:\\Users\\bob".into()));
         let r = row("windows:persistence:registry_run_key", "partition_0\\Users\\bob_NTUSER.DAT", "x.exe");
-        assert!(why(plan_any(r, &sys, &b())).contains("not loaded"));
+        assert!(why(plan(r, &sys, &b())).contains("not loaded"));
         let nobody = row("windows:persistence:registry_run_key", "partition_0\\Users\\eve_NTUSER.DAT", "x.exe");
-        assert!(why(plan_any(nobody, &sys, &b())).contains("no profile"));
+        assert!(why(plan(nobody, &sys, &b())).contains("no profile"));
     }
 
     #[test]
     fn a_key_or_a_value_the_row_names_is_removed_as_what_it_is() {
         let sys = Fake::default()
-            .key("HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\evil.exe", &[])
+            .key("HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\evil.exe", &[(DEFAULT_VALUE, "C:\\ProgramData\\e.exe"), ("Path", "C:\\ProgramData")])
             .key("HKLM\\SOFTWARE\\Wow6432Node\\Microsoft\\NetSh", &[("2", "ifmon.dll"), ("9", "n.dll")])
             .key("HKLM\\SYSTEM\\CurrentControlSet\\Services\\Spooler", &[("FailureCommand", "f.exe")]);
-        let key = plan_any(row("windows:persistence:app_paths", "partition_0\\config\\SOFTWARE:Microsoft\\Windows\\CurrentVersion\\App Paths\\evil.exe", "e"), &sys, &b()).unwrap();
-        assert_eq!(key.steps[1], Step::DeleteKey { key: "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\evil.exe".into() });
-        let value = plan_any(row("windows:persistence:netsh_helper_dll", "partition_0\\config\\SOFTWARE:Wow6432Node\\Microsoft\\NetSh\\9", "n.dll"), &sys, &b()).unwrap();
+        let key = plan(row("windows:persistence:app_paths", "partition_0\\config\\SOFTWARE:Microsoft\\Windows\\CurrentVersion\\App Paths\\evil.exe", "C:\\ProgramData\\e.exe"), &sys, &b()).unwrap();
+        assert_eq!(key.steps, [Step::ExportKey { key: "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\evil.exe".into(), file: b().join("key.reg") }, Step::DeleteKey { key: "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\evil.exe".into() }]);
+        assert_eq!(key.runs, "C:\\ProgramData\\e.exe");
+        let value = plan(row("windows:persistence:netsh_helper_dll", "partition_0\\config\\SOFTWARE:Wow6432Node\\Microsoft\\NetSh\\9", "n.dll"), &sys, &b()).unwrap();
         assert_eq!(value.steps[1], Step::DeleteValue { key: "HKLM\\SOFTWARE\\Wow6432Node\\Microsoft\\NetSh".into(), value: "9".into() });
         // the control set the hive names is the one in use on the running system
-        let failure = plan_any(row("windows:persistence:service_failure_command", "partition_0\\config\\SYSTEM:ControlSet001\\Services\\Spooler\\FailureCommand", "f.exe"), &sys, &b()).unwrap();
+        let failure = plan(row("windows:persistence:service_failure_command", "partition_0\\config\\SYSTEM:ControlSet001\\Services\\Spooler\\FailureCommand", "f.exe"), &sys, &b()).unwrap();
         assert_eq!(failure.steps[1], Step::DeleteValue { key: "HKLM\\SYSTEM\\CurrentControlSet\\Services\\Spooler".into(), value: "FailureCommand".into() });
         let gone = row("windows:persistence:app_paths", "partition_0\\config\\SOFTWARE:Microsoft\\Windows\\CurrentVersion\\App Paths\\other.exe", "e");
-        assert!(why(plan_any(gone, &sys, &b())).contains("neither a key nor a value"));
+        assert!(why(plan(gone, &sys, &b())).contains("not there now"));
     }
 
     #[test]
-    fn a_task_is_removed_by_its_name_with_its_file_copied() {
-        let mut sys = Fake::default();
-        sys.tasks.insert("\\Updates\\Sync".into());
-        sys.files.insert(PathBuf::from("C:\\Windows").join("System32").join("Tasks").join("Updates\\Sync"));
+    fn what_runs_something_else_now_is_not_removed() {
+        let sys = Fake::default()
+            .key("HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\evil.exe", &[(DEFAULT_VALUE, "C:\\Program Files\\Good\\good.exe")])
+            .key("HKLM\\SOFTWARE\\Microsoft\\NetSh", &[("9", "other.dll")])
+            .key("HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\sethc.exe", &[("Debugger", "C:\\Windows\\System32\\cmd.exe")]);
+        let key = why(plan(row("windows:persistence:app_paths", "partition_0\\config\\SOFTWARE:Microsoft\\Windows\\CurrentVersion\\App Paths\\evil.exe", "C:\\ProgramData\\e.exe"), &sys, &b()));
+        assert!(key.contains("removed or changed since") && key.contains("good.exe"), "what is there now is said: {key}");
+        let value = why(plan(row("windows:persistence:netsh_helper_dll", "partition_0\\config\\SOFTWARE:Microsoft\\NetSh\\9", "n.dll"), &sys, &b()));
+        assert!(value.contains("removed or changed since") && value.contains("other.dll"), "{value}");
+        // a part of what the row said is not what the row said
+        let part = why(plan(row("windows:persistence:image_file_execution_options", "partition_0\\config\\SOFTWARE:Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\sethc.exe\\Debugger", "C:\\Windows\\System32\\cmd.exe /c evil.bat"), &sys, &b()));
+        assert!(part.contains("removed or changed since"), "{part}");
+        let same_now = plan(row("windows:persistence:image_file_execution_options", "partition_0\\config\\SOFTWARE:Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\sethc.exe\\Debugger", "c:\\windows\\system32\\cmd.exe"), &sys, &b()).unwrap();
+        assert_eq!(same_now.steps[1], Step::DeleteValue { key: "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\sethc.exe".into(), value: "Debugger".into() });
+    }
+
+    #[test]
+    fn a_row_that_points_outside_the_keys_of_its_technique_is_refused() {
+        // everything a crafted row could name is there, and runs what the row says
+        let sys = Fake::default()
+            .key("HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon", &[("Shell", "explorer.exe")])
+            .key("HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\\Shell", &[(DEFAULT_VALUE, "explorer.exe")])
+            .key("HKLM\\SOFTWARE\\Microsoft", &[(DEFAULT_VALUE, "explorer.exe")])
+            .key("HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths", &[(DEFAULT_VALUE, "explorer.exe")])
+            .key("HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\a.exe\\deeper", &[(DEFAULT_VALUE, "explorer.exe")])
+            .key("HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", &[(DEFAULT_VALUE, "explorer.exe")])
+            .service("RpcSs", "Remote Procedure Call (RPC)", "explorer.exe", "0x20", "0x2");
+        for source in [
+            "partition_0\\config\\SOFTWARE:Microsoft\\Windows NT\\CurrentVersion\\Winlogon\\Shell",
+            "partition_0\\config\\SOFTWARE:Microsoft\\Windows NT\\CurrentVersion\\Winlogon",
+            "partition_0\\config\\SOFTWARE:Microsoft",
+            "partition_0\\config\\SOFTWARE:Microsoft\\Windows\\CurrentVersion\\Run",
+            "partition_0\\config\\SYSTEM:Services\\RpcSs",
+            "partition_0\\config\\SYSTEM:ControlSet001\\Services\\RpcSs",
+            // the key the technique reads is not an entry of it, and neither is what lies deeper or beside
+            "partition_0\\config\\SOFTWARE:Microsoft\\Windows\\CurrentVersion\\App Paths",
+            "partition_0\\config\\SOFTWARE:Microsoft\\Windows\\CurrentVersion\\App Paths\\a.exe\\deeper",
+            "partition_0\\config\\SOFTWARE:Microsoft\\Windows\\CurrentVersion\\App Paths\\..\\Run",
+        ] {
+            for slug in ["app_paths", "netsh_helper_dll", "image_file_execution_options", "service_failure_command", "shell_extension___bho"] {
+                let said = why(plan(row(&format!("windows:persistence:{slug}"), source, "explorer.exe"), &sys, &b()));
+                assert!(said.contains("is not under the keys") && said.contains("by hand"), "{slug} at {source}: {said}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_registry_kind_has_the_keys_it_is_removed_under_and_never_the_key_itself() {
+        for slug in REGISTRY_KINDS {
+            assert_eq!(kind_of(slug), Some(Kind::Registry), "{slug}");
+            let all = places(slug);
+            assert!(!all.is_empty(), "{slug} has no place");
+            for place in &all {
+                assert!(!place.forms.is_empty() && place.forms.iter().all(|f| f.depth >= 1), "{slug} at {}", place.path);
+                // the key the technique reads is never what a row of it reaches
+                assert!(reach(slug, place.root, &place.path).is_none() || place.path.is_empty(), "{slug} reaches {} itself", place.path);
+            }
+        }
+        // and nothing is removed as a registry kind that is not in that list
+        for slug in ["winlogon_shell_property", "group_policy_extension_dll", "appinit_dlls", "lsa_packages"] {
+            assert!(places(slug).is_empty() && kind_of(slug).is_none(), "{slug}");
+        }
+    }
+
+    #[test]
+    fn no_step_deletes_what_windows_needs_or_what_was_not_copied() {
+        let refused_at = |key: &str, whole: bool| critical(key, whole).is_err();
+        for key in [
+            "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon",
+            "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\\GPExtensions\\{1}",
+            "HKU\\S-1-5-21-1\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon",
+            "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager",
+            "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment",
+            "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa",
+            "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa\\OSConfig",
+        ] {
+            assert!(refused_at(key, true) && refused_at(key, false), "{key}");
+        }
+        for key in ["HKLM\\SYSTEM\\CurrentControlSet\\Services\\RpcSs", "HKLM\\SYSTEM\\CurrentControlSet\\Services", "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", "HKU\\S-1-5-21-1\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce", "HKLM\\SOFTWARE\\Microsoft"] {
+            assert!(refused_at(key, true), "{key} is not deleted whole");
+        }
+        assert!(refused_at("HKLM\\SOFTWARE", false) && refused_at("HKLM", true));
+        // a value of a Run key or of a service, and a key below what a technique reads, are deleted
+        assert!(!refused_at("HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", false));
+        assert!(!refused_at("HKLM\\SYSTEM\\CurrentControlSet\\Services\\Spooler", false));
+        assert!(!refused_at("HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\evil.exe", true));
+        let key = "HKLM\\SOFTWARE\\Microsoft\\NetSh".to_string();
+        let copy = Step::ExportKey { key: key.clone(), file: b().join("key.reg") };
+        let delete = Step::DeleteValue { key: key.clone(), value: "9".into() };
+        assert!(guard(&[copy.clone(), delete.clone()]).is_ok());
+        assert!(guard(std::slice::from_ref(&delete)).unwrap_err().to_string().contains("no copy made before it"));
+        assert!(guard(&[delete, copy]).is_err(), "a copy made after is no copy");
+        assert!(guard(&[Step::DeleteTask { name: "\\T".into() }]).is_err());
+        assert!(guard(&[Step::ExportTask { name: "\\Other".into(), file: b().join("task.xml") }, Step::DeleteTask { name: "\\T".into() }]).is_err());
+        assert!(guard(&[Step::StopService { name: "S".into() }, Step::DeleteService { name: "S".into() }]).is_err());
+        assert!(guard(&[Step::ExportKey { key: format!("{SERVICES}\\Winlogon"), file: b().join("k.reg") }, Step::DeleteKey { key: format!("{SERVICES}\\Winlogon") }]).is_err());
+    }
+
+    #[test]
+    fn a_task_is_removed_when_it_runs_what_the_row_said_with_its_xml_copied_first() {
+        let sys = Fake::default().task("\\Updates\\Sync", &xml(&[("C:\\ProgramData\\p.exe", "-q &amp; x")]));
         let cache = "partition_0\\config\\SOFTWARE:Microsoft\\Windows NT\\CurrentVersion\\Schedule\\TaskCache\\Tasks\\{70244735-7694-4238-9E33-CC84690935BB} (\\Updates\\Sync)";
         for source in [cache, "partition_0\\System32_Tasks\\Updates\\Sync"] {
-            let p = plan_any(row(if source == cache { "windows:persistence:scheduled_task" } else { "windows:persistence:scheduled_task__xml_" }, source, "p.exe"), &sys, &b()).unwrap();
-            assert!(matches!(&p.steps[0], Step::CopyFile { to, .. } if *to == b().join("task.xml")), "{source}");
-            assert_eq!(p.steps[1], Step::DeleteTask { name: "\\Updates\\Sync".into() }, "{source}");
+            let p = plan(row(if source == cache { "windows:persistence:scheduled_task" } else { "windows:persistence:scheduled_task__xml_" }, source, "C:\\ProgramData\\p.exe -q & x"), &sys, &b()).unwrap();
+            assert_eq!(p.steps, [Step::ExportTask { name: "\\Updates\\Sync".into(), file: b().join("task.xml") }, Step::DeleteTask { name: "\\Updates\\Sync".into() }], "{source}");
+            assert!(!p.steps[0].changes() && p.steps[0].command_line().starts_with("schtasks /query /tn \"\\Updates\\Sync\" /xml > "), "{}", p.steps[0].command_line());
             assert!(p.undo.starts_with("schtasks /create /tn \"\\Updates\\Sync\" /xml"));
+            assert_eq!(p.runs, "C:\\ProgramData\\p.exe -q & x");
+            assert!(!p.text().contains("Warning"), "{}", p.text());
         }
-        assert!(why(plan_any(row("windows:persistence:scheduled_task__xml_", "partition_0\\System32_Tasks\\Gone", "p.exe"), &sys, &b())).contains("not there now"));
+        assert!(why(plan(row("windows:persistence:scheduled_task__xml_", "partition_0\\System32_Tasks\\Gone", "p.exe"), &sys, &b())).contains("not there now"));
     }
 
     #[test]
-    fn a_service_is_removed_and_a_driver_is_not() {
-        let mut sys = Fake::default();
-        sys.services.insert("WinUpdateSvc".into());
-        sys.services.insert("amdgpio2".into());
-        let p = plan_any(row("windows:persistence:windows_service", "partition_0\\config\\SYSTEM:Services\\WinUpdateSvc (Windows Update Helper)", "C:\\ProgramData\\w.exe"), &sys, &b()).unwrap();
+    fn a_task_with_several_actions_is_found_by_any_of_them_or_by_all() {
+        let sys = Fake::default().task("\\Two", &xml(&[("a.exe", ""), ("b.exe", "/x")]));
+        // the row of the task's XML has one action; the row of the TaskCache has them all
+        for (slug, source, command) in [
+            ("scheduled_task__xml_", "partition_0\\System32_Tasks\\Two", "b.exe /x"),
+            ("scheduled_task__xml_", "partition_0\\System32_Tasks\\Two", "a.exe"),
+            ("scheduled_task", "partition_0\\config\\SOFTWARE:Microsoft\\Windows NT\\CurrentVersion\\Schedule\\TaskCache\\Tasks\\{1} (\\Two)", "a.exe ; b.exe /x"),
+        ] {
+            let p = plan(row(&format!("windows:persistence:{slug}"), source, command), &sys, &b()).unwrap();
+            assert_eq!(p.runs, "a.exe ; b.exe /x", "{command}");
+        }
+    }
+
+    #[test]
+    fn a_task_whose_xml_does_not_carry_the_command_of_the_row_is_refused() {
+        let sys = Fake::default().task("\\Updates\\Sync", &xml(&[("C:\\Program Files\\Good\\sync.exe", "")]));
+        let said = why(plan(row("windows:persistence:scheduled_task__xml_", "partition_0\\System32_Tasks\\Updates\\Sync", "C:\\ProgramData\\p.exe"), &sys, &b()));
+        assert!(said.contains("removed or changed since") && said.contains("sync.exe"), "what it runs now is said: {said}");
+        // a row that only has the task's name for a command says nothing to compare
+        let cache = "partition_0\\config\\SOFTWARE:Microsoft\\Windows NT\\CurrentVersion\\Schedule\\TaskCache\\Tasks\\{1} (\\Updates\\Sync)";
+        assert!(why(plan(row("windows:persistence:scheduled_task", cache, "\\Updates\\Sync"), &sys, &b())).contains("removed or changed since"));
+    }
+
+    #[test]
+    fn a_task_windows_gives_no_xml_of_is_refused_since_it_could_not_be_put_back() {
+        let sys = Fake::default().task("\\NoXml", "").task("\\Odd", "ERROR: The task XML is malformed.");
+        for name in ["NoXml", "Odd"] {
+            let source = format!("partition_0\\System32_Tasks\\{name}");
+            let said = why(plan(row("windows:persistence:scheduled_task__xml_", &source, "p.exe"), &sys, &b()));
+            assert!(said.contains("gives no XML") && said.contains("by hand"), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_task_that_came_with_windows_is_planned_with_a_warning() {
+        let sys = Fake::default().task("\\Microsoft\\Windows\\Defrag\\ScheduledDefrag", &xml(&[("%windir%\\system32\\defrag.exe", "-c -h -o")]));
+        let p = plan(row("windows:persistence:scheduled_task__xml_", "partition_0\\System32_Tasks\\Microsoft\\Windows\\Defrag\\ScheduledDefrag", "%windir%\\system32\\defrag.exe -c -h -o"), &sys, &b()).unwrap();
+        assert!(p.text().contains("What this does: Warning: this task is under \\Microsoft\\Windows\\") && p.text().contains("be sure it is the one to remove"), "{}", p.text());
+        assert_eq!(p.steps.len(), 2, "warned of, and not refused");
+    }
+
+    #[test]
+    fn the_name_of_a_task_is_what_follows_its_guid() {
+        let sys = Fake::default().task("\\A (\\B)", &xml(&[("p.exe", "")]));
+        let p = plan(row("windows:persistence:scheduled_task", "partition_0\\config\\SOFTWARE:Microsoft\\Windows NT\\CurrentVersion\\Schedule\\TaskCache\\Tasks\\{70244735-7694-4238-9E33-CC84690935BB} (\\A (\\B))", "p.exe"), &sys, &b()).unwrap();
+        assert_eq!(p.steps[1], Step::DeleteTask { name: "\\A (\\B)".into() });
+        assert!(why(plan(row("windows:persistence:scheduled_task", "partition_0\\config\\SOFTWARE:Microsoft\\Elsewhere\\{1} (\\A)", "p.exe"), &sys, &b())).contains("does not name the task"));
+    }
+
+    #[test]
+    fn a_service_someone_put_there_is_removed_with_its_key_copied_first() {
+        let sys = Fake::default().service("WinUpdateSvc", "Windows Update Helper", "C:\\ProgramData\\w.exe", "0x10", "0x2");
+        let p = plan(row("windows:persistence:windows_service", "partition_0\\config\\SYSTEM:Services\\WinUpdateSvc (Windows Update Helper)", "C:\\ProgramData\\w.exe"), &sys, &b()).unwrap();
         assert_eq!(
             p.steps,
             [
@@ -802,8 +1417,139 @@ mod tests {
                 Step::DeleteService { name: "WinUpdateSvc".into() }
             ]
         );
-        let driver = row("windows:persistence:windows_service", "partition_0\\config\\SYSTEM:Services\\amdgpio2 (@amdgpio2.inf,%GPIO.SvcDesc%;AMD GPIO Client Driver)", "\\SystemRoot\\System32\\drivers\\amdgpio2.sys");
-        assert!(why(plan_any(driver, &sys, &b())).contains("will not remove drivers"));
+        assert_eq!((p.name.as_str(), p.runs.as_str()), ("WinUpdateSvc", "C:\\ProgramData\\w.exe"));
+        // a service with no display name is named by the row as it is
+        let bare = Fake::default().key(&format!("{SERVICES}\\PSEXESVC"), &[("ImagePath", "%SystemRoot%\\PSEXESVC.exe"), ("Type", "0x10"), ("Start", "0x3")]);
+        assert!(plan(row("windows:persistence:windows_service", "partition_0\\config\\SYSTEM:ControlSet001\\Services\\PSEXESVC", "%SystemRoot%\\PSEXESVC.exe"), &bare, &b()).is_ok(), "the Windows folder itself is not System32");
+    }
+
+    #[test]
+    fn a_service_of_windows_itself_is_refused_whatever_the_row_says() {
+        let sys = Fake::default()
+            .service("RpcSs", "Remote Procedure Call (RPC)", "%SystemRoot%\\system32\\svchost.exe -k rpcss -p", "0x20", "0x2")
+            .service("Spooler", "Print Spooler", "C:\\Windows\\System32\\spoolsv.exe", "0x110", "0x2")
+            .service("Old", "Old", "\"C:\\Windows\\SysWOW64\\old.exe\" /s", "0x10", "0x3")
+            .service("Hosted", "Hosted", "C:\\ProgramData\\host.exe", "0x10", "0x2")
+            .key(&format!("{SERVICES}\\Hosted\\Parameters"), &[("ServiceDll", "%SystemRoot%\\System32\\hosted.dll")]);
+        for (name, display, image) in [
+            ("RpcSs", "Remote Procedure Call (RPC)", "%SystemRoot%\\system32\\svchost.exe -k rpcss -p"),
+            ("Spooler", "Print Spooler", "C:\\Windows\\System32\\spoolsv.exe"),
+            ("Old", "Old", "\"C:\\Windows\\SysWOW64\\old.exe\" /s"),
+            ("Hosted", "Hosted", "C:\\ProgramData\\host.exe"),
+        ] {
+            let source = format!("partition_0\\config\\SYSTEM:Services\\{name} ({display})");
+            let said = why(plan(row("windows:persistence:windows_service", &source, image), &sys, &b()));
+            assert!(said.contains("a service of Windows itself") && said.contains("by hand if you are sure"), "{name}: {said}");
+            // and the row cannot talk faramir into it: what the registry says now is what counts
+            let lied = why(plan(row("windows:persistence:windows_service", &source, "C:\\ProgramData\\w.exe"), &sys, &b()));
+            assert!(lied.contains("a service of Windows itself"), "{name}: {lied}");
+        }
+    }
+
+    #[test]
+    fn a_driver_and_what_starts_with_the_boot_are_refused_by_what_the_registry_says_now() {
+        let sys = Fake::default()
+            .service("amdgpio2", "@amdgpio2.inf,%GPIO.SvcDesc%;AMD GPIO Client Driver", "\\SystemRoot\\System32\\drivers\\amdgpio2.sys", "0x1", "0x3")
+            .service("fsdrv", "fsdrv", "C:\\ProgramData\\fs.bin", "0x2", "0x2")
+            .service("early", "early", "C:\\ProgramData\\early.exe", "0x10", "0x0")
+            .service("named", "named", "C:\\ProgramData\\named.sys", "0x10", "0x2")
+            .key(&format!("{SERVICES}\\typeless"), &[("ImagePath", "C:\\ProgramData\\t.exe"), ("Start", "0x2")]);
+        let asked = |name: &str, display: &str, image: &str| {
+            let source = format!("partition_0\\config\\SYSTEM:Services\\{name} ({display})");
+            why(plan(row("windows:persistence:windows_service", &source, image), &sys, &b()))
+        };
+        assert!(asked("amdgpio2", "@amdgpio2.inf,%GPIO.SvcDesc%;AMD GPIO Client Driver", "\\SystemRoot\\System32\\drivers\\amdgpio2.sys").contains("will not remove drivers"));
+        // the row says a program; the Type on the system says a driver
+        assert!(asked("fsdrv", "fsdrv", "C:\\ProgramData\\fs.bin").contains("will not remove drivers"));
+        assert!(asked("named", "named", "C:\\ProgramData\\named.sys").contains("will not remove drivers"));
+        assert!(asked("early", "early", "C:\\ProgramData\\early.exe").contains("starts with the boot of Windows"));
+        let source = "partition_0\\config\\SYSTEM:Services\\typeless";
+        assert!(why(plan(row("windows:persistence:windows_service", source, "C:\\ProgramData\\t.exe"), &sys, &b())).contains("cannot tell it from a driver"));
+    }
+
+    #[test]
+    fn a_note_after_the_name_of_a_service_never_reaches_another_service() {
+        let sys = Fake::default().service("Spooler", "Print Spooler", "C:\\ProgramData\\s.exe", "0x10", "0x2").service("Odd (name)", "Odd", "C:\\ProgramData\\odd.exe", "0x10", "0x2").service("Odd", "name", "C:\\ProgramData\\other.exe", "0x10", "0x2");
+        // `Spooler (x)` is not Spooler: no service has that name, and Spooler's display name is not `x`
+        let said = why(plan(row("windows:persistence:windows_service", "partition_0\\config\\SYSTEM:Services\\Spooler (x)", "C:\\ProgramData\\s.exe"), &sys, &b()));
+        assert!(said.contains("not there now") && said.contains("Spooler (x)"), "{said}");
+        // with its own display name, it is
+        let p = plan(row("windows:persistence:windows_service", "partition_0\\config\\SYSTEM:Services\\Spooler (Print Spooler)", "C:\\ProgramData\\s.exe"), &sys, &b()).unwrap();
+        assert_eq!(p.steps[2], Step::DeleteService { name: "Spooler".into() });
+        // and a service whose whole name is the text is that service, not the one of the shorter name
+        let exact = plan(row("windows:persistence:windows_service", "partition_0\\config\\SYSTEM:Services\\Odd (name)", "C:\\ProgramData\\odd.exe"), &sys, &b()).unwrap();
+        assert_eq!(exact.steps[2], Step::DeleteService { name: "Odd (name)".into() });
+        // a display name with a path in it is still a note
+        let noted = Fake::default().service("Svc", "@%SystemRoot%\\system32\\svc.dll,-100", "C:\\ProgramData\\svc.exe", "0x10", "0x2");
+        assert!(plan(row("windows:persistence:windows_service", "partition_0\\config\\SYSTEM:Services\\Svc (@%SystemRoot%\\system32\\svc.dll,-100)", "C:\\ProgramData\\svc.exe"), &noted, &b()).is_ok());
+    }
+
+    #[test]
+    fn a_service_whose_image_changed_since_is_not_removed() {
+        let sys = Fake::default().service("WinUpdateSvc", "Helper", "C:\\Program Files\\Vendor\\real.exe", "0x10", "0x2");
+        let said = why(plan(row("windows:persistence:windows_service", "partition_0\\config\\SYSTEM:Services\\WinUpdateSvc (Helper)", "C:\\ProgramData\\w.exe"), &sys, &b()));
+        assert!(said.contains("removed or changed since") && said.contains("real.exe"), "{said}");
+        assert!(why(plan(row("windows:persistence:windows_service", "partition_0\\config\\SYSTEM:Services\\Gone", "C:\\ProgramData\\w.exe"), &sys, &b())).contains("not there now"));
+        assert!(why(plan(row("windows:persistence:windows_service", "partition_0\\config\\SOFTWARE:Services\\WinUpdateSvc", "c"), &sys, &b())).contains("does not name a service"));
+    }
+
+    #[test]
+    fn a_class_is_compared_by_the_library_it_loads_now() {
+        let clsid = "{11111111-2222-3333-4444-555555555555}";
+        let handler = "HKLM\\SOFTWARE\\Classes\\Directory\\shellex\\ContextMenuHandlers\\Sync";
+        let class = format!("HKLM\\SOFTWARE\\Classes\\CLSID\\{clsid}\\InprocServer32");
+        let source = "partition_0\\config\\SOFTWARE:Classes\\Directory\\shellex\\ContextMenuHandlers\\Sync";
+        let said = format!("Sync = {clsid} -> C:\\ProgramData\\o.dll");
+        let sys = Fake::default().key(handler, &[(DEFAULT_VALUE, clsid)]).key(&class, &[(DEFAULT_VALUE, "C:\\ProgramData\\o.dll")]);
+        let p = plan(row("windows:persistence:shell_extension___bho", source, &said), &sys, &b()).unwrap();
+        assert_eq!(p.runs, "C:\\ProgramData\\o.dll");
+        assert_eq!(p.steps[1], Step::DeleteKey { key: handler.into() }, "the handler goes, not the class");
+        // the class loads another library now: it is not what the row was about
+        let other = Fake::default().key(handler, &[(DEFAULT_VALUE, clsid)]).key(&class, &[(DEFAULT_VALUE, "C:\\Windows\\System32\\shell32.dll")]);
+        assert!(why(plan(row("windows:persistence:shell_extension___bho", source, &said), &other, &b())).contains("removed or changed since"));
+        // a value that is a class: ShellServiceObjectDelayLoad
+        let ssodl = Fake::default().key("HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\ShellServiceObjectDelayLoad", &[("WebCheck", clsid)]).key(&class, &[(DEFAULT_VALUE, "C:\\ProgramData\\o.dll")]);
+        let v = plan(row("windows:persistence:shellserviceobjectdelayload", "partition_0\\config\\SOFTWARE:Microsoft\\Windows\\CurrentVersion\\ShellServiceObjectDelayLoad\\WebCheck", &format!("{clsid} -> C:\\ProgramData\\o.dll")), &ssodl, &b()).unwrap();
+        assert_eq!(v.steps[1], Step::DeleteValue { key: "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\ShellServiceObjectDelayLoad".into(), value: "WebCheck".into() });
+        // a key named by its class, with no value of its own, and no library the reading found
+        let bho = format!("HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Browser Helper Objects\\{clsid}");
+        let named = Fake::default().key(&bho, &[]);
+        let source = format!("partition_0\\config\\SOFTWARE:Microsoft\\Windows\\CurrentVersion\\Explorer\\Browser Helper Objects\\{clsid}");
+        assert!(plan(row("windows:persistence:shell_extension___bho", &source, clsid), &named, &b()).is_ok());
+    }
+
+    #[test]
+    fn a_row_that_names_a_key_for_one_of_its_values_loses_that_value_alone() {
+        let component = "HKLM\\SOFTWARE\\Microsoft\\Active Setup\\Installed Components\\{AAAAAAAA-0000-0000-0000-000000000001}";
+        let sys = Fake::default().key(component, &[("StubPath", "C:\\ProgramData\\s.exe"), ("Version", "1,0")]);
+        let source = "partition_0\\config\\SOFTWARE:Microsoft\\Active Setup\\Installed Components\\{AAAAAAAA-0000-0000-0000-000000000001}";
+        let p = plan(row("windows:persistence:active_setup_stubpath", source, "C:\\ProgramData\\s.exe"), &sys, &b()).unwrap();
+        assert_eq!(p.steps, [Step::ExportKey { key: component.into(), file: b().join("key.reg") }, Step::DeleteValue { key: component.into(), value: "StubPath".into() }]);
+        assert!(why(plan(row("windows:persistence:active_setup_stubpath", source, "C:\\ProgramData\\other.exe"), &sys, &b())).contains("removed or changed since"));
+        // an applied shim is a value whose name is all there is to it
+        let custom = "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Custom\\notepad.exe";
+        let shim = Fake::default().key(custom, &[("{1}.sdb", "0x1dc5a3b2c4d5e6f")]);
+        let s = plan(row("windows:persistence:application_shim_database", "partition_0\\config\\SOFTWARE:Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Custom\\notepad.exe\\{1}.sdb", "notepad.exe [shimmed by {1}.sdb]"), &shim, &b()).unwrap();
+        assert_eq!(s.steps[1], Step::DeleteValue { key: custom.into(), value: "{1}.sdb".into() });
+    }
+
+    #[test]
+    fn a_logon_script_of_a_user_is_found_in_their_environment() {
+        let sys = Fake::default().ana().key("HKU\\S-1-5-21-1-2-3-1001\\Environment", &[("TEMP", "%USERPROFILE%\\Temp"), ("UserInitMprLogonScript", "C:\\Users\\Public\\l.bat")]);
+        let p = plan(row("windows:persistence:user_init_mpr_logon_script", "partition_0\\Users\\ana_NTUSER.DAT:UserInitMprLogonScript C:\\Users\\Public\\l.bat", "C:\\Users\\Public\\l.bat"), &sys, &b()).unwrap();
+        let key = "HKU\\S-1-5-21-1-2-3-1001\\Environment".to_string();
+        assert_eq!(p.steps, [Step::ExportKey { key: key.clone(), file: b().join("key.reg") }, Step::DeleteValue { key, value: "UserInitMprLogonScript".into() }]);
+        let other = row("windows:persistence:user_init_mpr_logon_script", "partition_0\\Users\\ana_NTUSER.DAT:UserInitMprLogonScript C:\\x.bat", "C:\\x.bat");
+        assert!(why(plan(other, &sys, &b())).contains("removed or changed since"));
+    }
+
+    #[test]
+    fn the_unnamed_value_of_a_key_is_deleted_as_reg_names_it() {
+        let perf = "HKU\\S-1-5-21-1-2-3-1001\\SOFTWARE\\Microsoft\\Office test\\Special\\Perf";
+        let sys = Fake::default().ana().key(perf, &[(DEFAULT_VALUE, "C:\\Users\\Public\\o.dll")]);
+        let p = plan(row("windows:persistence:office_test_dll", "partition_0\\Users\\ana_NTUSER.DAT:SOFTWARE\\Microsoft\\Office test\\Special\\Perf\\(Default)", "C:\\Users\\Public\\o.dll"), &sys, &b()).unwrap();
+        assert_eq!(p.steps[1], Step::DeleteValue { key: perf.into(), value: DEFAULT_VALUE.into() });
+        assert_eq!(p.steps[1].command_line(), format!("reg delete \"{perf}\" /ve /f /reg:64"));
     }
 
     #[test]
@@ -811,65 +1557,51 @@ mod tests {
         let mut sys = Fake::default();
         let file = PathBuf::from("C:\\Users\\ana\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\u.lnk");
         sys.files.insert(file.clone());
-        let p = plan_any(row("windows:persistence:startup_folder", "partition_0\\Users\\ana\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\u.lnk", "u"), &sys, &b()).unwrap();
+        let p = plan(row("windows:persistence:startup_folder", "partition_0\\Users\\ana\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\u.lnk", "u"), &sys, &b()).unwrap();
         assert_eq!(p.steps, [Step::MoveFile { from: file, to: b().join("u.lnk") }]);
         let elsewhere = row("windows:persistence:startup_folder", "partition_0\\Users\\ana\\Documents\\u.lnk", "u");
-        assert!(why(plan_any(elsewhere, &sys, &b())).contains("not a file of a Startup folder"));
+        assert!(why(plan(elsewhere, &sys, &b())).contains("not a file of a Startup folder"));
+        let gone = row("windows:persistence:startup_folder", "partition_0\\Users\\ana\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\gone.lnk", "u");
+        assert!(why(plan(gone, &sys, &b())).contains("not there now"));
     }
 
     #[test]
     fn what_could_stop_windows_from_starting_and_what_is_not_there_is_refused() {
         let sys = Fake::default();
-        for slug in ["winlogon_userinit_property", "winlogon_shell_property", "boot_execute", "lsa_packages", "appinit_dlls", "servicedll_hijacking", "network_provider_dll", "credential_provider", "file_association_hijack"] {
+        for slug in ["winlogon_userinit_property", "winlogon_shell_property", "boot_execute", "lsa_packages", "appinit_dlls", "servicedll_hijacking", "network_provider_dll", "credential_provider", "file_association_hijack", "group_policy_extension_dll"] {
             let artifact = format!("windows:persistence:{slug}");
             assert!(!removable(&artifact), "{slug}");
-            assert!(why(plan_any(row(&artifact, "partition_0\\config\\SOFTWARE:x", "c"), &sys, &b())).contains("stop Windows from starting"), "{slug}");
+            assert!(why(plan(row(&artifact, "partition_0\\config\\SOFTWARE:x", "c"), &sys, &b())).contains("stop Windows from starting"), "{slug}");
         }
         // what would do no harm and is not removed yet says so, and not that Windows is at risk
-        let said = why(plan_any(row("windows:persistence:browser_extension", "partition_0\\Users\\ana\\x", "c"), &sys, &b()));
+        let said = why(plan(row("windows:persistence:browser_extension", "partition_0\\Users\\ana\\x", "c"), &sys, &b()));
         assert!(said.contains("cannot remove a browser extension yet") && !said.contains("stop Windows"), "{said}");
         for artifact in ["windows:persistence:deleted:windows_service", "windows:persistence:logged:windows_service", "windows:persistence:carved:registry_run_key", "linux:cron:user_spool"] {
             assert!(!removable(artifact), "{artifact}");
-            assert!(why(plan_any(row(artifact, "x", "c"), &sys, &b())).contains("nothing to remove"), "{artifact}");
+            assert!(why(plan(row(artifact, "x", "c"), &sys, &b())).contains("nothing to remove"), "{artifact}");
         }
-        assert!(removable("windows:persistence:registry_run_key") && removable("windows:persistence:startup_folder"));
-    }
-
-    /// This version removes Run values and Startup files; what is found by its
-    /// name alone (a task, a service, a registry key) is left to a person, and
-    /// the window does not offer it.
-    #[test]
-    fn only_what_is_compared_with_the_system_is_removed_in_this_version() {
-        let sys = Fake::default();
-        for slug in ["scheduled_task", "scheduled_task__xml_", "windows_service", "app_paths", "netsh_helper_dll", "service_failure_command", "image_file_execution_options", "user_init_mpr_logon_script"] {
-            let artifact = format!("windows:persistence:{slug}");
-            assert!(!removable(&artifact), "{slug}");
-            let said = why(plan(row(&artifact, "partition_0\\config\\SYSTEM:Services\\RpcSs", "c"), &sys, &b()));
-            assert!(said.contains("by itself in this version") && said.contains("by hand") && said.contains("RpcSs"), "{slug}: {said}");
-        }
-        for slug in ["registry_run_key", "registry_runonce_key", "policies_explorer_run_key", "startup_folder"] {
+        // every kind faramir knows how to remove is offered: what keeps it safe is the plan
+        for slug in ["registry_run_key", "registry_runonce_key", "policies_explorer_run_key", "startup_folder", "scheduled_task", "scheduled_task__xml_", "windows_service"].into_iter().chain(REGISTRY_KINDS) {
             assert!(removable(&format!("windows:persistence:{slug}")), "{slug}");
         }
-        // and a released kind goes through the same plan as before
-        let run = "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run";
-        let r = row("windows:persistence:registry_run_key", "partition_0\\config\\SOFTWARE", "x.exe");
-        assert!(plan(r, &Fake::default().key(run, &[("a", "x.exe")]), &b()).is_ok());
     }
 
     #[test]
     fn a_plan_names_the_entry_and_its_copies_go_to_a_folder_with_a_plain_name() {
-        let sys = Fake::default().key("HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ShellIconOverlayIdentifiers\\   Sync", &[]);
-        let p = plan_any(row("windows:persistence:shell_extension___bho", "partition_0\\config\\SOFTWARE:Microsoft\\Windows\\CurrentVersion\\Explorer\\ShellIconOverlayIdentifiers\\   Sync", "o.dll"), &sys, &b()).unwrap();
+        let sys = Fake::default().key("HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ShellIconOverlayIdentifiers\\   Sync", &[(DEFAULT_VALUE, "o.dll")]);
+        let p = plan(row("windows:persistence:shell_extension___bho", "partition_0\\config\\SOFTWARE:Microsoft\\Windows\\CurrentVersion\\Explorer\\ShellIconOverlayIdentifiers\\   Sync", "o.dll"), &sys, &b()).unwrap();
         assert_eq!((p.name.as_str(), p.runs.as_str()), ("Sync", "o.dll"), "the name is shown without the spaces that sort it first");
         assert!(p.place.ends_with("\\   Sync"), "and removed by its real name");
         let folder = backup_folder("shell_extension___bho");
-        assert!(folder.file_name().unwrap().to_string_lossy().ends_with("-shell-extension-bho"), "{}", folder.display());
+        assert!(folder.file_name().unwrap().to_string_lossy().contains("-shell-extension-bho") && !folder.exists(), "{}", folder.display());
     }
 
     #[test]
     fn nothing_with_a_quote_reaches_a_command() {
         let sys = Fake::default().key("HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", &[("a\"b", "x.exe")]);
-        assert!(why(plan_any(row("windows:persistence:registry_run_key", "partition_0\\config\\SOFTWARE", "x.exe"), &sys, &b())).contains("by hand"));
+        assert!(why(plan(row("windows:persistence:registry_run_key", "partition_0\\config\\SOFTWARE", "x.exe"), &sys, &b())).contains("by hand"));
+        let quoted = Fake::default().service("a\"b", "d", "C:\\ProgramData\\q.exe", "0x10", "0x2");
+        assert!(plan(row("windows:persistence:windows_service", "partition_0\\config\\SYSTEM:Services\\a\"b", "C:\\ProgramData\\q.exe"), &quoted, &b()).is_err());
     }
 
     #[test]
@@ -879,8 +1611,34 @@ mod tests {
             parse_values(printed),
             [("(Default)".to_string(), "d".to_string()), ("My App".to_string(), "\"%ProgramFiles%\\a b\\c.exe\" /x    y".to_string()), ("Empty".to_string(), String::new())]
         );
+        // with `/s`, the values of the keys under it too
+        let tree = parse_tree_values(printed);
+        assert_eq!(tree.len(), 4);
+        assert_eq!(tree[3], ("Other".to_string(), "no".to_string()));
         let profiles = "\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\S-1-5-18\r\n    ProfileImagePath    REG_EXPAND_SZ    %systemroot%\\system32\\config\\systemprofile\r\n\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\S-1-5-21-1-2-3-1001\r\n    ProfileImagePath    REG_EXPAND_SZ    C:\\Users\\ana\r\n";
         assert_eq!(parse_profiles(profiles)[1], ("S-1-5-21-1-2-3-1001".to_string(), "C:\\Users\\ana".to_string()));
+        assert_eq!((number("0x10"), number("2"), number("0x110"), number("x")), (Some(16), Some(2), Some(272), None));
+    }
+
+    #[test]
+    fn the_actions_of_a_task_are_read_from_its_xml() {
+        let text = xml(&[("\"C:\\Program Files\\a b\\c.exe\"", "/x &quot;y&quot; &amp;&amp; z"), ("powershell.exe", "")]);
+        assert_eq!(task_actions(&text), ["\"C:\\Program Files\\a b\\c.exe\" /x \"y\" && z".to_string(), "powershell.exe".to_string()]);
+        // a task that runs a class has no command, and `ExecutionTimeLimit` is not an action
+        assert!(task_actions("<Task><Settings><ExecutionTimeLimit>PT1H</ExecutionTimeLimit></Settings><Actions><ComHandler><ClassId>{1}</ClassId></ComHandler></Actions></Task>").is_empty());
+        assert_eq!(task_actions("<Task><Actions><Exec id=\"a\"><Command>x.exe</Command></Exec></Actions></Task>"), ["x.exe".to_string()]);
+        assert!(task_actions("<Exec><Command>cut off").is_empty());
+    }
+
+    #[test]
+    fn a_folder_of_windows_is_told_however_the_image_names_it() {
+        let sys = Fake::default();
+        for image in ["C:\\Windows\\System32\\spoolsv.exe", "\"c:\\windows\\system32\\x.exe\" -k", "%SystemRoot%\\System32\\svc.exe", "%windir%\\SysWOW64\\a.exe", "\\SystemRoot\\System32\\drivers\\d.sys", "\\??\\C:\\Windows\\system32\\e.exe", "system32\\DRIVERS\\f.sys"] {
+            assert!(in_system_folder(image, &sys), "{image}");
+        }
+        for image in ["C:\\ProgramData\\w.exe", "C:\\Windows\\PSEXESVC.exe", "%SystemRoot%\\Temp\\t.exe", "C:\\Windows.old\\System32\\x.exe", "D:\\System32\\x.exe", ""] {
+            assert!(!in_system_folder(image, &sys), "{image}");
+        }
     }
 
     /// A scheduled task made for the test (it runs `cmd /c exit`, once, at
@@ -894,18 +1652,23 @@ mod tests {
         let full = format!("\\{name}");
         let made = sys::run("schtasks.exe", &["/create", "/tn", &full, "/tr", "cmd /c exit", "/sc", "once", "/st", "00:00", "/f"]).unwrap();
         assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
-        assert!(Windows.task_exists(&full));
+        let seen = Windows.task_xml(&full).unwrap_or_default();
+        println!("{seen}");
         let dir = std::env::temp_dir().join(&name);
-        let source = format!("partition_0\\System32_Tasks\\{name}");
-        let p = plan_any(Row { artifact: "windows:persistence:scheduled_task__xml_", source: &source, command: "cmd /c exit" }, &Windows, &dir).unwrap();
-        println!("{}", p.text());
-        let done = carry_out(&p);
-        let still = Windows.task_exists(&full);
-        if still {
-            let _ = sys::run("schtasks.exe", &["/delete", "/tn", &full, "/f"]);
-        }
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(done.is_ok() && !still, "{done:?}");
+        let source = format!("partition_0\\System32_Tasks\\{name}");
+        let planned = plan(Row { artifact: "windows:persistence:scheduled_task__xml_", source: &source, command: "cmd /c exit" }, &Windows, &dir);
+        let done = planned.as_ref().map_err(|e| e.to_string()).and_then(|p| {
+            println!("{}", p.text());
+            carry_out(p).map_err(|e| e.to_string())
+        });
+        let copied = dir.join("task.xml").is_file();
+        let still = Windows.task_xml(&full).is_some();
+        // the copy puts it back
+        let back = copied && !still && sys::run("schtasks.exe", &["/create", "/tn", &full, "/xml", &dir.join("task.xml").to_string_lossy()]).map(|o| o.status.success()).unwrap_or(false);
+        let _ = sys::run("schtasks.exe", &["/delete", "/tn", &full, "/f"]);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(done.is_ok() && copied && !still && back, "done {done:?}, copied {copied}, still there {still}, put back {back}");
     }
 
     /// The real thing, on a key and a file made for the test (never an
@@ -922,6 +1685,7 @@ mod tests {
         let add = |name: &str, data: &str| assert!(sys::run("reg.exe", &["add", &key, "/v", name, "/t", "REG_SZ", "/d", data, "/f"]).unwrap().status.success());
         add("Keep me", "k.exe");
         add("Remove me", "r.exe");
+        assert!(sys::run("reg.exe", &["add", &format!("{key}\\Sub"), "/ve", "/t", "REG_SZ", "/d", "below.dll", "/f"]).unwrap().status.success());
         let file = dir.join("u.lnk");
         std::fs::write(&file, b"x").unwrap();
         let backup = dir.join("backup");
@@ -937,19 +1701,39 @@ mod tests {
             backup: backup.clone(),
         };
         assert_eq!(Windows.values(&key).len(), 2);
+        // what the comparisons read: the unnamed value of a key, and the values under a key
+        assert_eq!(Windows.default_value(&format!("{key}\\Sub")).as_deref(), Some("below.dll"));
+        assert!(Windows.tree_values(&key).iter().any(|(_, d)| d == "below.dll") && Windows.tree_values(&key).len() == 3, "{:?}", Windows.tree_values(&key));
         let done = carry_out(&plan).unwrap();
         assert_eq!(done.len(), 3);
         assert_eq!(Windows.values(&key), [("Keep me".to_string(), "k.exe".to_string())]);
         assert!(Windows.key_exists(&key) && !Windows.value_exists(&key, "Remove me") && Windows.value_exists(&key, "Keep me"));
         assert!(!file.exists() && backup.join("u.lnk").is_file() && backup.join("what-was-removed.txt").is_file());
+        let record = std::fs::read_to_string(backup.join("what-was-removed.txt")).unwrap();
+        assert_eq!(record.matches("\n  done    ").count(), 3, "every step done is written beside the copies: {record}");
         // the copy puts it back
         assert!(sys::run("reg.exe", &["import", &backup.join("key.reg").to_string_lossy()]).unwrap().status.success());
         assert!(Windows.value_exists(&key, "Remove me"));
+        // the copies of one removal are never written over by another
+        let again = carry_out(&plan).unwrap_err();
+        assert_eq!(again.code(), "ERR_LIVE_REMOVE_FAILED");
+        assert!(again.to_string().contains("Nothing was removed") && Windows.value_exists(&key, "Remove me"), "{again}");
         // a step that fails stops the plan and says so
-        let bad = Plan { steps: vec![Step::DeleteValue { key: key.clone(), value: "Not there".into() }, Step::DeleteKey { key: key.clone() }], ..plan.clone() };
+        let second = dir.join("backup-2");
+        let bad = Plan {
+            steps: vec![Step::ExportKey { key: key.clone(), file: second.join("key.reg") }, Step::DeleteValue { key: key.clone(), value: "Not there".into() }, Step::DeleteValue { key: key.clone(), value: "Keep me".into() }],
+            backup: second.clone(),
+            ..plan.clone()
+        };
         let e = carry_out(&bad).unwrap_err();
         assert_eq!(e.code(), "ERR_LIVE_REMOVE_FAILED");
-        assert!(e.to_string().contains("Nothing was removed") && Windows.key_exists(&key), "{e}");
+        assert!(e.to_string().contains("Nothing was removed") && Windows.value_exists(&key, "Keep me"), "{e}");
+        assert!(std::fs::read_to_string(second.join("what-was-removed.txt")).unwrap().contains("  FAILED  reg delete"));
+        // and a plan that would delete with no copy before it is not begun
+        let third = dir.join("backup-3");
+        let bare = Plan { steps: vec![Step::DeleteValue { key: key.clone(), value: "Keep me".into() }], backup: third.clone(), ..plan.clone() };
+        assert_eq!(carry_out(&bare).unwrap_err().code(), "ERR_LIVE_REMOVE_REFUSED");
+        assert!(Windows.value_exists(&key, "Keep me") && !third.exists());
         assert!(sys::run("reg.exe", &["delete", &key, "/f"]).unwrap().status.success());
         let _ = std::fs::remove_dir_all(&dir);
     }

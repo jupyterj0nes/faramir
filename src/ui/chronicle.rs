@@ -279,9 +279,9 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                 hand = true;
                 let what = if only { "Click: all hosts again." } else { "Click: show only this host. Click it again for all hosts." };
                 tip = Some(if q.x >= plot.left() - 44.0 && lane.flagged > 0 {
-                    format!("{} row(s) of {} flagged by the hunt (significant or candidate) in the span drawn.\nEmber: at least one is significant. Amber: candidates only.\n{what}", lane.flagged, lane.host)
+                    format!("{} of {} flagged by the hunt (significant or candidate) in the span drawn.\nEmber: at least one is significant. Amber: candidates only.\n{what}", super::views::plural(lane.flagged as u64, "row"), lane.host)
                 } else {
-                    format!("{}\n{} row(s) with a date in the span drawn, {} of them flagged by the hunt.\n{what}", lane.host, lane.rows, lane.flagged)
+                    format!("{}\n{} with a date in the span drawn, {} of them flagged by the hunt.\n{what}", lane.host, super::views::plural(lane.rows as u64, "row"), lane.flagged)
                 });
                 if clicked {
                     host_clicked = Some(lane.host.clone());
@@ -292,7 +292,7 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                 let c = ((((q.x - x0) / xw).clamp(0.0, 1.0) * cols as f32) as usize).min(cols - 1);
                 if lane.quiet[c] > 0 {
                     let moment = |k: usize| data::format_time(from + ((to - from) as f64 * k as f64 / cols as f64) as i64, true);
-                    tip = Some(format!("{}: {} row(s) the hunt did not flag\nbetween {} and {} UTC.\nTaller and brighter = more rows. To read them, click the host name and open the Timeline.", lane.host, lane.quiet[c], moment(c), moment(c + 1)));
+                    tip = Some(format!("{}: {} the hunt did not flag\nbetween {} and {} UTC.\nTaller and brighter = more rows. To read them, click the host name and open the Timeline.", lane.host, super::views::plural(lane.quiet[c] as u64, "row"), moment(c), moment(c + 1)));
                 }
             }
         }
@@ -341,10 +341,10 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
     let ly = inner.bottom() - 6.0;
     let mut missing: Vec<String> = Vec::new();
     if app.chronicle.left_out > 0 {
-        missing.push(format!("+ {} host(s) not drawn", app.chronicle.left_out));
+        missing.push(format!("+ {} not drawn", super::views::plural(app.chronicle.left_out as u64, "host")));
     }
     if app.chronicle.undated > 0 {
-        missing.push(format!("{} flagged row(s) with no date are not drawn here", app.chronicle.undated));
+        missing.push(format!("{} with no date {} not drawn here", super::views::plural(app.chronicle.undated as u64, "flagged row"), if app.chronicle.undated == 1 { "is" } else { "are" }));
     }
     let missing_rect = (!missing.is_empty()).then(|| p.text(pos2(inner.right() - 6.0, ly), Align2::RIGHT_CENTER, missing.join("  ·  "), theme::font(10.5), theme::FAINT));
     let room = missing_rect.map_or(inner.right(), |r| r.left() - 14.0);
@@ -381,10 +381,10 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
             if missing_rect.is_some_and(|r| q.x >= r.left() - 4.0) {
                 let mut lines: Vec<String> = Vec::new();
                 if app.chronicle.left_out > 0 {
-                    lines.push(format!("{} host(s) have no lane: the window is not tall enough for all of them. The hosts with something flagged are drawn first, then those with the most rows. Make the window taller, or filter by host.", app.chronicle.left_out));
+                    lines.push(format!("{} {} no lane: the window is not tall enough for every host. The hosts with something flagged are drawn first, then those with the most rows. Make the window taller, or filter by host.", super::views::plural(app.chronicle.left_out as u64, "host"), if app.chronicle.left_out == 1 { "has" } else { "have" }));
                 }
                 if app.chronicle.undated > 0 {
-                    lines.push(format!("{} row(s) the hunt flagged have no date, so they have no place on these lanes. They are in the Timeline with the other rows.", app.chronicle.undated));
+                    lines.push(format!("{} the hunt flagged {} no date, and so no place on these lanes. The Timeline lists every row, dated or not.", super::views::plural(app.chronicle.undated as u64, "row"), if app.chronicle.undated == 1 { "has" } else { "have" }));
                 }
                 tip = Some(lines.join("\n"));
             } else if q.x < lx {

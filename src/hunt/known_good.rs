@@ -1167,7 +1167,43 @@ pub fn sudoers_file_of_an_image(row: &Row) -> bool {
 /// the configuration are `System.Web.*` and `System.ServiceModel.*` (forms
 /// authentication, session state, URL routing...).
 fn managed_iis_module_of_the_framework(row: &Row) -> bool {
-    row.technique == "iis_module" && !row.command_lower.contains('\\') && ["system.web.", "system.servicemodel."].iter().any(|ns| row.command_lower.starts_with(ns))
+    managed_iis_module(row) && ["system.web.", "system.servicemodel."].iter().any(|ns| row.command_lower.starts_with(ns))
+}
+
+/// A row of IIS that names a .NET type (`Contoso.Web.Hooks.RequestTap,
+/// Contoso.Web.Hooks`) and not a library: no folder in it, and no `.dll`.
+pub fn managed_iis_module(row: &Row) -> bool {
+    row.technique == "iis_module" && !row.command_lower.trim().is_empty() && !row.command_lower.contains('\\') && row.image_ext != ".dll"
+}
+
+/// A row of IIS that names a library: a native module, loaded into every
+/// worker process.
+pub fn native_iis_module(row: &Row) -> bool {
+    row.technique == "iis_module" && !row.image_name.is_empty() && !managed_iis_module(row)
+}
+
+/// The library is one of the native modules IIS installs, by its name alone
+/// (the folder is another rule's to read).
+pub fn iis_installs_module(name: &str) -> bool {
+    WINDOWS_STOCK.iter().any(|s| s.technique == "iis_module" && s.image == name)
+}
+
+/// A managed module in a namespace that is the .NET Framework's or
+/// Microsoft's: `System.Web.*`, `System.ServiceModel.*`, `Microsoft.*`.
+pub fn managed_iis_module_of_microsoft(row: &Row) -> bool {
+    managed_iis_module(row) && ["system.web.", "system.servicemodel.", "microsoft."].iter().any(|ns| row.command_lower.trim_start().starts_with(ns))
+}
+
+/// What OneDrive leaves in RunOnce after it updates itself, on Windows 10 and 11:
+/// `cmd.exe /q /c del /q "<profile>\AppData\Local\Microsoft\OneDrive\Update\OneDriveSetup.exe"`
+/// (or `StandaloneUpdater`). It deletes its own installer and nothing else.
+fn onedrive_cleanup_after_an_update(row: &Row) -> bool {
+    let c = row.command_lower.as_str();
+    row.technique == "registry_runonce_key"
+        && c.contains("cmd.exe /q /c del /q \"")
+        && (c.ends_with("\\appdata\\local\\microsoft\\onedrive\\update\\onedrivesetup.exe\"") || c.ends_with("\\appdata\\local\\microsoft\\onedrive\\standaloneupdater\\onedrivesetup.exe\""))
+        && !c.contains('&')
+        && !c.contains('|')
 }
 
 /// Why a row counts as stock, or none.
@@ -1179,7 +1215,7 @@ pub fn stock_reason(row: &Row) -> Option<&'static str> {
             if per_user_service_instance(row) {
                 return Some(PER_USER_SERVICE);
             }
-            if managed_iis_module_of_the_framework(row) {
+            if managed_iis_module_of_the_framework(row) || onedrive_cleanup_after_an_update(row) {
                 return Some("stock Windows entry");
             }
             let mut by_folder = false;
@@ -1420,6 +1456,11 @@ mod tests {
         assert!(stock_reason(&row("windows:persistence:registry_run_key", "C:\\Windows\\system32\\SecurityHealthSystray.exe", "")).is_some());
         assert!(stock_reason(&row("windows:persistence:registry_run_key", "\"C:\\Users\\bob\\AppData\\Local\\Microsoft\\OneDrive\\OneDrive.exe\" /background", "")).is_some());
         assert!(stock_reason(&row("windows:persistence:registry_run_key", "C:\\Users\\bob\\AppData\\Roaming\\OneDrive.exe", "")).is_none());
+        // the installer OneDrive deletes at the next logon after it updates itself, and nothing that only looks like it
+        let cleanup = "C:\\Windows\\system32\\cmd.exe /q /c del /q \"C:\\Users\\bob\\AppData\\Local\\Microsoft\\OneDrive\\Update\\OneDriveSetup.exe\"";
+        assert!(stock_reason(&row("windows:persistence:registry_runonce_key", cleanup, "")).is_some());
+        assert!(stock_reason(&row("windows:persistence:registry_runonce_key", &format!("{cleanup} & C:\\Users\\Public\\x.exe"), "")).is_none());
+        assert!(stock_reason(&row("windows:persistence:registry_runonce_key", "cmd.exe /q /c del /q \"C:\\Users\\Public\\OneDriveSetup.exe\"", "")).is_none());
         assert!(stock_reason(&row("windows:persistence:windows_service", "C:\\Windows\\system32\\svchost.exe -k netsvcs", "")).is_some());
         assert!(stock_reason(&row("windows:persistence:windows_service", "\"C:\\Program Files\\Vendor\\svc.exe\"", "")).is_none());
         assert!(stock_reason(&row("windows:persistence:lsa_packages", "msv1_0", "")).is_some());

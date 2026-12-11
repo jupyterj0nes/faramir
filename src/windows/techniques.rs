@@ -2013,6 +2013,14 @@ pub fn get_terminal_profile_start_on_user_login(settings_files: &[PathBuf]) -> V
 /// The file IIS reads its configuration from, in `Windows\System32\inetsrv\config`.
 pub const IIS_CONFIG_FILE: &str = "applicationHost.config";
 
+/// The file a site or an application of IIS adds its own configuration with,
+/// in its folder (`inetpub\wwwroot\web.config`): it can add managed modules.
+pub const IIS_SITE_CONFIG_FILE: &str = "web.config";
+
+/// How far under `inetpub` a `web.config` is looked for: the folder of a site
+/// and three levels of applications inside it.
+const IIS_SITE_DEPTH: usize = 4;
+
 /// A module of IIS, as `applicationHost.config` declares it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IisModule {
@@ -2102,8 +2110,12 @@ fn iis_history_of(config: &Path) -> Vec<(PathBuf, Vec<IisModule>)> {
 /// copy was there before the history that is kept, and one of a server with no
 /// history has nothing to be dated by: both are rows with no date. A module no
 /// copy has was added after the last one: it is dated by the file itself.
+///
+/// A `web.config` of a site adds managed modules of its own. IIS keeps no
+/// history of it, and the file is written when the site is configured: its
+/// modules are dated by the file.
 pub fn get_iis_modules(config_files: &[PathBuf]) -> Vec<Persistence> {
-    out!("+ Checking the modules IIS loads into its worker processes (applicationHost.config).");
+    out!("+ Checking the modules IIS loads into its worker processes (applicationHost.config, web.config).");
     let technique = TechniqueId::IisModules.label();
     let mut result = Vec::new();
     for file in config_files {
@@ -2115,10 +2127,21 @@ pub fn get_iis_modules(config_files: &[PathBuf]) -> Vec<Persistence> {
         let modules = match iis_modules_of(&task_xml_text(&bytes)) {
             Ok(m) => m,
             Err(e) => {
-                diag::record(FaramirError::TaskXmlParseError(format!("{}: {e}", file.display())));
+                diag::record(FaramirError::IisConfigParseError(format!("{}: {e}", file.display())));
                 continue;
             }
         };
+        if file.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(IIS_SITE_CONFIG_FILE)) {
+            // (a native module is declared for the whole server, never by a site)
+            let when = file_mtime_string(file, false);
+            for module in modules.into_iter().filter(|m| !m.native) {
+                out!("\t{}: {}", module.name, module.runs);
+                let mut p = persist(when.clone(), technique, module.place(), module.runs.clone(), "System");
+                p.origin = file.to_string_lossy().to_string();
+                result.push(p);
+            }
+            continue;
+        }
         let history = iis_history_of(file);
         for module in modules {
             let first = history.iter().position(|(_, had)| had.iter().any(|h| h.same(&module)));
@@ -2137,13 +2160,36 @@ pub fn get_iis_modules(config_files: &[PathBuf]) -> Vec<Persistence> {
     result
 }
 
-/// The `applicationHost.config` IIS reads, under `source`: the one in a folder
-/// `inetsrv\config`. The copies of the history are not rows of their own.
+/// Is this the `web.config` of a site: under a folder `inetpub`, at most
+/// [`IIS_SITE_DEPTH`] folders below it, and not in the history IIS keeps there?
+pub fn is_iis_site_config(path: &Path) -> bool {
+    let parts: Vec<String> = path.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect();
+    let Some((file, folders)) = parts.split_last() else { return false };
+    if file != &IIS_SITE_CONFIG_FILE.to_lowercase() {
+        return false;
+    }
+    let Some(at) = folders.iter().rposition(|p| p == "inetpub") else { return false };
+    let below = &folders[at + 1..];
+    !below.is_empty() && below.len() <= IIS_SITE_DEPTH && below[0] != "history"
+}
+
+/// The configuration of IIS under `source`: the `applicationHost.config` in a
+/// folder `inetsrv\config`, and the `web.config` of the sites under `inetpub`.
+/// The copies of the history are not rows of their own.
 pub fn get_iis_config_files(source: &Path) -> Vec<PathBuf> {
     out!("+ Searching for the configuration of IIS...");
     let named = |dir: Option<&Path>, name: &str| dir.and_then(|p| p.file_name()).map(|n| n.to_string_lossy().eq_ignore_ascii_case(name)).unwrap_or(false);
     let mut files = Vec::new();
     for entry in WalkDir::new(source).into_iter().flatten() {
+        if entry.file_name().to_string_lossy().eq_ignore_ascii_case(IIS_SITE_CONFIG_FILE) {
+            // (judged by its place under the evidence, not by where the evidence is)
+            let under = entry.path().strip_prefix(source).unwrap_or(entry.path());
+            if is_iis_site_config(under) && entry.path().is_file() {
+                out!("\tFound {}", entry.path().display());
+                files.push(entry.path().to_path_buf());
+            }
+            continue;
+        }
         if !entry.file_name().to_string_lossy().eq_ignore_ascii_case(IIS_CONFIG_FILE) {
             continue;
         }

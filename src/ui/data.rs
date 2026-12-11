@@ -26,6 +26,10 @@ pub mod col {
     pub const NOTES: usize = 18;
 }
 
+/// The columns that say what a row is; after them come what the hunt said of
+/// it and what the analyst marked.
+pub const BASE_COLUMNS: usize = 14;
+
 /// The words an analyst marks a row with, the ones the other tools use.
 pub const VERDICTS: [&str; 3] = ["suspicious", "confirmed", "benign"];
 
@@ -566,13 +570,14 @@ impl Filter {
         if self.states.iter().any(|s| *s) && !self.states[state_slot(r.hunt)] {
             return false;
         }
+        // (a host and a technique are asked for in any case: `host=ws01` is WS01)
         if let Some(h) = &self.host {
-            if &r.cols[col::HOST] != h {
+            if !same_name(&r.cols[col::HOST], h) {
                 return false;
             }
         }
         if let Some(t) = &self.technique {
-            if &r.technique != t {
+            if !same_name(&r.technique, t) {
                 return false;
             }
         }
@@ -592,7 +597,7 @@ impl Filter {
         if self.gone && r.cols[col::STATE] == "live" {
             return false;
         }
-        if self.without_hosts.contains(&r.cols[col::HOST]) || self.without_techniques.contains(&r.technique) {
+        if self.without_hosts.iter().any(|h| same_name(&r.cols[col::HOST], h)) || self.without_techniques.iter().any(|t| same_name(&r.technique, t)) {
             return false;
         }
         if self.found.as_ref().is_some_and(|s| &r.cols[col::STATE] != s) || self.user.as_ref().is_some_and(|u| r.user() != u) || self.system.as_ref().is_some_and(|s| r.os != s) {
@@ -618,6 +623,13 @@ impl Filter {
 
 /// `name` joins the list, or leaves it when it was there: a click on what is
 /// left out brings it back.
+/// Is this the host, or the technique, that was asked for? Names are compared
+/// whatever their case: Windows writes a host as `WS01` in one place and
+/// `ws01` in another, and nobody types a technique with its capitals.
+fn same_name(of_the_row: &str, asked: &str) -> bool {
+    of_the_row == asked || of_the_row.to_lowercase() == asked.to_lowercase()
+}
+
 pub fn toggle(list: &mut Vec<String>, name: String) {
     match list.iter().position(|x| x == &name) {
         Some(i) => {
@@ -863,6 +875,25 @@ mod tests {
         assert!(std::fs::read_to_string(&f).unwrap().contains(",'-enc ZQBj,HKLM,"));
         assert_eq!(t.rows[0].cols[col::COMMAND], "-enc ZQBj");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_host_and_a_technique_are_asked_for_in_any_case() {
+        let t = sample();
+        let host = t.rows[0].cols[col::HOST].clone();
+        let technique = t.rows[0].technique.clone();
+        let count = |f: &Filter| f.apply(&t).len();
+        let exact = count(&Filter { host: Some(host.clone()), ..Default::default() });
+        assert!(exact > 0);
+        assert_eq!(count(&Filter { host: Some(host.to_uppercase()), ..Default::default() }), exact);
+        assert_eq!(count(&Filter { host: Some(host.to_lowercase()), ..Default::default() }), exact);
+        let exact = count(&Filter { technique: Some(technique.clone()), ..Default::default() });
+        assert!(exact > 0);
+        assert_eq!(count(&Filter { technique: Some(technique.to_uppercase()), ..Default::default() }), exact);
+        // and what is left out is left out in any case too
+        let all = count(&Filter::default());
+        let left = count(&Filter { without_hosts: vec![host.to_uppercase()], ..Default::default() });
+        assert_eq!(left, all - count(&Filter { host: Some(host), ..Default::default() }));
     }
 
     #[test]

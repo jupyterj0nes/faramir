@@ -137,7 +137,45 @@ const WINDOWS_LAUNCHERS: &[&str] = &[
     "powershell.exe", "powershell", "pwsh.exe", "pwsh", "cmd.exe", "cmd", "msiexec.exe", "msiexec", "installutil.exe", "regasm.exe",
     "regsvcs.exe", "msbuild.exe", "python.exe", "pythonw.exe", "python", "java.exe", "javaw.exe", "node.exe", "wmic.exe", "forfiles.exe",
     "conhost.exe", "explorer.exe", "start",
+    // (the signed binaries that run a file somebody else wrote, `rules::PROXY_BINARIES`, with and without `.exe`)
+    "installutil", "regasm", "regsvcs", "msbuild", "forfiles", "cmstp.exe", "cmstp", "odbcconf.exe", "odbcconf", "pcalua.exe", "pcalua",
+    "msxsl.exe", "msxsl",
+    // (`ftp -s:file` runs the commands of that file)
+    "ftp.exe", "ftp",
 ];
+
+/// What `cmd` does by itself, and the tools that only read, move or list what
+/// they are given: after `cmd /c` their arguments are data, not what runs.
+/// `cmd /c del /q C:\Windows\Temp\*.tmp` runs nothing from `Temp`, `cmd /c net
+/// use Z: \\srv\share` nothing from the share, `cmd /c echo %date% >>
+/// C:\logs\boot.log` does not run a log.
+const CMD_DATA_COMMANDS: &[&str] = &[
+    "del", "erase", "echo", "copy", "move", "type", "set", "rd", "rmdir", "md", "mkdir", "ren", "rename", "cd", "chdir", "pushd", "popd", "dir",
+    "title", "rem", "cls", "ver", "vol", "pause", "exit", "color", "date", "time", "net", "net1", "xcopy", "robocopy", "attrib", "icacls",
+    "takeown", "find", "findstr", "sort", "more", "ping", "timeout",
+];
+
+/// `C:\PROGRA~1`, `C:\PROGRA~2` and `C:\PROGRA~3` are the short (8.3) names of
+/// `Program Files`, `Program Files (x86)` and `ProgramData` on a 64-bit
+/// Windows, and old installers write them: `C:\PROGRA~2\MICROS~1\Office14\GROOVEEX.DLL`.
+/// The folder is read by its long name, so such a path is in the family it is in.
+pub fn long_program_folders(image: &str) -> String {
+    let mut parts = image.splitn(3, '\\');
+    let (Some(drive), Some(folder)) = (parts.next(), parts.next()) else { return image.to_string() };
+    if !(drive.len() == 2 && drive.ends_with(':')) {
+        return image.to_string();
+    }
+    let long = match folder.to_ascii_lowercase().as_str() {
+        "progra~1" => "program files",
+        "progra~2" => "program files (x86)",
+        "progra~3" => "programdata",
+        _ => return image.to_string(),
+    };
+    match parts.next() {
+        Some(rest) => format!("{drive}\\{long}\\{rest}"),
+        None => format!("{drive}\\{long}"),
+    }
+}
 
 /// First path-like token of a Windows command line (quoted path, or the text up to
 /// the first executable extension, or the first whitespace token) and the rest.
@@ -194,6 +232,15 @@ fn extract_windows(cmd: &str) -> Extracted {
     }
     // `cmd /c start "" "C:\x\y.exe"`, `rundll32 C:\x\y.dll,Entry`, `powershell -f C:\x\y.ps1`
     let mut tail = rest;
+    let is_cmd = |name: &str| matches!(name, "cmd" | "cmd.exe");
+    // the launcher whose arguments are being read: the first, then any it starts
+    let mut under_cmd = is_cmd(&head_name);
+    let mut reading = head_name.clone();
+    // (`forfiles /p dir /m mask /c "command"`: what runs is after `/c`, the folder and the mask are where it looks)
+    let forfiles_command = if matches!(head_name.as_str(), "forfiles" | "forfiles.exe") { tail.to_ascii_lowercase().find(" /c ") } else { None };
+    if let Some(at) = forfiles_command {
+        tail = tail[at + 4..].trim().trim_matches('"').to_string();
+    }
     let mut hops = 0;
     loop {
         let t = tail.trim_start().to_string();
@@ -203,6 +250,10 @@ fn extract_windows(cmd: &str) -> Extracted {
         hops += 1;
         let (tok, rest2) = first_token_windows(&t);
         if tok.starts_with('/') || tok.starts_with('-') {
+            // (`ftp -s:C:\x\f.txt`: the switch carries the file whose commands are run)
+            if matches!(reading.as_str(), "ftp" | "ftp.exe") && tok.get(..3).is_some_and(|s| s.eq_ignore_ascii_case("-s:")) && tok.len() > 3 {
+                return Extracted { launcher: head_name, image: expand_windows_path(tok[3..].trim_matches('"')) };
+            }
             // a switch, not a file
             if rest2.len() >= t.len() {
                 break;
@@ -210,12 +261,39 @@ fn extract_windows(cmd: &str) -> Extracted {
             tail = rest2;
             continue;
         }
+        if under_cmd {
+            let bare = |word: &str| !word.is_empty() && !word.contains(['\\', ':', '.']);
+            // `cmd /c "bitsadmin /transfer … & %TEMP%\a.exe"`: a quoted text that starts with
+            // a bare word is a command line, not one path with spaces: read word by word
+            if t.starts_with('"') && tok.contains(char::is_whitespace) && bare(tok.split_whitespace().next().unwrap_or("")) {
+                tail = format!("{tok} {rest2}");
+                continue;
+            }
+            // the first word that is neither a switch nor a launcher is the command:
+            // what follows one that runs nothing is its data, up to the next command
+            let word = tok.trim_start_matches('@').to_ascii_lowercase();
+            if CMD_DATA_COMMANDS.contains(&word.as_str()) {
+                match rest2.find(['&', '|']) {
+                    Some(at) => {
+                        tail = rest2[at..].trim_start_matches(['&', '|']).to_string();
+                        continue;
+                    }
+                    None => break,
+                }
+            }
+        }
+        // (`odbcconf /a {REGSVR C:\x\y.dll}`: the braces are odbcconf's, not the file's)
+        let tok = if reading.starts_with("odbcconf") { tok.trim_matches(['{', '}']).to_string() } else { tok };
         let tok_exp = expand_windows_path(&tok);
         let tok_name = file_name_of(&tok_exp, &['\\']);
         let looks_like_file = tok_exp.contains('\\') || !ext_of(&tok_name).is_empty();
         let is_nested_launcher = WINDOWS_LAUNCHERS.contains(&tok_name.as_str());
         if looks_like_file && !is_nested_launcher && !tok_exp.is_empty() {
             return Extracted { launcher: head_name, image: tok_exp };
+        }
+        if is_nested_launcher {
+            under_cmd = is_cmd(&tok_name);
+            reading = tok_name;
         }
         if rest2.len() >= t.len() {
             break;
@@ -541,12 +619,14 @@ pub fn normalize(index: usize, e: &Event) -> Row {
             (image, family, name)
         }
         _ => {
-            let name = file_name_of(&ex.image, &['\\']);
+            // (`C:\PROGRA~2\…` is `C:\Program Files (x86)\…`)
+            let image = long_program_folders(&ex.image);
+            let name = file_name_of(&image, &['\\']);
             // (a folder given alone, with spaces and no file in it, is cut at its first
             // space: when what is left names no file, the whole of it is asked too)
             let whole = command_lower.trim().trim_matches('"');
-            let family = if ext_of(&name).is_empty() && in_defender_folder(whole) { DirFamily::ProgramFiles } else { windows_image_family(&ex.image) };
-            (ex.image.clone(), family, name)
+            let family = if ext_of(&name).is_empty() && in_defender_folder(whole) { DirFamily::ProgramFiles } else { windows_image_family(&image) };
+            (image, family, name)
         }
     };
     let image_ext = ext_of(&image_name);
@@ -762,6 +842,74 @@ mod tests {
         assert_eq!(e.image, "c:\\program files\\windows mail\\wab.exe");
         let e = extract_windows("");
         assert_eq!(e.image, "");
+    }
+
+    /// After `cmd /c`, the first word that is neither a switch nor a launcher is
+    /// the command: what `del`, `net`, `echo` or `findstr` are given is data.
+    #[test]
+    fn the_arguments_of_a_command_of_cmd_are_not_the_image() {
+        for cmd in [
+            r"cmd /c del /q C:\Windows\Temp\*.tmp",
+            r"cmd /c net use Z: \\srv\share",
+            r"cmd /c echo %date% >> C:\logs\boot.log",
+            r#"cmd /c "del /q C:\Windows\Temp\*.tmp""#,
+            r"cmd /c findstr /r ERROR C:\logs\a.log",
+            r"cmd /q /c @echo off",
+        ] {
+            let e = extract_windows(cmd);
+            assert_eq!((e.launcher.as_str(), e.image.as_str()), ("cmd", "cmd"), "{cmd}");
+        }
+        // the next command of the line is read
+        let e = extract_windows(r"cmd /c copy \\srv\s\a.exe C:\Users\Public\a.exe & C:\Users\Public\a.exe");
+        assert_eq!(e.image, r"c:\users\public\a.exe");
+        let e = extract_windows(r"cmd /c cd /d C:\jobs && run.bat");
+        assert_eq!(e.image, "run.bat");
+        let e = extract_windows(r#"cmd /c "ping -n 30 127.0.0.1 >nul & C:\ProgramData\u.exe""#);
+        assert_eq!(e.image, r"c:\programdata\u.exe");
+        // a program, a launcher and a quoted path are read as they were
+        assert_eq!(extract_windows(r"cmd /c C:\Users\Public\run.bat").image, r"c:\users\public\run.bat");
+        assert_eq!(extract_windows(r#"cmd /c "C:\Program Files\App\a b.exe" /x"#).image, r"c:\program files\app\a b.exe");
+        assert_eq!(extract_windows(r"cmd /c start /min powershell -w 1 -f C:\Users\Public\a.ps1").image, r"c:\users\public\a.ps1");
+        // outside `cmd` a word is not one of its commands
+        assert_eq!(extract_windows(r"wscript.exe //B C:\Scripts\del.vbs").image, r"c:\scripts\del.vbs");
+    }
+
+    /// The binaries that run a file they are given are launchers under either
+    /// name, and what they are given is found where each of them takes it.
+    #[test]
+    fn a_proxy_binary_names_the_file_it_runs() {
+        for (cmd, launcher, image) in [
+            (r"odbcconf.exe /a {REGSVR C:\ProgramData\x.dll}", "odbcconf.exe", r"c:\programdata\x.dll"),
+            (r#"odbcconf.exe /S /A {REGSVR "C:\Users\Public\o.dll"}"#, "odbcconf.exe", r"c:\users\public\o.dll"),
+            (r"cmstp.exe /ni /s C:\Users\Public\c.inf", "cmstp.exe", r"c:\users\public\c.inf"),
+            (r"pcalua.exe -a C:\Users\Public\Documents\payload.exe", "pcalua.exe", r"c:\users\public\documents\payload.exe"),
+            (r"msxsl C:\ProgramData\a.xml C:\ProgramData\b.xsl", "msxsl", r"c:\programdata\a.xml"),
+            (r"installutil /U C:\ProgramData\a.dll", "installutil", r"c:\programdata\a.dll"),
+            (r"regasm C:\ProgramData\a.dll", "regasm", r"c:\programdata\a.dll"),
+            (r"regsvcs C:\ProgramData\a.dll", "regsvcs", r"c:\programdata\a.dll"),
+            (r"msbuild C:\ProgramData\build.xml", "msbuild", r"c:\programdata\build.xml"),
+            (r#"forfiles /p c:\windows\system32 /m notepad.exe /c "C:\Users\Public\Music\run.exe""#, "forfiles", r"c:\users\public\music\run.exe"),
+            (r#"forfiles.exe /p C:\Windows /m win.ini /c "cmd /c C:\ProgramData\s.bat""#, "forfiles.exe", r"c:\programdata\s.bat"),
+            (r"ftp -s:C:\ProgramData\f.txt", "ftp", r"c:\programdata\f.txt"),
+        ] {
+            let e = extract_windows(cmd);
+            assert_eq!((e.launcher.as_str(), e.image.as_str()), (launcher, image), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn the_short_names_of_the_program_folders_are_read_by_their_long_names() {
+        assert_eq!(long_program_folders(r"c:\progra~1\vendor\a.exe"), r"c:\program files\vendor\a.exe");
+        assert_eq!(long_program_folders(r"c:\progra~2\micros~1\office14\grooveex.dll"), r"c:\program files (x86)\micros~1\office14\grooveex.dll");
+        assert_eq!(long_program_folders(r"D:\PROGRA~3\Vendor\a.exe"), r"D:\programdata\Vendor\a.exe");
+        assert_eq!(long_program_folders(r"c:\progra~2"), r"c:\program files (x86)");
+        for other in [r"c:\users\bob\progra~2\x.dll", r"progra~1\x.exe", r"\\srv\progra~1\x.exe", r"c:\progra~4\x.exe", r"c:\program files\x.exe", "x.exe", ""] {
+            assert_eq!(long_program_folders(other), other);
+        }
+        let event = |cmd: &str| Event { artifact: "windows:persistence:shell_extension___bho".into(), commandline: Some(cmd.into()), ..Default::default() };
+        let r = normalize(0, &event(r"{99FD978C-D287-4F50-827F-B2C658EDA8E7} -> C:\PROGRA~2\MICROS~1\Office14\GROOVEEX.DLL"));
+        assert_eq!((r.family, r.image_name.as_str()), (DirFamily::ProgramFiles, "grooveex.dll"), "{}", r.image);
+        assert_eq!(normalize(0, &event(r"C:\PROGRA~3\Vendor\x.dll")).family, DirFamily::ProgramData);
     }
 
     #[test]

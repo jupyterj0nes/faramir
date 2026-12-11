@@ -120,7 +120,7 @@ Everything lands in one CSV of 19 columns, the same verticals as [masstin](https
 - **The evidence is never written.** Images, packages and hives are opened for reading; what has to be parsed is copied to a temporary folder (`--temp`) and deleted when the run ends. The files faramir writes are its timeline (`.csv`) and its case file (`.faramir`).
 - **No network, no telemetry.** faramir opens no connection and checks for no update. It runs on an analysis machine with no network.
 - **`--live` reads the Windows it runs on** through a Volume Shadow Copy that it creates and removes; its working copy goes under `%LOCALAPPDATA%\faramir\live` and is deleted after the reading. Both use free room of the system drive while the reading lasts: on a machine you mean to image, image first.
-- **`--live-remove` is the only thing that changes a system**, and only with `--yes` (or the **Remove** button): one value of a Run key or one file of a Startup folder, copied first, with the command that puts it back.
+- **`--live-remove` is the only thing that changes a system**, and only with `--yes` (or the **Remove** button): one entry, and only if what is on the system now still runs what the row said, copied first, with the command that puts it back. Drivers, the services of Windows itself and the keys Windows needs to start are refused.
 - Found a bug, or a technique it misses? [Open an issue](https://github.com/jupyterj0nes/faramir/issues).
 
 ## Does it find it?
@@ -171,14 +171,14 @@ Two rules that read different facts add: a hidden PowerShell (33) that runs a sc
 
 The four become one figure, compared with the reference rows: 13 points if one reference row in twenty is as unusual, 20 if one in a hundred, 30 if one in a thousand. With N reference rows it can never say more than "one in N + 1".
 
-**What takes a row out.** These give 0 points, whatever fired:
+**What takes a row out.** One thing gives 0 points whatever fired: the entry is on the clean reference hosts built in, or in your `--known-good` CSV. The other three give 0 points only while no medium or high rule fires; a rule that fires gives its state and its points:
 
-| The entry | State |
-|---|---|
-| is on the clean reference hosts built in, or in your `--known-good` CSV | `habitual` |
-| is a stock entry of the system (and no high rule fired) | `habitual` |
-| is on several hosts of the case | `habitual` |
-| was written before `--baseline` | `baseline` |
+| The entry | No medium or high rule | A medium rule | A high rule |
+|---|---|---|---|
+| is on the clean reference hosts built in, or in your `--known-good` CSV | `habitual`, 0 | `habitual`, 0 | `habitual`, 0 |
+| is a stock entry of the system | `habitual`, 0 | `habitual`, 0. `candidate` when only its folder makes it stock and the rule reads its command line | `significant` |
+| is on several hosts of the case | `habitual`, 0 | `candidate` | `significant` |
+| was written before `--baseline` | `baseline`, 0 | `candidate` | `significant` |
 
 **Reading the number.** 0 to 21: like any other. 22 to 47: one strong rule. 48 to 73: two rules that read different facts. 74 and up: three or more. The decision stays yours, in `verdict`.
 
@@ -188,7 +188,7 @@ The four become one figure, compared with the reference rows: 13 points if one r
 
 Every rule, where each criterion comes from and what was measured: [Hunting →](docs/hunting.md)
 
-The rules are kept honest by a corpus in the repository: 184 persistence rows in the shape attacks leave them and 130 rows of ordinary software that look a little odd. 183 of the 184 are flagged, 12 of the 130 are said to be significant, and a change to a rule that moves a row fails the tests.
+The rules are kept honest by a corpus in the repository: 184 persistence rows in the shape attacks leave them and 130 rows of ordinary software that look a little odd. 183 of the 184 are flagged; 11 of the 130 ordinary rows still come out `significant`, which is the false-alarm rate, in the open; and a change to a rule that moves a row fails the tests.
 
 ## Documentation
 

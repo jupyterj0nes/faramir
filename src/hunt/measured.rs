@@ -139,6 +139,12 @@ mod tests {
             assert_eq!(points(id, Os::Windows), 33, "{id}");
             assert_eq!(points(id, Os::Linux), 29, "{id}");
         }
+        // (the modules of IIS: the reference member server runs IIS with the modules IIS installs and
+        // no other, so neither rule has a row to fire on: the bound of the reference, as for any rule never seen)
+        for id in ["H1028", "H1029"] {
+            assert_eq!(points(id, Os::Windows), 33, "{id}");
+            assert!(counts(id, Os::Windows), "{id}");
+        }
         for (id, hits) in MEASURED_WINDOWS {
             assert!(points_for(*hits, ROWS_WINDOWS) >= NOISE_BELOW, "{id} is not noise on the Windows reference");
         }

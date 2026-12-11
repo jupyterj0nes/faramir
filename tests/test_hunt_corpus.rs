@@ -203,8 +203,8 @@ fn the_attacks_are_flagged_and_the_ordinary_is_not_said_to_be_significant() {
 }
 
 /// Before the review of December 2026: 121 and 26.
-const MIN_ATTACKS_FLAGGED: usize = 181;
-const MAX_ORDINARY_SIGNIFICANT: usize = 13;
+const MIN_ATTACKS_FLAGGED: usize = 183;
+const MAX_ORDINARY_SIGNIFICANT: usize = 11;
 
 #[test]
 fn a_file_of_a_scratch_folder_named_in_a_command_is_said() {
@@ -213,8 +213,12 @@ fn a_file_of_a_scratch_folder_named_in_a_command_is_said() {
         "pcalua.exe -a C:\\Users\\Public\\Documents\\payload.exe",
         "odbcconf.exe /S /A {REGSVR \"C:\\Users\\Public\\o.dll\"}",
         "cmstp.exe /ni /s C:\\Windows\\Temp\\c.inf",
-        "rundll32.exe C:\\Windows\\System32\\shell32.dll,Control_RunDLL C:\\Users\\Public\\x.cpl",
     ] {
+        // (these start what they are given: the file is the image, and its folder speaks)
+        assert!(ids(RUN, cmd).contains(&"H3001"), "{cmd}: {:?}", ids(RUN, cmd));
+    }
+    {
+        let cmd = "rundll32.exe C:\\Windows\\System32\\shell32.dll,Control_RunDLL C:\\Users\\Public\\x.cpl";
         assert!(ids(RUN, cmd).contains(&"H3017"), "{cmd}: {:?}", ids(RUN, cmd));
     }
     assert!(ids(CRON, "User Cron: /usr/bin/java -jar /tmp/.j/agent.jar").contains(&"H3017"));

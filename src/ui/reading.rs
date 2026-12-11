@@ -124,7 +124,7 @@ impl Reading {
                     }
                 }
                 if rows > 0 {
-                    let text = format!("{}: {} row(s){}", name.replace(':', " · ").replace('_', " "), rows, if carved { " from carved hives" } else { "" });
+                    let text = format!("{}: {}{}", name.replace(':', " · ").replace('_', " "), super::views::plural(rows, "row"), if carved { " from carved hives" } else { "" });
                     self.say(now, &evidence, "technique", &text);
                 }
             }
@@ -203,12 +203,12 @@ impl Reading {
         let script: [(f64, serde_json::Value); 9] = [
             (0.0, serde_json::json!({"event": "target_start", "evidence": ev})),
             (0.2, step("opening", "disk.E01: reading its format, partition table, volumes and shadow copies")),
-            (1.0, step("image", "EWF image of 60.00 GB, 2 volume(s)")),
+            (1.0, step("image", "EWF image of 60.00 GB, 2 volumes")),
             (1.4, serde_json::json!({"event": "step", "evidence": ev, "phase": "volume", "n": 1, "of": 3, "detail": "partition 2 (NTFS, 59.40 GB): copying out hives, tasks, startup folders, event logs and browser profiles"})),
             (2.6, step("gone_files", "partition 2: reading $MFT, folder indexes, change journal and $LogFile for persistence files that are gone")),
             (3.6, serde_json::json!({"event": "step", "evidence": ev, "phase": "shadow_copy", "n": 2, "of": 3, "detail": "shadow copy 1 of partition 2 (taken 2026-10-28 03:00:12 UTC): copying out what it had then"})),
             (4.6, serde_json::json!({"event": "step", "evidence": ev, "phase": "shadow_copy", "n": 3, "of": 3, "detail": "shadow copy 2 of partition 2 (taken 2026-11-02 03:00:09 UTC): copying out what it had then"})),
-            (5.6, step("host", "Windows host WS01: 9 hive(s) to read")),
+            (5.6, step("host", "Windows host WS01: 9 hives to read")),
             (round - 2.6, step("event_logs", "reading the event logs for services, tasks and WMI subscriptions installed and no longer there")),
         ];
         let mut lines: Vec<(f64, serde_json::Value)> = script.into_iter().collect();
@@ -338,7 +338,7 @@ fn caption(shown: &Shown) -> (String, String, String) {
         None => "reading".to_string(),
     };
     let rows = shown.reading.rows();
-    let middle = if rows > 0 { format!("{} row(s) so far", super::charts::thousands(rows)) } else { String::new() };
+    let middle = if rows > 0 { format!("{} so far", super::views::plural(rows, "row")) } else { String::new() };
     (left, middle, clock(shown.elapsed))
 }
 
@@ -349,7 +349,7 @@ pub fn draw(p: &Painter, rect: Rect, time: f64, shown: &Shown, alive: bool, fade
     let p = &p.with_clip_rect(rect);
     let measure = shown.reading.measure();
     let (left, middle, right) = caption(shown);
-    let pieces = format!("{} / {} piece(s) read", shown.pieces.0, shown.pieces.1);
+    let pieces = format!("{} / {} piece{} read", shown.pieces.0, shown.pieces.1, super::views::ending(shown.pieces.1 as u64));
     if rect.height() < 230.0 {
         p.text(pos2(rect.left() + 18.0, rect.top() + 17.0), Align2::LEFT_CENTER, format!("READING  ·  {}  ·  {pieces}", shown.names), theme::display(11.5), tint(theme::ACCENT, fade));
         p.text(pos2(rect.right() - 18.0, rect.top() + 17.0), Align2::RIGHT_CENTER, &right, theme::mono(11.5), tint(theme::DIM, fade));
@@ -439,7 +439,7 @@ mod tests {
         // what gave rows is said; what gave none is not a line
         r.apply(&technique("D:/ev/WS01", "windows_service", 0, 2, 73), 3.0);
         assert_eq!(r.said.len(), 1);
-        assert_eq!((r.said[0].piece.as_str(), r.said[0].text.as_str(), r.said[0].phase.as_str()), ("WS01", "registry run key: 3 row(s)", "technique"));
+        assert_eq!((r.said[0].piece.as_str(), r.said[0].text.as_str(), r.said[0].phase.as_str()), ("WS01", "registry run key: 3 rows", "technique"));
         assert_eq!(r.tiles().iter().find(|t| t.technique == "windows_service").unwrap().state, TileState::Read);
     }
 

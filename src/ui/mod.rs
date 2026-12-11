@@ -102,6 +102,15 @@ pub struct StartOptions {
     pub motion: bool,
 }
 
+/// The options of the case as their dialog found them when it opened.
+struct OptionsDraft {
+    opt: Settings,
+    carve_free: bool,
+    baseline: String,
+    alpha: String,
+    known_good: String,
+}
+
 /// An entry of this machine being removed: the plan found for it (or why
 /// there is none), and once it was done, how it went.
 pub(crate) struct Removal {
@@ -293,6 +302,9 @@ pub struct App {
     pub(crate) opt_alpha: String,
     pub(crate) opt_known_good: String,
     pub(crate) opt_error: String,
+    /// The options as they were when their dialog opened: put back when it is
+    /// closed without saving.
+    opt_before: Option<Box<OptionsDraft>>,
     pub(crate) confirm_remove: Option<String>,
     /// The removal of an entry from this machine that is being asked about.
     pub(crate) removal: Option<Removal>,
@@ -326,6 +338,14 @@ pub struct App {
     bench: Option<Bench>,
     /// The analyst's views of this case.
     pub(crate) views: Vec<SavedView>,
+    /// Views of the case this faramir could not read (written by another version):
+    /// kept as they are, and written back with the others.
+    views_unread: Vec<serde_json::Value>,
+    /// Each file of the timeline as it was on disk when it was read, or last
+    /// written by this window: its time and its length.
+    stamps: std::collections::HashMap<PathBuf, Stamp>,
+    /// The run going on reads this machine (`--live`).
+    run_live: bool,
     pub(crate) view_name: String,
     /// The text being asked of a column, as it is typed in a menu.
     pub(crate) hold_text: String,
@@ -403,6 +423,7 @@ impl App {
             opt_alpha: String::new(),
             opt_known_good: String::new(),
             opt_error: String::new(),
+            opt_before: None,
             confirm_remove: None,
             removal: None,
             score_row: None,
@@ -425,6 +446,9 @@ impl App {
             frame_ms: 0.0,
             bench: start.bench.map(|seconds| Bench { seconds, started: None, ui_ms: Vec::new(), gaps_ms: Vec::new(), last: None }),
             views: Vec::new(),
+            views_unread: Vec::new(),
+            stamps: std::collections::HashMap::new(),
+            run_live: false,
             view_name: String::new(),
             case_notes: String::new(),
             case_notes_edit: String::new(),
@@ -508,7 +532,7 @@ impl App {
     /// What the window keeps in the case, read from it.
     fn window_from_case(&mut self) {
         let Some(c) = self.case.as_ref() else { return };
-        self.views = c.other.get(KEY_VIEWS).and_then(|v| v.get("saved")).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        (self.views, self.views_unread) = read_views(c.other.get(KEY_VIEWS).and_then(|v| v.get("saved")));
         self.case_notes = c.other.get(KEY_NOTES).and_then(|v| v.as_str()).unwrap_or("").to_string();
         self.case_notes_edit = self.case_notes.clone();
         let left = c.other.get(KEY_WINDOW).cloned();
@@ -549,6 +573,11 @@ impl App {
 
     /// Opens the case at `path`, or takes the path for a case to be made.
     pub(crate) fn open_case(&mut self, path: &Path) {
+        if self.case_path.as_deref() != Some(path) {
+            // (the span the Chronicle was zoomed on is of the case that was open)
+            self.chronicle.span = None;
+            self.views_unread.clear();
+        }
         self.case_path = Some(path.to_path_buf());
         self.loose.clear();
         self.views.clear();
@@ -600,6 +629,8 @@ impl App {
         }
         self.case_path = None;
         self.case = None;
+        self.chronicle.span = None;
+        self.views_unread.clear();
         self.queued.clear();
         self.live.clear();
         self.selected = None;
@@ -613,6 +644,7 @@ impl App {
                 self.loose_rows = (0..paths.len()).map(|n| t.rows.iter().filter(|r| r.file as usize == n).count()).collect();
                 self.timeline = t;
                 self.loose = paths;
+                self.remember_stamps();
             }
             Err(e) => {
                 self.timeline = Timeline::default();
@@ -625,7 +657,18 @@ impl App {
     }
 
     fn options_from_case(&mut self) {
-        self.opt = self.case.as_ref().map(|c| c.settings.clone()).unwrap_or_default();
+        let opt = self.case.as_ref().map(|c| c.settings.clone()).unwrap_or_default();
+        if let (true, Some(before)) = (self.options_open, self.opt_before.as_mut()) {
+            // the dialog is open and being typed in (a run ended under it): what is
+            // typed stays, and what Cancel goes back to is what the case has now
+            before.baseline = opt.baseline.clone().unwrap_or_default();
+            before.alpha = format!("{}", opt.alpha);
+            before.known_good = opt.known_good.join("\n");
+            before.opt = opt;
+            return;
+        }
+        self.opt_before = None;
+        self.opt = opt;
         self.opt_baseline = self.opt.baseline.clone().unwrap_or_default();
         self.opt_alpha = format!("{}", self.opt.alpha);
         self.opt_known_good = self.opt.known_good.join("\n");
@@ -639,6 +682,46 @@ impl App {
         }
     }
 
+    /// Notes how each file of the timeline is on disk now: read just now, or
+    /// written just now by this window.
+    fn remember_stamps(&mut self) {
+        self.stamps.clear();
+        let files: Vec<PathBuf> = if self.loose.is_empty() { self.timeline_path().into_iter().collect() } else { self.loose.clone() };
+        for f in files {
+            if let Some(s) = stamp_of(&f) {
+                self.stamps.insert(f, s);
+            }
+        }
+    }
+
+    /// Has another program written this file of the timeline since the window
+    /// read it (a run in a terminal, `--mark`, agentc00pr)?
+    fn changed_on_disk(&self, file: &Path) -> bool {
+        match (self.stamps.get(file), stamp_of(file)) {
+            (Some(then), Some(now)) => *then != now,
+            _ => false,
+        }
+    }
+
+    /// The timeline was changed by another program: it is read again, and the
+    /// place of `row` in it is found by what the row is (its first 14 columns).
+    /// `Ok(None)`: read again, and the row is not in it any more.
+    fn read_again_for(&mut self, row: u32, file: &Path) -> Result<Option<u32>, String> {
+        let what = self.timeline.rows.get(row as usize).map(|r| r.cols[..data::BASE_COLUMNS].to_vec());
+        let fresh = if self.loose.is_empty() { Timeline::load(file)? } else { Timeline::load_many(&self.loose)? };
+        let at = what.and_then(|what| place_of(&fresh, &what));
+        if !self.loose.is_empty() {
+            self.loose_rows = (0..self.loose.len()).map(|n| fresh.rows.iter().filter(|r| r.file as usize == n).count()).collect();
+        }
+        self.timeline = fresh;
+        self.remember_stamps();
+        // the rows are others now: what was asked of one of them is over
+        self.score_row = None;
+        self.present = None;
+        self.selected = self.selected.and(at);
+        Ok(at)
+    }
+
     fn load_timeline(&mut self) {
         self.timeline = Timeline::default();
         let clock = std::time::Instant::now();
@@ -648,6 +731,7 @@ impl App {
                 Err(e) => self.say(e, theme::EMBER),
             }
         }
+        self.remember_stamps();
         self.took_load_ms = clock.elapsed().as_secs_f64() * 1000.0;
         self.refilter();
     }
@@ -723,13 +807,15 @@ impl App {
     /// The keys of the window. None of them while a text is being typed.
     fn keys(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         let (ctrl_f, ctrl_o, f1) = ctx.input(|i| (i.modifiers.command && i.key_pressed(egui::Key::F), i.modifiers.command && i.key_pressed(egui::Key::O), i.key_pressed(egui::Key::F1)));
-        if ctrl_f && !self.timeline.rows.is_empty() {
+        // (a dialog has the keys while it is open: nothing under it answers them)
+        let modal = self.modal_open();
+        if ctrl_f && !modal && !self.timeline.rows.is_empty() {
             actions.push(Action::FocusSearch);
         }
-        if ctrl_o {
+        if ctrl_o && !modal {
             actions.push(Action::OpenCaseDialog);
         }
-        if f1 {
+        if f1 && !modal {
             actions.push(Action::OpenAbout);
         }
         if self.present.is_some() {
@@ -744,6 +830,10 @@ impl App {
         let in_host = self.view == View::Explorer && self.explorer.host.is_some();
         let rows = matches!(self.view, View::Overview | View::Timeline);
         ctx.input(|i| {
+            // (a letter or a digit with Ctrl or Alt is a shortcut of something else: Ctrl+N, Alt+1)
+            if i.modifiers.command || i.modifiers.ctrl || i.modifiers.alt {
+                return;
+            }
             if rows && (i.key_pressed(egui::Key::ArrowDown) || i.key_pressed(egui::Key::J)) {
                 actions.push(Action::Step(1));
             }
@@ -904,7 +994,8 @@ impl App {
         let Some(case) = self.case_path.clone() else { return };
         let mut args = self.settings_flags();
         args.append(&mut extra);
-        if args.iter().any(|a| a == crate::live::FLAG) {
+        self.run_live = args.iter().any(|a| a == crate::live::FLAG);
+        if self.run_live {
             // a live reading has no raw disk to carve, and --live refuses the carving options
             args.retain(|a| a != "--carve" && a != "--carve-unallocated" && a != "--no-carve");
         }
@@ -941,7 +1032,7 @@ impl App {
                             for p in v.get("to_read").and_then(|x| x.as_array()).into_iter().flatten().filter_map(|x| x.as_str()) {
                                 self.live.insert(p.to_string(), Live::Waiting);
                             }
-                            self.run_phase = if self.live.is_empty() { "hunting".into() } else { format!("reading {} piece(s) of evidence", self.live.len()) };
+                            self.run_phase = if self.live.is_empty() { "hunting".into() } else { format!("reading {} of evidence", views::plural(self.live.len() as u64, "piece")) };
                         }
                         "target_start" => {
                             self.live.insert(s("evidence"), Live::Reading(s("target")));
@@ -955,8 +1046,8 @@ impl App {
                         }
                         "live" => self.run_phase = s("detail"),
                         "target_done" => self.run_waiting = None,
-                        "hunting" => self.run_phase = format!("hunting {} row(s)", charts::thousands(n("rows"))),
-                        "hunt" => self.run_phase = format!("hunted {} row(s)", charts::thousands(n("rows"))),
+                        "hunting" => self.run_phase = format!("hunting {}", views::plural(n("rows"), "row")),
+                        "hunt" => self.run_phase = format!("hunted {}", views::plural(n("rows"), "row")),
                         "written" => self.run_phase = "writing the timeline".into(),
                         "end" if v.get("ok").and_then(|x| x.as_bool()) == Some(false) => {
                             let why = s("error");
@@ -970,15 +1061,21 @@ impl App {
             }
         }
         if let Some(code) = ended {
-            let stopped = self.run.as_ref().is_some_and(|r| r.stopped);
+            // (Stop pressed when the run had just ended well stopped nothing)
+            let stopped = self.run.as_ref().is_some_and(|r| r.stopped) && code != Some(0);
             self.run_waiting = None;
             // (what the hunt found is shown now that the timeline is written: until here the hunt was on screen)
             self.found = self.stage.end(!stopped && code == Some(0)).map(|(significant, candidate, rows)| (self.time, significant, candidate, rows));
             if let Some(r) = self.run.as_ref().filter(|r| r.stopped || code != Some(0)) {
                 // killed, or ended badly: it could not delete what it had copied out
                 let pid = r.pid;
+                // (a reading of this machine that was killed left its copy of the registry behind)
+                let live = self.run_live;
                 std::thread::spawn(move || {
                     crate::resources::clean_run(pid);
+                    if live {
+                        crate::live::remove_staged();
+                    }
                 });
             }
             let seconds = self.run.as_ref().map(|r| r.started.elapsed().as_secs_f64()).unwrap_or(0.0);
@@ -1013,7 +1110,7 @@ impl App {
                 match code {
                     Some(0) => {
                         let flagged = self.timeline.count(crate::hunt::Hunt::Significant) + self.timeline.count(crate::hunt::Hunt::Candidate);
-                        self.say(format!("done in {seconds:.0} s: {} row(s), {flagged} flagged", charts::thousands(self.timeline.rows.len() as u64)), theme::ACCENT);
+                        self.say(format!("done in {seconds:.0} s: {}, {flagged} flagged", views::plural(self.timeline.rows.len() as u64, "row")), theme::ACCENT);
                     }
                     Some(2) => self.say("done, but some evidence could not be read: see it in the list", theme::AMBER),
                     _ => {
@@ -1025,7 +1122,28 @@ impl App {
         }
     }
 
+    /// The dialog of the options edits them where they are. What they were when
+    /// it opened is kept here, and comes back when the dialog is closed without
+    /// saving (Cancel, Esc): a run started later does not take what was cancelled.
+    fn keep_or_restore_options(&mut self) {
+        if self.options_open {
+            if self.opt_before.is_none() {
+                self.opt_before = Some(Box::new(OptionsDraft { opt: self.opt.clone(), carve_free: self.opt_carve_free, baseline: self.opt_baseline.clone(), alpha: self.opt_alpha.clone(), known_good: self.opt_known_good.clone() }));
+            }
+        } else if let Some(b) = self.opt_before.take() {
+            let b = *b;
+            (self.opt, self.opt_carve_free, self.opt_baseline, self.opt_alpha, self.opt_known_good) = (b.opt, b.carve_free, b.baseline, b.alpha, b.known_good);
+            self.opt_error.clear();
+        }
+    }
+
     fn apply_options(&mut self, ctx: &egui::Context) {
+        if self.busy() {
+            // (the run going on is writing the case: the options are saved by the next one)
+            self.opt_error = "A run is going on: save the options when it ends. Nothing typed here is lost meanwhile.".into();
+            self.say("a run is going on: save the options when it ends", theme::AMBER);
+            return;
+        }
         let b = self.opt_baseline.trim().to_string();
         if !b.is_empty() && crate::hunt::parse_baseline(&b).is_err() {
             self.opt_error = "The date is not understood: write it as 2026-10-20 or 2026-10-20 14:30:00.".into();
@@ -1046,6 +1164,8 @@ impl App {
             return;
         }
         self.opt_error.clear();
+        // saved: what the options were before is not coming back
+        self.opt_before = None;
         self.options_open = false;
         self.rules_open = false;
         self.do_action(Action::Analyse, ctx);
@@ -1229,6 +1349,11 @@ impl App {
                 let _ = folder;
             }
             Action::DoRemoval => {
+                if self.busy() {
+                    // (the row could not say it was removed: the run is writing the timeline)
+                    self.say("a run is writing the timeline: remove the entry when it ends, so that its row can say it", theme::AMBER);
+                    return;
+                }
                 let Some(rem) = self.removal.as_mut().filter(|r| r.done.is_none()) else { return };
                 use data::col;
                 let Ok(plan) = rem.plan.clone() else { return };
@@ -1250,14 +1375,41 @@ impl App {
                     self.say("a run is writing the timeline: mark the row when it ends", theme::AMBER);
                     return;
                 }
-                self.timeline.mark(row as usize, &verdict, &notes);
                 // without a case, the row goes back to the file it was read from
+                let file = self.timeline.rows.get(row as usize).map(|r| r.file).unwrap_or(0);
+                let target = self.loose.get(file as usize).cloned().or_else(|| self.timeline_path());
+                // another program wrote the timeline since it was read (a run in a terminal,
+                // --mark, agentc00pr): its rows are not written over, it is read again first
+                let mut row = row;
+                let mut read_again = false;
+                if let Some(p) = target.as_ref().filter(|p| self.changed_on_disk(p)) {
+                    match self.read_again_for(row, p) {
+                        Ok(Some(at)) => {
+                            row = at;
+                            read_again = true;
+                        }
+                        Ok(None) => {
+                            self.refilter();
+                            self.say("another program changed the timeline: it was read again, and this row is not in it any more. Nothing was marked", theme::AMBER);
+                            return;
+                        }
+                        Err(e) => {
+                            self.say(format!("another program changed the timeline, and it could not be read again: {e}. Nothing was marked"), theme::EMBER);
+                            return;
+                        }
+                    }
+                }
+                self.timeline.mark(row as usize, &verdict, &notes);
                 let file = self.timeline.rows.get(row as usize).map(|r| r.file).unwrap_or(0);
                 let written = match self.loose.get(file as usize) {
                     Some(p) => Some(self.timeline.save_file(p, Some(file))),
                     None => self.timeline_path().map(|p| self.timeline.save(&p)),
                 };
+                if matches!(written, Some(Ok(()))) {
+                    self.remember_stamps();
+                }
                 match written {
+                    Some(Ok(())) if read_again => self.say("another program had changed the timeline: it was read again, and the mark put on its row", theme::AMBER),
                     Some(Ok(())) => self.say(if verdict.is_empty() && notes.is_empty() { "mark cleared".to_string() } else { format!("marked {verdict}").trim().to_string() }, theme::ACCENT),
                     Some(Err(e)) => self.say(format!("the timeline could not be written: {e}"), theme::EMBER),
                     None => {}
@@ -1289,7 +1441,7 @@ impl App {
                 let mut views = self.views.clone();
                 views.retain(|v| v.name != name);
                 views.push(SavedView { name: name.clone(), filter: self.filter.clone(), by_score: self.by_score });
-                if self.write_key(KEY_VIEWS, serde_json::json!({ "saved": views })) {
+                if self.write_key(KEY_VIEWS, serde_json::json!({ "saved": views_to_write(&views, &self.views_unread) })) {
                     self.views = views;
                     self.view_name.clear();
                     self.say(format!("view \"{name}\" kept in the case"), theme::ACCENT);
@@ -1298,7 +1450,7 @@ impl App {
             Action::DeleteView(name) => {
                 let mut views = self.views.clone();
                 views.retain(|v| v.name != name);
-                if self.write_key(KEY_VIEWS, serde_json::json!({ "saved": views })) {
+                if self.write_key(KEY_VIEWS, serde_json::json!({ "saved": views_to_write(&views, &self.views_unread) })) {
                     self.views = views;
                 }
             }
@@ -1547,6 +1699,7 @@ impl App {
             // what faramir is doing, over what the case had
             views::rites(self, ui, area);
         });
+        self.keep_or_restore_options();
         // (the rules are edited over the options: one dialog at a time)
         if self.options_open && !self.rules_open {
             views::options(self, &ctx, &mut actions);
@@ -1554,6 +1707,8 @@ impl App {
         if self.options_open && self.rules_open {
             views::rules(self, &ctx, &mut actions);
         }
+        // (closed without saving in this frame: put back before any action of the frame runs)
+        self.keep_or_restore_options();
         if self.removal.is_some() {
             views::removal(self, &ctx, &mut actions);
         }
@@ -1666,6 +1821,48 @@ fn reveal(path: &Path) {
     }
 }
 
+/// A file as it is on disk: when it was last written, and its length.
+type Stamp = (Option<std::time::SystemTime>, u64);
+
+fn stamp_of(file: &Path) -> Option<Stamp> {
+    let m = std::fs::metadata(file).ok()?;
+    Some((m.modified().ok(), m.len()))
+}
+
+/// Where a row is in a timeline read again: the first row with the same
+/// first 14 columns (what the row is; the hunt and the marks come after them).
+fn place_of(timeline: &Timeline, what: &[String]) -> Option<u32> {
+    timeline.rows.iter().position(|r| r.cols[..data::BASE_COLUMNS] == *what).map(|n| n as u32)
+}
+
+/// The views kept in a case, read one by one: one that this faramir cannot
+/// read (another version wrote it) does not take the others with it, and is
+/// kept as it is to be written back.
+fn read_views(saved: Option<&serde_json::Value>) -> (Vec<SavedView>, Vec<serde_json::Value>) {
+    let (mut views, mut unread) = (Vec::new(), Vec::new());
+    match saved {
+        Some(serde_json::Value::Array(all)) => {
+            for v in all {
+                match serde_json::from_value::<SavedView>(v.clone()) {
+                    Ok(view) => views.push(view),
+                    Err(_) => unread.push(v.clone()),
+                }
+            }
+        }
+        Some(serde_json::Value::Null) | None => {}
+        Some(other) => unread.push(other.clone()),
+    }
+    (views, unread)
+}
+
+/// The views as they are written to the case: those of the window, and after
+/// them the ones it could not read, untouched.
+fn views_to_write(views: &[SavedView], unread: &[serde_json::Value]) -> serde_json::Value {
+    let mut all: Vec<serde_json::Value> = views.iter().filter_map(|v| serde_json::to_value(v).ok()).collect();
+    all.extend(unread.iter().cloned());
+    serde_json::Value::Array(all)
+}
+
 fn window_options(renderer: eframe::Renderer, cpu: bool, shot: bool) -> eframe::NativeOptions {
     let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
     if cpu {
@@ -1729,5 +1926,59 @@ pub fn run(start: StartOptions) -> Result<(), String> {
             }
         }
         other => Err(format!("--ui-renderer '{other}': glow, software, wgpu or wgpu-cpu")),
+    }
+}
+
+#[cfg(test)]
+mod kept_tests {
+    use super::*;
+
+    /// One view this faramir cannot read does not empty the list, and is written
+    /// back as it was with the others.
+    #[test]
+    fn a_view_that_cannot_be_read_does_not_take_the_others_with_it() {
+        let good = SavedView { name: "mine".into(), filter: Filter::flagged(), by_score: true };
+        let odd = serde_json::json!({ "name": 7, "filter": "of another version" });
+        let saved = serde_json::json!([serde_json::to_value(&good).unwrap(), odd.clone()]);
+        let (views, unread) = read_views(Some(&saved));
+        assert_eq!(views, vec![good.clone()]);
+        assert_eq!(unread, vec![odd.clone()]);
+        // written back: the view of the window, then the one it could not read
+        let written = views_to_write(&views, &unread);
+        assert_eq!(read_views(Some(&written)), (vec![good], vec![odd]));
+        // nothing saved, and something that is not a list
+        assert_eq!(read_views(None), (Vec::new(), Vec::new()));
+        let (views, unread) = read_views(Some(&serde_json::json!("broken")));
+        assert!(views.is_empty() && unread.len() == 1);
+    }
+
+    /// A row is found again in a timeline another program rewrote by what it
+    /// is, wherever it is now and whatever was marked on it meanwhile.
+    #[test]
+    fn a_row_is_found_again_in_a_timeline_read_again() {
+        let row = |host: &str, cmd: &str| data::Row::from_fields("2026-01-01 00:00:00", host, "windows:persistence:registry_run_key", cmd, "candidate", "30");
+        let before = Timeline::from_rows(vec![row("A", "a.exe"), row("B", "b.exe")]);
+        let what = before.rows.iter().find(|r| r.cols[data::col::COMMAND] == "b.exe").unwrap().cols[..data::BASE_COLUMNS].to_vec();
+        let mut after = Timeline::from_rows(vec![row("0", "new.exe"), row("B", "b.exe"), row("A", "a.exe")]);
+        let at = place_of(&after, &what).expect("the row is still there");
+        assert_eq!(after.rows[at as usize].cols[data::col::COMMAND], "b.exe");
+        // a mark made meanwhile by the other program does not hide the row
+        after.mark(at as usize, "confirmed", "seen");
+        assert_eq!(place_of(&after, &what), Some(at));
+        assert_eq!(place_of(&Timeline::from_rows(vec![row("A", "a.exe")]), &what), None);
+    }
+
+    #[test]
+    fn a_file_that_was_written_again_has_another_stamp() {
+        let dir = std::env::temp_dir().join(format!("faramir-stamp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("t.csv");
+        std::fs::write(&f, "one").unwrap();
+        let then = stamp_of(&f).unwrap();
+        assert_eq!(stamp_of(&f).unwrap(), then);
+        std::fs::write(&f, "one and more").unwrap();
+        assert_ne!(stamp_of(&f).unwrap(), then);
+        assert_eq!(stamp_of(&dir.join("none.csv")), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

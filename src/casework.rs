@@ -38,8 +38,24 @@ impl Asked {
 /// The case at `given` (`x` and `x.faramir` are the same case).
 pub fn case_of(given: &Path) -> Result<(PathBuf, Case), FaramirError> {
     let path = Case::file_for(given);
+    says_it_is_a_case(&path)?;
     let case = Case::load(&path)?;
     Ok((path, case))
+}
+
+/// A file that is JSON and has no `faramir_case` in it is not a case: `{}`,
+/// or the file of another tool that happens to end in `.faramir`. Every key
+/// of a case has a default, so reading it alone would take such a file for
+/// an empty case. (A file that is not there, or is not JSON, is said by
+/// [`Case::load`].)
+pub fn says_it_is_a_case(path: &Path) -> Result<(), FaramirError> {
+    let Ok(text) = std::fs::read_to_string(path) else { return Ok(()) };
+    match serde_json::from_str::<serde_json::Value>(&text) {
+        Ok(v) if v.get("faramir_case").is_none() => {
+            Err(FaramirError::CaseUnreadable(format!("{}: not a faramir case (it has no \"faramir_case\" in it); a case is the file `faramir --case` writes", path.display())))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The timeline of a case, read.
@@ -50,6 +66,13 @@ pub fn timeline_of(case_path: &Path, case: &Case) -> Result<(PathBuf, Timeline),
     }
     let timeline = Timeline::load(&path).map_err(|e| FaramirError::CaseUnreadable(format!("the timeline of the case: {e}")))?;
     Ok((path, timeline))
+}
+
+/// The row of a timeline that has this number: the one `--rows` writes
+/// beside it, 1 for the first row under the header. `--why`, `--mark` and
+/// `--live-remove` name a row by it.
+pub fn row_numbered(timeline: &Timeline, number: usize) -> Option<&rows::Row> {
+    number.checked_sub(1).and_then(|n| timeline.rows.get(n))
 }
 
 /// The views the analyst kept in the case.
@@ -250,6 +273,9 @@ pub fn export(timeline: &Timeline, shown: &[u32], to: &Path) -> Result<String, F
         writeln!(w, "{}", timeline.line(i as usize)).map_err(failed)?;
     }
     w.flush().map_err(failed)?;
+    if shown.is_empty() {
+        return Ok(format!("No row matches what is asked: {} was written with the header alone (0 of {} row(s))\n", to.display(), thousands(timeline.rows.len())));
+    }
     Ok(format!("{} of {} row(s) written to {}\n", thousands(shown.len()), thousands(timeline.rows.len()), to.display()))
 }
 
@@ -285,11 +311,10 @@ pub fn rows_named(spec: &str, rows: usize, shown: Option<&[u32]>) -> Result<Vec<
     Ok(out)
 }
 
-/// `--mark`: the verdict and the note of the analyst on these rows, written
-/// to the timeline of the case. `verdict`: one of [`rows::VERDICTS`], or
-/// `none` to take it off; not given, the row keeps the one it has. `note`:
-/// the text (empty takes it off); not given, the row keeps its note.
-pub fn mark(timeline: &mut Timeline, timeline_path: &Path, which: &[usize], verdict: Option<&str>, note: Option<&str>) -> Result<String, FaramirError> {
+/// What `--verdict` and `--note` say of the rows `--mark` names, checked
+/// before anything is written: the verdict as it is kept (empty: taken off;
+/// None: the rows keep theirs). One of the two must be given.
+pub fn verdict_asked(verdict: Option<&str>, note: Option<&str>) -> Result<Option<String>, FaramirError> {
     let verdict = match verdict.map(|v| v.trim().to_ascii_lowercase()) {
         None => None,
         Some(v) if v == "none" => Some(String::new()),
@@ -299,6 +324,15 @@ pub fn mark(timeline: &mut Timeline, timeline_path: &Path, which: &[usize], verd
     if verdict.is_none() && note.is_none() {
         return Err(FaramirError::CaseMarkInvalid("--mark says which rows: say what of them with --verdict (suspicious, confirmed, benign, none) or --note TEXT, or both".to_string()));
     }
+    Ok(verdict)
+}
+
+/// `--mark`: the verdict and the note of the analyst on these rows, written
+/// to the timeline of the case. `verdict`: one of [`rows::VERDICTS`], or
+/// `none` to take it off; not given, the row keeps the one it has. `note`:
+/// the text (empty takes it off); not given, the row keeps its note.
+pub fn mark(timeline: &mut Timeline, timeline_path: &Path, which: &[usize], verdict: Option<&str>, note: Option<&str>) -> Result<String, FaramirError> {
+    let verdict = verdict_asked(verdict, note)?;
     for &i in which {
         let Some(r) = timeline.rows.get(i) else { return Err(FaramirError::CaseMarkInvalid(format!("the timeline has no row {}", i + 1))) };
         let v = verdict.clone().unwrap_or_else(|| r.cols[col::VERDICT].clone());
@@ -358,10 +392,7 @@ pub fn views_text(case: &Case) -> String {
 /// `--save-view NAME`: what is asked for, kept in the case under a name (a
 /// view of that name is replaced).
 pub fn save_view(case_path: &Path, case: &Case, name: &str, filter: Filter, by_score: bool) -> Result<String, FaramirError> {
-    let name = name.trim().to_string();
-    if name.is_empty() {
-        return Err(FaramirError::CaseViewNotFound("--save-view: give the view a name".to_string()));
-    }
+    let name = view_name(name)?;
     let mut views = saved_views(case);
     let replaced = views.iter().any(|v| v.name == name);
     views.retain(|v| v.name != name);
@@ -371,13 +402,30 @@ pub fn save_view(case_path: &Path, case: &Case, name: &str, filter: Filter, by_s
     Ok(format!("View \"{name}\" {} in the case: {said}\n", if replaced { "replaced" } else { "kept" }))
 }
 
+/// The name `--save-view` keeps a view under, checked before anything is
+/// written: it cannot be empty.
+pub fn view_name(name: &str) -> Result<String, FaramirError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(FaramirError::CaseViewNotFound("\"\" (--save-view was given an empty name: a view is kept under a name, as in --save-view \"night logons\")".to_string()));
+    }
+    Ok(name.to_string())
+}
+
+/// Where the view `--delete-view` names is among the views kept in the case,
+/// checked before anything is written.
+pub fn view_kept(case: &Case, name: &str) -> Result<usize, FaramirError> {
+    let views = saved_views(case);
+    views.iter().position(|v| v.name.eq_ignore_ascii_case(name.trim())).ok_or_else(|| {
+        let names: Vec<String> = views.iter().map(|v| format!("\"{}\"", v.name)).collect();
+        FaramirError::CaseViewNotFound(format!("{name}. The views kept in this case: {}", if names.is_empty() { "none".to_string() } else { names.join(", ") }))
+    })
+}
+
 /// `--delete-view NAME`: a view of the case, forgotten.
 pub fn delete_view(case_path: &Path, case: &Case, name: &str) -> Result<String, FaramirError> {
     let mut views = saved_views(case);
-    let Some(at) = views.iter().position(|v| v.name.eq_ignore_ascii_case(name.trim())) else {
-        let names: Vec<String> = views.iter().map(|v| format!("\"{}\"", v.name)).collect();
-        return Err(FaramirError::CaseViewNotFound(format!("{name}. The views kept in this case: {}", if names.is_empty() { "none".to_string() } else { names.join(", ") })));
-    };
+    let at = view_kept(case, name)?;
     let gone = views.remove(at);
     crate::case::set_key(case_path, KEY_VIEWS, serde_json::json!({ "saved": views }))?;
     Ok(format!("View \"{}\" forgotten.\n", gone.name))

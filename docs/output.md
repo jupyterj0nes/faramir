@@ -61,4 +61,4 @@ Anything that degrades a run is printed to stderr with a code, a number and a se
 | `WARN` | Processed in degraded mode (dirty hive without logs, control set missing, parser panic caught) |
 | `INFO` | Nothing lost (companion file skipped, log matched outside the hive folder, hive rebuilt). Shown with `--verbose` |
 
-The catalogue is in `src/errors.rs`: `1xxx` system, `2xxx` ingestion, `3xxx` Windows registry, `4xxx` Linux, `5xxx` output, `6xxx` CLI, `7xxx` hunting.
+The catalogue is in `src/errors.rs`: `1xxx` system, `2xxx` ingestion, `3xxx` Windows registry, `4xxx` Linux, `5xxx` output, `6xxx` CLI, `7xxx` hunting, `8xxx` cases and the work on them (the window too), `9xxx` this machine (`--live`, `--live-remove`). How a run ends on them is in [Exit codes](usage.md#exit-codes).

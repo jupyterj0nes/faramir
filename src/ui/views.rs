@@ -50,12 +50,12 @@ fn fact(ui: &mut Ui, name: &str, hint: &str, name_width: f32, value: impl FnOnce
 }
 
 /// A count and its noun, the noun in the plural when the count is not one: `1 row`, `6,565 rows`.
-fn plural(n: u64, noun: &str) -> String {
+pub(super) fn plural(n: u64, noun: &str) -> String {
     format!("{} {}{}", thousands(n), noun, if n == 1 { "" } else { "s" })
 }
 
 /// The `s` of a plural, for a noun that is not at the end of what is counted: `2 pieces of evidence`.
-fn ending(n: u64) -> &'static str {
+pub(super) fn ending(n: u64) -> &'static str {
     if n == 1 {
         ""
     } else {
@@ -668,10 +668,13 @@ pub(super) fn filter_bar(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) 
             if some && ghost(ui, "in agentc00pr").on_hover_text(format!("The {} shown, in agentc00pr's window: the case this timeline is in, on them alone, next to what the other tools say of the same hosts. Offered for up to {} rows.", plural(app.shown.len() as u64, "row"), super::agent::MOST_ROWS)).clicked() {
                 actions.push(Action::ToAgent(app.shown.clone()));
             }
-            if app.view == View::Timeline && chip_r(ui, "highest score first", app.by_score, theme::EMBER).on_hover_text("On: the rows are sorted by score, highest first. Off: sorted by time. Click to switch.").clicked() {
+            // (the order is not a filter: it is a plain button that says the order the rows are in)
+            if app.view == View::Timeline && ghost(ui, if app.by_score { "Order: score" } else { "Order: time" }).on_hover_text("The order of the rows: by score, the highest first, or by time. Click to switch. A click on the TIME or the SCORE header does the same.").clicked() {
                 actions.push(Action::ToggleOrder);
             }
-            views_menu(app, ui, actions);
+            // (the name of the view takes the room the chips leave, and no more)
+            let room = ui.available_width() - 8.0;
+            views_menu(app, ui, actions, room);
             // how many rows are shown, in what room the chips leave: never written over them
             let room = ui.available_width() - 8.0;
             let font = theme::font(12.0);
@@ -955,9 +958,14 @@ fn rows_shown(shown: u64, all: u64, room: f32, width_of: impl Fn(&str) -> f32) -
 }
 
 /// The views: the usual questions, the analyst's own, and keeping the one shown.
-fn views_menu(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
+fn views_menu(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>, room: f32) {
     let current = data::builtin_views().into_iter().chain(app.views.iter().cloned()).find(|v| v.filter == app.filter && v.by_score == app.by_score);
-    let title = current.as_ref().map(|v| format!("View: {}", v.name)).unwrap_or_else(|| "Views".to_string());
+    let full = current.as_ref().map(|v| format!("View: {}", v.name));
+    let font = theme::font(13.5);
+    let width_of = |text: &str| ui.painter().layout_no_wrap(text.to_string(), font.clone(), theme::SILVER).size().x;
+    // (the button is its text and the padding of a button on both sides)
+    let title = full.as_deref().map(|f| view_title(f, room - 20.0, width_of)).unwrap_or_else(|| "Views".to_string());
+    let cut = full.as_deref().filter(|f| *f != title).map(|f| format!("{f}\n\n")).unwrap_or_default();
     ui.menu_button(RichText::new(title).color(theme::SILVER), |ui| {
         ui.set_min_width(280.0);
         ui.label(RichText::new("THE USUAL QUESTIONS").font(theme::font(10.5)).color(theme::FAINT)).on_hover_text("Views that come with faramir. Each replaces the current filters and the order of the rows.");
@@ -1000,7 +1008,24 @@ fn views_menu(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
         });
     })
     .response
-    .on_hover_text("Saved sets of filters. Pick one to apply it, or save the filters shown now under a name.");
+    .on_hover_text(format!("{cut}Saved sets of filters. Pick one to apply it, or save the filters shown now under a name."));
+}
+
+/// The text of the Views button in `room`: the whole `View: name` when it
+/// fits, the name cut with an ellipsis when it does not, and `Views` when not
+/// even four letters of it do. It is never drawn over the chips on its left.
+fn view_title(full: &str, room: f32, width_of: impl Fn(&str) -> f32) -> String {
+    if width_of(full) <= room {
+        return full.to_string();
+    }
+    let letters: Vec<char> = full.chars().collect();
+    for keep in (10..letters.len()).rev() {
+        let text: String = letters[..keep].iter().collect::<String>().trim_end().to_string() + "…";
+        if width_of(&text) <= room {
+            return text;
+        }
+    }
+    "Views".to_string()
 }
 
 // ───────────────────────────── the overview ─────────────────────────────
@@ -1217,6 +1242,7 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                 _ => "The account the entry runs as or belongs to. Click: show only one user, or filter by a text in it.",
             });
         }
+        let sorted = on;
         let on = on || narrowed;
         if let Some(by_score) = sorts {
             let r = ui.interact(Rect::from_min_size(pos2(x - 6.0, head.top()), vec2(cw - 4.0, head.height())), ui.scope_id().with(("head", name)), Sense::click());
@@ -1228,14 +1254,18 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
             }
         }
         let drawn = label(ui, pos2(x, head.center().y), Align2::LEFT_CENTER, name, 10.5, if on { theme::ACCENT } else { theme::DIM });
-        if narrows && !narrowed {
-            // a header that narrows says so: a small mark to open it by
-            let c = pos2(drawn.right() + 8.0, head.center().y + 0.5);
-            ui.painter().add(egui::Shape::convex_polygon(vec![c + vec2(-3.0, -1.5), c + vec2(3.0, -1.5), c + vec2(0.0, 2.5)], theme::FAINT, Stroke::NONE));
-        }
-        if on {
-            let c = pos2(drawn.right() + 9.0, head.center().y + 0.5);
-            ui.painter().add(egui::Shape::convex_polygon(vec![c + vec2(-4.0, -2.5), c + vec2(4.0, -2.5), c + vec2(0.0, 3.0)], theme::ACCENT, Stroke::NONE));
+        // two marks, two meanings. A triangle is the order: filled on the column the
+        // rows are sorted by, faint on the other one that can sort them. A diamond is
+        // a filter: lit on a column the rows are narrowed by, faint on one that can.
+        let c = pos2(drawn.right() + 9.0, head.center().y + 0.5);
+        if sorts.is_some() {
+            if sorted {
+                ui.painter().add(egui::Shape::convex_polygon(vec![c + vec2(-4.0, -2.5), c + vec2(4.0, -2.5), c + vec2(0.0, 3.0)], theme::ACCENT, Stroke::NONE));
+            } else {
+                ui.painter().add(egui::Shape::convex_polygon(vec![c + vec2(-3.0, -1.5), c + vec2(3.0, -1.5), c + vec2(0.0, 2.5)], theme::FAINT, Stroke::NONE));
+            }
+        } else if narrows {
+            fx::diamond(ui.painter(), c, if narrowed { 3.6 } else { 2.6 }, if narrowed { theme::ACCENT } else { theme::FAINT });
         }
         x += cw;
     }
@@ -1248,8 +1278,8 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
     egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| text_in_column(ui, "command", &mut typed, actions));
     r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("The command line the entry runs. Click: show only the rows whose command contains a text, or does not contain it.");
     let drawn = label(ui, pos2(x, head.center().y), Align2::LEFT_CENTER, "COMMAND", 10.5, if asked { theme::ACCENT } else { theme::DIM });
-    let c = pos2(drawn.right() + 8.0, head.center().y + 0.5);
-    ui.painter().add(egui::Shape::convex_polygon(vec![c + vec2(-3.0, -1.5), c + vec2(3.0, -1.5), c + vec2(0.0, 2.5)], if asked { theme::ACCENT } else { theme::FAINT }, Stroke::NONE));
+    let c = pos2(drawn.right() + 9.0, head.center().y + 0.5);
+    fx::diamond(ui.painter(), c, if asked { 3.6 } else { 2.6 }, if asked { theme::ACCENT } else { theme::FAINT });
     app.hold_text = typed;
 
     let mut area = egui::ScrollArea::vertical().id_salt("timeline_rows").auto_shrink([false, false]);
@@ -2124,10 +2154,13 @@ pub(super) fn rites(app: &mut App, ui: &mut Ui, area: Rect) {
     let demo = app.demo.clone();
     let p = ui.painter().with_clip_rect(area);
     let mut moving = false;
+    // (the picture covers the whole area, not a band at its bottom)
+    let mut covers = false;
     let carving = app.stage.carving().to_vec();
     if app.stage.hunting || demo.as_deref() == Some("hunt") {
         let rows = if app.stage.hunting { app.stage.hunting_rows } else { app.timeline.rows.len() as u64 };
         p.rect_filled(area, 10, tint(theme::BG_DEEP, 0.88));
+        covers = true;
         super::rites::hunting(&p, area.shrink(8.0), app.time, &format!("{} of the whole case, each weighed against the others", plural(rows, "row")), app.effects, 1.0);
         moving = true;
     } else if !carving.is_empty() || demo.as_deref() == Some("carve") {
@@ -2147,6 +2180,7 @@ pub(super) fn rites(app: &mut App, ui: &mut Ui, area: Rect) {
             if !app.timeline.rows.is_empty() {
                 p.rect_filled(area, 10, tint(theme::BG_DEEP, 0.9));
             }
+            covers = true;
             super::rites::carving(&p, area.shrink(8.0), app.time, &what, far.as_ref(), app.effects, 1.0);
         } else {
             // the case can still be read while a disk is carved: a band at the bottom
@@ -2162,6 +2196,7 @@ pub(super) fn rites(app: &mut App, ui: &mut Ui, area: Rect) {
         let reading = super::reading::Reading::demo(app.time);
         let shown = super::reading::Shown { reading: &reading, names: "disk.E01".to_string(), pieces: (0, 1), elapsed: app.time % (6.0 + 73.0 * 0.16 + 3.0), waiting: None };
         p.rect_filled(area, 10, tint(theme::BG_DEEP, 0.92));
+        covers = true;
         super::reading::draw(&p, area.shrink(8.0), app.time, &shown, app.effects, 1.0);
         moving = true;
     } else if app.busy() && !app.timeline.rows.is_empty() && app.live.values().any(|l| matches!(l, Live::Reading(_))) {
@@ -2183,8 +2218,15 @@ pub(super) fn rites(app: &mut App, ui: &mut Ui, area: Rect) {
             app.found = None;
         } else if !app.busy() || demo.is_some() {
             super::rites::found(&p, area, since, significant, candidate, rows, app.effects);
+            covers = true;
         }
         moving = true;
+    }
+    if covers {
+        // what is drawn over the whole area hides the charts: a click on it must not
+        // reach them (it would filter by something that cannot be seen). The bands at
+        // the bottom do not come here: under them the case is still read and clicked.
+        ui.interact(area, ui.scope_id().with("rites_cover"), Sense::click_and_drag());
     }
     if moving {
         if app.effects {
@@ -2277,5 +2319,16 @@ mod tests {
         assert_eq!(rows_shown(300, 6565, 100.0, width_of).as_deref(), Some("300 / 6,565"));
         assert_eq!(rows_shown(300, 6565, 60.0, width_of), None);
         assert_eq!(rows_shown(300, 6565, -20.0, width_of), None, "the chips already take more than the bar");
+    }
+
+    #[test]
+    fn the_name_of_the_view_is_cut_to_the_room_the_chips_leave() {
+        let width_of = |text: &str| text.chars().count() as f32 * 7.0;
+        let full = "View: What the hunt flagged";
+        assert_eq!(view_title(full, 400.0, width_of), full);
+        let cut = view_title(full, 18.0 * 7.0, width_of);
+        assert!(cut.ends_with('…') && cut.starts_with("View: What") && cut.chars().count() <= 18, "{cut}");
+        assert_eq!(view_title(full, 40.0, width_of), "Views");
+        assert_eq!(view_title(full, -30.0, width_of), "Views", "the chips already take more than the bar");
     }
 }

@@ -993,4 +993,31 @@ mod tests {
         assert_eq!(v[6].hunt, Hunt::Candidate, "{:?}", v[6]);
         assert!(v[6].score as u32 >= measured::points("H1026", normalize::Os::Windows), "{:?}", v[6]);
     }
+
+    /// A module left beside the ones IIS installs, and a managed module of
+    /// anybody's, are candidates; the modules IIS and ASP.NET bring are not.
+    #[test]
+    fn a_module_iis_does_not_install_is_a_candidate_and_its_own_are_habitual() {
+        const IIS: &str = "windows:persistence:iis_module";
+        let events = vec![
+            ev("WEB01", IIS, r"%windir%\System32\inetsrv\cachuri.dll", ""),
+            ev("WEB01", IIS, "System.Web.Security.FormsAuthenticationModule", ""),
+            ev("WEB01", IIS, r"%windir%\System32\inetsrv\cache64.dll", ""),
+            ev("WEB01", IIS, "Contoso.Web.Hooks.RequestTap, Contoso.Web.Hooks", ""),
+            ev("WEB01", IIS, r"C:\ProgramData\iis\cache64.dll", ""),
+        ];
+        let (v, _) = evaluate(&events, &HuntSettings::default());
+        for stock in [0, 1] {
+            assert_eq!((v[stock].hunt, v[stock].score), (Hunt::Habitual, 0), "{:?}", v[stock]);
+        }
+        assert_eq!(v[2].hunt, Hunt::Candidate, "{:?}", v[2]);
+        assert!(v[2].hunt_why().contains("rule H1028 (medium): IIS module that IIS does not install [T1505.004]"), "{}", v[2].hunt_why());
+        assert!(v[2].score as u32 >= measured::points("H1028", normalize::Os::Windows), "{:?}", v[2]);
+        assert_eq!(v[3].hunt, Hunt::Candidate, "{:?}", v[3]);
+        assert!(v[3].hunt_why().contains("rule H1029 (medium): Managed IIS module that is not of the .NET Framework [T1505.004]"), "{}", v[3].hunt_why());
+        assert!(v[3].score as u32 >= measured::points("H1029", normalize::Os::Windows), "{:?}", v[3]);
+        // outside the system folders the folder speaks, as before: one high rule, and not this one
+        assert_eq!(v[4].hunt, Hunt::Significant, "{:?}", v[4]);
+        assert!(v[4].hunt_why().contains("H1008") && !v[4].hunt_why().contains("H1028"), "{}", v[4].hunt_why());
+    }
 }

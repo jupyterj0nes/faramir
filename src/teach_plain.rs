@@ -362,7 +362,7 @@ pub(super) const PLAIN: &[(&str, &str, &str)] = &[
     ),
     (
         "IIS module",
-        r#"IIS loads a list of modules into every worker process (`w3wp.exe`). Each module is a DLL or a .NET class, and it sees every request the server receives. The list is in `applicationHost.config`."#,
+        r#"IIS loads a list of modules into every worker process (`w3wp.exe`). Each module is a DLL or a .NET class, and it sees every request the server receives. The list is in `applicationHost.config`, and a site can add to it in its own `web.config`. IIS keeps a copy of its configuration each time it changes, and the first copy that has a module says when it was added."#,
         r#"After exploiting a web application, an attacker runs `appcmd install module /name:CacheX /image:C:\ProgramData\iis\cache64.dll`. From then on that DLL runs inside IIS and answers the requests that carry the attacker's password, with no web shell on disk."#,
     ),
     (
