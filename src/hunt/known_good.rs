@@ -1200,8 +1200,9 @@ pub fn managed_iis_handler(row: &Row) -> bool {
 }
 
 /// A handler of IIS that is the .NET Framework's or Microsoft's: a managed
-/// type of `System.*` or `Microsoft.*`, or the ISAPI library of ASP.NET in
-/// its folder under Windows.
+/// type of `System.*` or `Microsoft.*`, or one of the two ISAPI libraries IIS
+/// answers pages with (`aspnet_isapi.dll` of ASP.NET, `asp.dll` of classic
+/// ASP), in a folder of Windows.
 pub fn iis_handler_of_microsoft(row: &Row) -> bool {
     if row.technique != "iis_handler" {
         return false;
@@ -1209,7 +1210,12 @@ pub fn iis_handler_of_microsoft(row: &Row) -> bool {
     if managed_iis_handler(row) {
         return ["system.", "microsoft."].iter().any(|ns| row.command_lower.trim_start().starts_with(ns));
     }
-    row.image_name == "aspnet_isapi.dll" && matches!(row.family, DirFamily::WindowsDir | DirFamily::System32 | DirFamily::SysWow64)
+    iis_page_library(row) && matches!(row.family, DirFamily::WindowsDir | DirFamily::System32 | DirFamily::SysWow64)
+}
+
+/// The ISAPI libraries that run a file as a page: ASP.NET's and classic ASP's.
+fn iis_page_library(row: &Row) -> bool {
+    ["aspnet_isapi.dll", "asp.dll"].contains(&row.image_name.as_str())
 }
 
 /// The requests a handler of IIS answers, as its row says them (`[path *.png, verb *]`), lowercase.
@@ -1223,7 +1229,7 @@ pub fn iis_handler_path(row: &Row) -> &str {
 pub fn iis_handler_runs_pages(row: &Row) -> bool {
     row.technique == "iis_handler"
         && (["system.web.ui.pagehandlerfactory", "system.web.ui.simplehandlerfactory", "system.web.services.protocols.webservicehandlerfactory", "system.web.script.services.scripthandlerfactory"].iter().any(|t| row.command_lower.trim_start().starts_with(t))
-            || row.image_name == "aspnet_isapi.dll")
+            || iis_page_library(row))
 }
 
 /// What OneDrive leaves in RunOnce after it updates itself, on Windows 10 and 11:

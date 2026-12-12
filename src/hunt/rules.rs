@@ -2222,6 +2222,8 @@ mod tests {
             ("System.ServiceModel.Activation.HttpHandler, System.ServiceModel.Activation, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35", r"handlers\svc-Integrated-4.0 [path *.svc, verb *]"),
             (r"%windir%\Microsoft.NET\Framework64\v4.0.30319\aspnet_isapi.dll", r"handlers\PageHandlerFactory-ISAPI-4.0_64bit [path *.aspx, verb GET,HEAD,POST,DEBUG]"),
             ("System.Web.StaticFileHandler", r"handlers\png [path *.png, verb *]"),
+            (r"%windir%\system32\inetsrv\asp.dll", r"handlers\ASPClassic [path *.asp, verb GET,HEAD,POST]"),
+            (r"%windir%\system32\inetsrv\asp.dll", r"handlers\SecurityCertificate [path *.cer, verb GET,HEAD,POST]"),
         ] {
             let hit = at(cmd, place);
             assert!(!hit.iter().any(|id| ["H1030", "H1031", "H1008"].contains(id)), "{cmd} at {place}: {hit:?}");
@@ -2230,7 +2232,7 @@ mod tests {
             assert!(super::super::known_good::stock_reason(&r).is_some(), "{cmd}");
         }
         // somebody's own type, or a program that is not the library of ASP.NET
-        for cmd in ["Contoso.Web.Tap, Contoso.Web", "Tap", r"C:\PHP\php-cgi.exe -c C:\PHP\php.ini", r"C:\ProgramData\iis\x.dll", r"C:\inetpub\temp\aspnet_isapi.dll"] {
+        for cmd in ["Contoso.Web.Tap, Contoso.Web", "Tap", r"C:\PHP\php-cgi.exe -c C:\PHP\php.ini", r"C:\ProgramData\iis\x.dll", r"C:\inetpub\temp\aspnet_isapi.dll", r"C:\inetpub\wwwroot\bin\asp.dll"] {
             let hit = at(cmd, r"handlers\x [path *.axd, verb *]");
             assert!(hit.contains(&"H1030") && !hit.contains(&"H1031"), "{cmd}: {hit:?}");
         }
@@ -2239,6 +2241,7 @@ mod tests {
             ("System.Web.UI.PageHandlerFactory", r"handlers\img [path *.png, verb *]"),
             ("System.Web.UI.SimpleHandlerFactory", r"handlers\css [path *.css, verb GET, location Default Web Site/app]"),
             (r"%windir%\Microsoft.NET\Framework64\v4.0.30319\aspnet_isapi.dll", r"handlers\txt [path notes.txt, verb *]"),
+            (r"%windir%\system32\inetsrv\asp.dll", r"handlers\gif [path *.gif, verb *]"),
         ] {
             let hit = at(cmd, place);
             assert!(hit.contains(&"H1031") && !hit.contains(&"H1030"), "{cmd} at {place}: {hit:?}");
