@@ -103,6 +103,10 @@ enum Action {
     GetDiskCleanupHandlers,
     /// The modules IIS loads into every worker process (w3wp.exe), read from Windows\System32\inetsrv\config\applicationHost.config: the native ones (globalModules, a DLL each) and the managed ones (modules, a .NET class each). A row is dated by the copies IIS keeps of its configuration (inetpub\history): the time of the first copy that has the module; a module already in the oldest copy, or on a server with no history, has no date
     GetIisModules,
+    /// The handlers of IIS that bring code of their own, read from applicationHost.config and from the web.config of each site under inetpub (sections handlers and httpHandlers): a managed handler (a .NET class) or the program or library of a CGI, FastCGI or ISAPI one, with the requests it answers (path and verb). Unlike a module, a handler runs only for the requests its path matches. Dated as the modules are; a handler of a web.config is dated by that file
+    GetIisHandlers,
+    /// The keys of ASP.NET written in the configuration of IIS (the machineKey element of a web.config or of applicationHost.config). The row says which of the two keys is written in the file and how long it is, never the key. It runs nothing: whoever knows the keys can sign a ViewState the server accepts, which is a way back in after patching
+    GetIisMachineKey,
     /// BITS jobs, read from the files of the queue (qmgr.db, or qmgr0.dat and qmgr1.dat) and the logs beside them: the program a job runs when it ends, or what it fetches and where to; also the jobs that are no longer in the queue and are still in a page
     GetBitsJobs,
     GetDeletedPersistence,
@@ -184,6 +188,8 @@ impl Action {
             Action::GetMsdtcLibraries => TechniqueId::MsdtcLibraries,
             Action::GetDiskCleanupHandlers => TechniqueId::DiskCleanupHandlers,
             Action::GetIisModules => TechniqueId::IisModules,
+            Action::GetIisHandlers => TechniqueId::IisHandlers,
+            Action::GetIisMachineKey => TechniqueId::IisMachineKey,
             Action::GetBitsJobs => TechniqueId::BitsJobs,
             Action::GetDeletedPersistence => TechniqueId::DeletedRegistry,
             Action::All | Action::GetLinuxPersistence => return None,

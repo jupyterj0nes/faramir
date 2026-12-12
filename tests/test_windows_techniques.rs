@@ -1102,9 +1102,9 @@ fn run_all_with_empty_set_runs_only_filesystem_techniques() {
 
 #[test]
 fn technique_catalogue_is_complete_and_unique() {
-    assert_eq!(TechniqueId::ALL.len(), 74);
+    assert_eq!(TechniqueId::ALL.len(), 76);
     let labels: std::collections::HashSet<&str> = TechniqueId::ALL.iter().map(|t| t.label()).collect();
-    assert_eq!(labels.len(), 74);
+    assert_eq!(labels.len(), 76);
 }
 
 #[test]
@@ -1213,4 +1213,113 @@ fn value_helpers_on_defaults() {
     assert_eq!(LSA_DEFAULT_PACKAGES.len(), 11);
     assert!(BOOT_EXECUTE_DEFAULTS.contains(&"autocheck autochk *"));
     assert_eq!(STANDARD_PRINT_MONITORS.len(), 5);
+}
+/// The configuration of a server with handlers ASP.NET registers, and `planted` beside them.
+fn iis_handlers_config(planted: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+  <location path="" overrideMode="Allow">
+    <system.webServer>
+      <handlers accessPolicy="Read, Script">
+        <add name="PageHandlerFactory-Integrated-4.0" path="*.aspx" verb="GET,HEAD,POST,DEBUG" type="System.Web.UI.PageHandlerFactory" preCondition="integratedMode,runtimeVersionv4.0" />
+        <add name="PageHandlerFactory-ISAPI-4.0_64bit" path="*.aspx" verb="GET,HEAD,POST,DEBUG" modules="IsapiModule" scriptProcessor="%windir%\Microsoft.NET\Framework64\v4.0.30319\aspnet_isapi.dll" preCondition="classicMode,runtimeVersionv4.0,bitness64" responseBufferLimit="0" />
+        <add name="StaticFile" path="*" verb="*" modules="StaticFileModule,DefaultDocumentModule,DirectoryListingModule" resourceType="Either" requireAccess="Read" />
+        {planted}
+      </handlers>
+    </system.webServer>
+  </location>
+</configuration>
+"#
+    )
+}
+
+/// A handler is a row when it brings code of its own: a .NET type, or the
+/// program of a CGI, FastCGI or ISAPI handler. It is dated as a module is.
+#[test]
+fn the_handlers_of_iis_are_read_with_the_requests_they_answer() {
+    const PLANTED: &str = r#"<add name="img" path="*.png" verb="*" type="System.Web.UI.PageHandlerFactory" />"#;
+    const SITE: &str = r#"<?xml version="1.0"?>
+<configuration>
+  <system.webServer>
+    <handlers>
+      <remove name="WebDAV" />
+      <add name="tap" path="status.axd" verb="GET" type="Contoso.Web.Tap, Contoso.Web" />
+      <add name="php" path="*.php" verb="*" modules="FastCgiModule" scriptProcessor="C:\PHP\php-cgi.exe|-c C:\PHP\php.ini" resourceType="Either" />
+    </handlers>
+  </system.webServer>
+  <system.web>
+    <httpHandlers>
+      <add verb="*" path="*.report" type="Contoso.Reports.Handler" />
+    </httpHandlers>
+  </system.web>
+</configuration>
+"#;
+    let d = TempDir::new("t_iis_handlers");
+    write_at(&d, "C/inetpub/history/CFGHISTORY_0000000001/applicationHost.config", &iis_handlers_config(""), 1_700_000_000);
+    write_at(&d, "C/inetpub/history/CFGHISTORY_0000000002/applicationHost.config", &iis_handlers_config(PLANTED), 1_700_200_000);
+    write_at(&d, "C/Windows/System32/inetsrv/config/applicationHost.config", &iis_handlers_config(PLANTED), 1_700_300_000);
+    write_at(&d, "C/inetpub/wwwroot/web.config", SITE, 1_700_400_000);
+    diag::clear();
+    let mut set = HiveSet::empty();
+    let p = run_technique(TechniqueId::IisHandlers, &mut set, Some(&d.path));
+    // the line that only gives a path to native modules, and the <remove>, are not rows
+    assert_eq!(p.len(), 6, "{p:?}");
+    assert!(p.iter().all(|x| x.technique == "IIS Handler" && x.access_gained == "System"));
+    let row = |path: &str| p.iter().find(|x| x.path == path).unwrap_or_else(|| panic!("no row at {path}: {p:?}"));
+    // what was already in the oldest copy of the history has no date
+    let stock = row(r"handlers\PageHandlerFactory-Integrated-4.0 [path *.aspx, verb GET,HEAD,POST,DEBUG]");
+    assert_eq!((stock.value.as_str(), stock.timestamp.as_str()), ("System.Web.UI.PageHandlerFactory", ""));
+    let isapi = row(r"handlers\PageHandlerFactory-ISAPI-4.0_64bit [path *.aspx, verb GET,HEAD,POST,DEBUG]");
+    assert_eq!(isapi.value, r"%windir%\Microsoft.NET\Framework64\v4.0.30319\aspnet_isapi.dll");
+    // the planted one is dated by the first copy that has it
+    let planted = row(r"handlers\img [path *.png, verb *]");
+    assert_eq!((planted.value.as_str(), planted.timestamp.as_str()), ("System.Web.UI.PageHandlerFactory", "2023-11-17 05:46:40.000"));
+    // the handlers of a site are dated by its web.config
+    let tap = row(r"handlers\tap [path status.axd, verb GET]");
+    assert_eq!((tap.value.as_str(), tap.timestamp.as_str()), ("Contoso.Web.Tap, Contoso.Web", "2023-11-19 13:20:00.000"));
+    assert!(tap.origin.ends_with("web.config"));
+    // the arguments FastCGI writes after a bar are the arguments of the program
+    assert_eq!(row(r"handlers\php [path *.php, verb *]").value, r"C:\PHP\php-cgi.exe -c C:\PHP\php.ini");
+    // a handler of the classic pipeline has no name: its path names it
+    assert_eq!(row(r"httpHandlers\*.report [path *.report, verb *]").value, "Contoso.Reports.Handler");
+    assert!(!diag::has("ERR_WIN_IIS_CONFIG_PARSE"));
+    // the modules are another technique's rows
+    assert!(run_technique(TechniqueId::IisModules, &mut set, Some(&d.path)).is_empty());
+    // a configuration that is not XML is said, with its own code
+    let broken = TempDir::new("t_iis_handlers_broken");
+    write_at(&broken, "C/inetpub/wwwroot/web.config", "<configuration><handlers>", 1_700_000_000);
+    diag::clear();
+    assert!(run_technique(TechniqueId::IisHandlers, &mut set, Some(&broken.path)).is_empty());
+    assert!(diag::has("ERR_WIN_IIS_CONFIG_PARSE"));
+    assert!(run_technique(TechniqueId::IisHandlers, &mut set, None).is_empty());
+}
+
+/// A key of ASP.NET written in the configuration is a row that says which key
+/// and how long, and never the key itself.
+#[test]
+fn a_machine_key_written_in_the_configuration_is_said_without_the_key() {
+    const KEY: &str = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF";
+    let site = |element: &str| format!(r#"<?xml version="1.0"?><configuration><system.web>{element}</system.web></configuration>"#);
+    let d = TempDir::new("t_iis_key");
+    write_at(&d, "C/inetpub/wwwroot/web.config", &site(&format!(r#"<machineKey validationKey="{KEY}{KEY}" decryptionKey="{KEY}" validation="HMACSHA256" decryption="AES" />"#)), 1_700_400_000);
+    write_at(&d, "C/inetpub/wwwroot/shop/web.config", &site(&format!(r#"<machineKey validationKey="{KEY}" decryptionKey="AutoGenerate,IsolateApps" />"#)), 1_700_500_000);
+    // what ASP.NET does by itself, written down: not a row
+    write_at(&d, "C/inetpub/wwwroot/blog/web.config", &site(r#"<machineKey validationKey="AutoGenerate,IsolateApps" decryptionKey="AutoGenerate,IsolateApps" validation="SHA1" />"#), 1_700_600_000);
+    write_at(&d, "C/inetpub/wwwroot/plain/web.config", &site(""), 1_700_600_000);
+    diag::clear();
+    let mut set = HiveSet::empty();
+    let p = run_technique(TechniqueId::IisMachineKey, &mut set, Some(&d.path));
+    assert_eq!(p.len(), 2, "{p:?}");
+    assert!(p.iter().all(|x| x.technique == "IIS Machine Key" && x.path == "machineKey"));
+    let of = |folder: &str| p.iter().find(|x| x.origin.replace('\\', "/").ends_with(folder)).unwrap_or_else(|| panic!("no row of {folder}: {p:?}"));
+    let both = of("wwwroot/web.config");
+    assert_eq!(both.value, "machineKey: validationKey set by hand (128 characters), decryptionKey set by hand (64 characters), validation HMACSHA256, decryption AES");
+    assert_eq!(both.timestamp, "2023-11-19 13:20:00.000");
+    assert_eq!(of("shop/web.config").value, "machineKey: validationKey set by hand (64 characters), decryptionKey generated by ASP.NET");
+    // the key is in no column of any row
+    for x in &p {
+        assert!(!format!("{x:?}").contains(&KEY[..16]), "{x:?}");
+    }
+    assert!(!diag::has("ERR_WIN_IIS_CONFIG_PARSE"));
 }

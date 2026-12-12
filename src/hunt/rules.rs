@@ -223,6 +223,9 @@ const DISGUISE_EXT: &[&str] = &[".txt", ".dat", ".bin", ".tmp", ".log", ".jpg", 
 /// .NET are named with dots (`Ionic.Zip.dll`, `Aspose.Pdf.dll`, `System.Xml.dll`).
 const DOUBLE_EXT_LAST: &[&str] = &[".exe", ".scr", ".com", ".pif", ".bat", ".cmd", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".hta", ".ps1", ".lnk", ".msi"];
 
+/// File types a web server sends as they are: none of them is a page to run.
+const IIS_STATIC_EXT: &[&str] = &["jpg", "jpeg", "png", "gif", "bmp", "ico", "svg", "webp", "css", "js", "map", "txt", "log", "pdf", "woff", "woff2", "ttf", "eot", "zip"];
+
 /// Windows techniques that load a DLL into a privileged or ubiquitous process.
 const DLL_TECHNIQUES: &[&str] = &[
     "appinit_dlls",
@@ -1224,6 +1227,39 @@ static LATER: &[Rule] = &[
         check: |r| is_windows(r) && super::known_good::managed_iis_module(r) && !super::known_good::managed_iis_module_of_microsoft(r),
     },
     Rule {
+        id: "H1030",
+        attack: "T1505.004",
+        level: Level::Medium,
+        title: "IIS handler that is not of IIS or the .NET Framework",
+        // A handler is what answers the requests to a path. The ones ASP.NET registers
+        // are `System.*` types and its own ISAPI library; an application adds its own,
+        // and so does whoever wants a path that runs their code.
+        check: |r| is_windows(r) && r.technique == "iis_handler" && !super::known_good::iis_handler_of_microsoft(r),
+    },
+    Rule {
+        id: "H1031",
+        attack: "T1505.003",
+        level: Level::High,
+        title: "Static file type given to the page engine of ASP.NET",
+        // `*.png` answered by `System.Web.UI.PageHandlerFactory`: every image of the
+        // site is compiled and run as a page, so a web shell is any file that is uploaded.
+        check: |r| {
+            is_windows(r) && super::known_good::iis_handler_runs_pages(r) && {
+                let path = super::known_good::iis_handler_path(r);
+                path.rsplit_once('.').is_some_and(|(_, ext)| IIS_STATIC_EXT.contains(&ext))
+            }
+        },
+    },
+    Rule {
+        id: "H1032",
+        attack: "T1606",
+        level: Level::Low,
+        title: "Key of ASP.NET written in the configuration",
+        // Whoever reads the file can sign a ViewState the server trusts. Farms write
+        // the keys on purpose: it says where to look, not that something is wrong.
+        check: |r| is_windows(r) && r.technique == "iis_machine_key",
+    },
+    Rule {
         id: "H1020",
         attack: "T1218",
         level: Level::High,
@@ -2170,6 +2206,64 @@ mod tests {
         assert!(!service.contains(&"H1028") && !service.contains(&"H1029"), "{service:?}");
     }
 
+    /// A handler of IIS is judged by what it runs, and by the requests it is given.
+    #[test]
+    fn an_iis_handler_is_judged_by_what_it_runs_and_by_what_it_answers() {
+        const IIS: &str = "windows:persistence:iis_handler";
+        let at = |cmd: &str, place: &str| -> Vec<&'static str> {
+            let mut r = row(IIS, cmd);
+            r.location = format!(r"c\windows\system32\inetsrv\config\applicationhost.config:{place}").to_lowercase();
+            matching(&r).iter().map(|r| r.id).collect()
+        };
+        // what ASP.NET registers, on the paths it registers it for: nothing
+        for (cmd, place) in [
+            ("System.Web.UI.PageHandlerFactory", r"handlers\PageHandlerFactory-Integrated-4.0 [path *.aspx, verb GET,HEAD,POST,DEBUG]"),
+            ("System.Web.Handlers.TraceHandler", r"handlers\TraceHandler-Integrated [path trace.axd, verb GET,HEAD,POST,DEBUG]"),
+            ("System.ServiceModel.Activation.HttpHandler, System.ServiceModel.Activation, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35", r"handlers\svc-Integrated-4.0 [path *.svc, verb *]"),
+            (r"%windir%\Microsoft.NET\Framework64\v4.0.30319\aspnet_isapi.dll", r"handlers\PageHandlerFactory-ISAPI-4.0_64bit [path *.aspx, verb GET,HEAD,POST,DEBUG]"),
+            ("System.Web.StaticFileHandler", r"handlers\png [path *.png, verb *]"),
+        ] {
+            let hit = at(cmd, place);
+            assert!(!hit.iter().any(|id| ["H1030", "H1031", "H1008"].contains(id)), "{cmd} at {place}: {hit:?}");
+            let mut r = row(IIS, cmd);
+            r.location = place.to_lowercase();
+            assert!(super::super::known_good::stock_reason(&r).is_some(), "{cmd}");
+        }
+        // somebody's own type, or a program that is not the library of ASP.NET
+        for cmd in ["Contoso.Web.Tap, Contoso.Web", "Tap", r"C:\PHP\php-cgi.exe -c C:\PHP\php.ini", r"C:\ProgramData\iis\x.dll", r"C:\inetpub\temp\aspnet_isapi.dll"] {
+            let hit = at(cmd, r"handlers\x [path *.axd, verb *]");
+            assert!(hit.contains(&"H1030") && !hit.contains(&"H1031"), "{cmd}: {hit:?}");
+        }
+        // a file a server only sends, given to the engine that runs pages
+        for (cmd, place) in [
+            ("System.Web.UI.PageHandlerFactory", r"handlers\img [path *.png, verb *]"),
+            ("System.Web.UI.SimpleHandlerFactory", r"handlers\css [path *.css, verb GET, location Default Web Site/app]"),
+            (r"%windir%\Microsoft.NET\Framework64\v4.0.30319\aspnet_isapi.dll", r"handlers\txt [path notes.txt, verb *]"),
+        ] {
+            let hit = at(cmd, place);
+            assert!(hit.contains(&"H1031") && !hit.contains(&"H1030"), "{cmd} at {place}: {hit:?}");
+        }
+        assert_eq!((by_id("H1030").unwrap().level, by_id("H1030").unwrap().attack), (Level::Medium, "T1505.004"));
+        assert_eq!((by_id("H1031").unwrap().level, by_id("H1031").unwrap().attack), (Level::High, "T1505.003"));
+        // only rows of handlers
+        let module = ids("windows:persistence:iis_module", "Contoso.Web.Tap, Contoso.Web");
+        assert!(!module.contains(&"H1030") && !module.contains(&"H1031"), "{module:?}");
+    }
+
+    /// A key of ASP.NET in the configuration says where to look, and nothing else speaks of its text.
+    #[test]
+    fn a_machine_key_in_the_configuration_is_a_low_rule_and_no_other() {
+        const KEY: &str = "windows:persistence:iis_machine_key";
+        for said in [
+            "machineKey: validationKey set by hand (128 characters), decryptionKey set by hand (64 characters), validation HMACSHA256, decryption AES",
+            "machineKey: validationKey set by hand (64 characters), decryptionKey generated by ASP.NET",
+        ] {
+            assert_eq!(ids(KEY, said), vec!["H1032"], "{said}");
+        }
+        assert_eq!((by_id("H1032").unwrap().level, by_id("H1032").unwrap().attack), (Level::Low, "T1606"));
+        assert!(!ids("windows:persistence:iis_handler", "machineKey: validationKey set by hand (64 characters)").contains(&"H1032"));
+    }
+
     /// Every rule of the catalogue, the later ones too, has one id of its own.
     #[test]
     fn every_rule_of_the_catalogue_has_its_own_id() {
@@ -2181,6 +2275,6 @@ mod tests {
             assert!(r.attack.starts_with('T') && !r.title.is_empty(), "{}", r.id);
         }
         assert_eq!(every.len(), RULES.len() + LATER.len());
-        assert_eq!(every.iter().filter(|r| r.id.starts_with("H1")).map(|r| r.id).max(), Some("H1029"));
+        assert_eq!(every.iter().filter(|r| r.id.starts_with("H1")).map(|r| r.id).max(), Some("H1032"));
     }
 }

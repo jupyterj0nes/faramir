@@ -366,6 +366,16 @@ pub(super) const PLAIN: &[(&str, &str, &str)] = &[
         r#"After exploiting a web application, an attacker runs `appcmd install module /name:CacheX /image:C:\ProgramData\iis\cache64.dll`. From then on that DLL runs inside IIS and answers the requests that carry the attacker's password, with no web shell on disk."#,
     ),
     (
+        "IIS handler",
+        r#"IIS has a list of handlers: each says which requests it answers (a pattern such as `*.aspx`) and what runs for them, a .NET class or a program. The list is in `applicationHost.config`, and a site adds its own in its `web.config`. A handler runs only when a request matches its pattern."#,
+        r#"An attacker who can write in the folder of a site adds one line to its `web.config`: requests for `*.png` are answered by the page engine of ASP.NET. They upload `logo.png` with code inside and ask for it: the server runs it as a page."#,
+    ),
+    (
+        "IIS machine key",
+        r#"ASP.NET signs the ViewState and the login cookie with two keys. Normally the server generates them and they are not in any file. When they are written in `web.config`, anybody who reads that file can sign requests the server trusts. faramir says that a key is written there and how long it is, not the key."#,
+        r#"An attacker exploits a web application and reads its `web.config`, which has a `machineKey` with both keys. The server is patched the next day. The attacker signs a ViewState with the keys and sends it: the server accepts it and runs their code, with no login and no file left on disk."#,
+    ),
+    (
         "BITS transfer job",
         r#"BITS is the background transfer service used by Windows Update. A job can define a command to run when the transfer completes or fails, and jobs persist across reboots for up to 90 days."#,
         r#"An attacker creates a job that tries to download a file that does not exist and to run `C:\ProgramData\b.exe` on completion or error. The job retries for weeks and runs the program each time, surviving reboots."#,

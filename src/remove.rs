@@ -164,7 +164,7 @@ enum Kind {
 }
 
 /// Kinds faramir does not remove yet, and whose removal would not harm Windows.
-const HARMLESS_BUT_NOT_YET: [&str; 8] = ["iis_module", "browser_extension", "bits_job", "wmi_event_subscription", "office_add-in", "outlook_home_page_or_macro", "powershell_profile_script", "windows_terminal_startonuserlogin"];
+const HARMLESS_BUT_NOT_YET: [&str; 10] = ["iis_module", "iis_handler", "iis_machine_key", "browser_extension", "bits_job", "wmi_event_subscription", "office_add-in", "outlook_home_page_or_macro", "powershell_profile_script", "windows_terminal_startonuserlogin"];
 
 /// The kinds removed as a key or a value of the registry. Each has its places in [`places`].
 const REGISTRY_KINDS: [&str; 16] = [

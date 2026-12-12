@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.0 (not released)
+
+### IIS: handlers and the machine key
+
+- **A new technique, `get-iis-handlers`** (`windows:persistence:iis_handler`, T1505.004): the handlers of IIS that bring code of their own, read from `applicationHost.config` and from the `web.config` of each site, in the sections `handlers` and `httpHandlers`. A managed handler gives its .NET type; a CGI, FastCGI or ISAPI one its program or library (`scriptProcessor`). The row says the requests it answers (`handlers\img [path *.png, verb *]`). A handler runs only for the requests its path matches, where a module runs for all of them. Dated as the modules are: by the history IIS keeps for the server, by the file for a site.
+- **A new technique, `get-iis-machine-key`** (`windows:persistence:iis_machine_key`, T1606): a `machineKey` that writes a `validationKey` or a `decryptionKey` down. The row says which key is in the file and how long it is; the key is never copied to the timeline. It runs nothing by itself: whoever knows the keys can sign a ViewState the server accepts, after the server is patched too. A key that was read and not changed leaves nothing to find.
+- **Three rules.** `H1030`, medium: a handler that is not of IIS or the .NET Framework. `H1031`, high: a static file type (`*.png`, `*.css`, `*.txt`...) given to the page engine of ASP.NET, which makes any uploaded file run as a page. `H1032`, low: a key of ASP.NET written in the configuration. The handlers ASP.NET registers (`System.*` and `Microsoft.*` types, `aspnet_isapi.dll` in its folder) are habitual.
+- `--explain "IIS handler"` and `--explain "IIS machine key"` teach both. Neither is removed by `--live-remove` yet. 76 Windows techniques.
+
 ## 1.0.0 (2026-12-11)
 
 ### Removal

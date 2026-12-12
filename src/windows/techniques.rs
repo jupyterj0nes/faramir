@@ -406,6 +406,10 @@ pub enum TechniqueId {
     DiskCleanupHandlers,
     /// The modules IIS loads into its worker processes, read from `applicationHost.config`.
     IisModules,
+    /// The handlers of IIS that bring code of their own, read from `applicationHost.config` and each `web.config`.
+    IisHandlers,
+    /// The keys of ASP.NET written in the configuration of IIS (`machineKey`).
+    IisMachineKey,
     /// The jobs of the BITS queue, read from its files (see `windows::bits`).
     BitsJobs,
     /// Deleted keys/values recovered from free hive cells (see `windows::deleted`).
@@ -413,7 +417,7 @@ pub enum TechniqueId {
 }
 
 impl TechniqueId {
-    pub const ALL: [TechniqueId; 74] = [
+    pub const ALL: [TechniqueId; 76] = [
         TechniqueId::Run,
         TechniqueId::RunOnce,
         TechniqueId::RunEx,
@@ -486,6 +490,8 @@ impl TechniqueId {
         TechniqueId::MsdtcLibraries,
         TechniqueId::DiskCleanupHandlers,
         TechniqueId::IisModules,
+        TechniqueId::IisHandlers,
+        TechniqueId::IisMachineKey,
         TechniqueId::BitsJobs,
         TechniqueId::DeletedRegistry,
     ];
@@ -564,6 +570,8 @@ impl TechniqueId {
             TechniqueId::MsdtcLibraries => "MSDTC Oracle Library",
             TechniqueId::DiskCleanupHandlers => "Disk Cleanup Handler",
             TechniqueId::IisModules => "IIS Module",
+            TechniqueId::IisHandlers => "IIS Handler",
+            TechniqueId::IisMachineKey => "IIS Machine Key",
             TechniqueId::BitsJobs => "BITS Job",
             TechniqueId::DeletedRegistry => "Deleted Registry Persistence",
         }
@@ -644,6 +652,8 @@ impl TechniqueId {
             TechniqueId::MsdtcLibraries => MSDTC_ROOTS,
             TechniqueId::DiskCleanupHandlers => DISK_CLEANUP_ROOTS,
             TechniqueId::IisModules => &[],
+            TechniqueId::IisHandlers => &[],
+            TechniqueId::IisMachineKey => &[],
             TechniqueId::BitsJobs => &[],
             TechniqueId::DeletedRegistry => &[],
         }
@@ -2085,18 +2095,19 @@ fn child_named(dir: &Path, name: &str) -> Option<PathBuf> {
 
 /// The copies IIS keeps of its configuration (`inetpub\history\CFGHISTORY_<n>`,
 /// one each time the configuration changed, ten by default), oldest first, each
-/// with the modules it declares. They are looked for on the volume the
-/// configuration is on: `<volume>\Windows\System32\inetsrv\config`.
-fn iis_history_of(config: &Path) -> Vec<(PathBuf, Vec<IisModule>)> {
+/// with the entries `read` finds in it (its modules, its handlers). They are
+/// looked for on the volume the configuration is on:
+/// `<volume>\Windows\System32\inetsrv\config`.
+fn iis_history_of<T>(config: &Path, read: fn(&str) -> Result<Vec<T>, String>) -> Vec<(PathBuf, Vec<T>)> {
     let Some(history) = config.ancestors().nth(5).and_then(|volume| child_named(volume, "inetpub")).and_then(|p| child_named(&p, "history")) else { return Vec::new() };
-    let mut copies: Vec<(u64, PathBuf, Vec<IisModule>)> = Vec::new();
+    let mut copies: Vec<(u64, PathBuf, Vec<T>)> = Vec::new();
     for entry in std::fs::read_dir(&history).into_iter().flatten().flatten() {
         let folder = entry.file_name().to_string_lossy().to_uppercase();
         let Some(number) = folder.strip_prefix("CFGHISTORY_").and_then(|n| n.parse::<u64>().ok()) else { continue };
         let Some(file) = child_named(&entry.path(), IIS_CONFIG_FILE) else { continue };
         // (a copy that cannot be read says nothing: the others still do)
         let Ok(bytes) = std::fs::read(&file) else { continue };
-        if let Ok(modules) = iis_modules_of(&task_xml_text(&bytes)) {
+        if let Ok(modules) = read(&task_xml_text(&bytes)) {
             copies.push((number, file, modules));
         }
     }
@@ -2142,7 +2153,7 @@ pub fn get_iis_modules(config_files: &[PathBuf]) -> Vec<Persistence> {
             }
             continue;
         }
-        let history = iis_history_of(file);
+        let history = iis_history_of(file, iis_modules_of);
         for module in modules {
             let first = history.iter().position(|(_, had)| had.iter().any(|h| h.same(&module)));
             let when = match first {
@@ -2158,6 +2169,176 @@ pub fn get_iis_modules(config_files: &[PathBuf]) -> Vec<Persistence> {
         }
     }
     result
+}
+
+// ─── IIS handlers and the machine key ───────────────────────────────────────
+
+/// A handler of IIS: what answers the requests to a path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IisHandler {
+    /// `handlers` (the integrated pipeline) or `httpHandlers` (the classic one).
+    pub section: String,
+    pub name: String,
+    /// The requests it answers: `*.aspx`, `trace.axd`, `*`.
+    pub path: String,
+    pub verb: String,
+    /// What runs: the .NET type of a managed handler, or the program or the
+    /// library (`scriptProcessor`) of a CGI, FastCGI or ISAPI one.
+    pub runs: String,
+    /// The `location path` it is declared for; empty for the whole server or site.
+    pub location: String,
+}
+
+impl IisHandler {
+    /// Where the handler is declared inside the file, with the requests it answers.
+    pub fn place(&self) -> String {
+        let scope = if self.location.is_empty() { String::new() } else { format!(", location {}", self.location) };
+        format!("{}\\{} [path {}, verb {}{}]", self.section, self.name, self.path, self.verb, scope)
+    }
+
+    fn same(&self, other: &IisHandler) -> bool {
+        let eq = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        eq(&self.section, &other.section) && eq(&self.name, &other.name) && eq(&self.path, &other.path) && eq(&self.runs, &other.runs) && eq(&self.location, &other.location)
+    }
+}
+
+/// The `location path` an element of the configuration is declared for.
+fn iis_location_of(node: roxmltree::Node) -> String {
+    node.ancestors().find(|a| a.is_element() && a.tag_name().name() == "location").and_then(|a| a.attribute("path")).unwrap_or("").trim().to_string()
+}
+
+/// The handlers a configuration of IIS declares that bring code of their own:
+/// every `<add>` of `handlers` or `httpHandlers` with a `type` (a managed
+/// handler, a .NET class) or a `scriptProcessor` (the program of a CGI or
+/// FastCGI handler, the library of an ISAPI one). An `<add>` with neither only
+/// gives a path to a native module: it is not a row.
+pub fn iis_handlers_of(text: &str) -> Result<Vec<IisHandler>, String> {
+    let doc = roxmltree::Document::parse(text.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
+    let mut found = Vec::new();
+    for node in doc.descendants().filter(|n| n.is_element() && n.tag_name().name() == "add") {
+        let Some(parent) = node.parent().filter(|p| p.is_element()) else { continue };
+        let section = parent.tag_name().name();
+        if section != "handlers" && section != "httpHandlers" {
+            continue;
+        }
+        let written = |attribute: &str| node.attribute(attribute).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+        // (FastCGI writes the arguments of the program after a bar: `php-cgi.exe|-c php.ini`)
+        let Some(runs) = written("type").or_else(|| written("scriptProcessor").map(|p| p.replacen('|', " ", 1))) else { continue };
+        let path = written("path").unwrap_or_default();
+        found.push(IisHandler {
+            section: section.to_string(),
+            name: written("name").unwrap_or_else(|| path.clone()),
+            path,
+            verb: written("verb").unwrap_or_default(),
+            runs,
+            location: iis_location_of(node),
+        });
+    }
+    Ok(found)
+}
+
+/// The keys of ASP.NET a configuration writes down (`machineKey`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IisMachineKey {
+    /// How many characters the validation key written in the file has; 0 when ASP.NET generates it.
+    pub validation: usize,
+    /// The same, for the decryption key.
+    pub decryption: usize,
+    /// The `validation` and `decryption` algorithms, as written.
+    pub algorithms: String,
+    pub location: String,
+}
+
+impl IisMachineKey {
+    pub fn place(&self) -> String {
+        if self.location.is_empty() { "machineKey".to_string() } else { format!("machineKey (location {})", self.location) }
+    }
+
+    /// What the row says: which keys are in the file and how long they are, never the keys.
+    pub fn said(&self) -> String {
+        let key = |name: &str, length: usize| if length == 0 { format!("{name} generated by ASP.NET") } else { format!("{name} set by hand ({length} characters)") };
+        let algorithms = if self.algorithms.is_empty() { String::new() } else { format!(", {}", self.algorithms) };
+        format!("machineKey: {}, {}{}", key("validationKey", self.validation), key("decryptionKey", self.decryption), algorithms)
+    }
+
+    fn same(&self, other: &IisMachineKey) -> bool {
+        self == other
+    }
+}
+
+/// The `machineKey` elements of a configuration that write a key down. One
+/// whose two keys are `AutoGenerate` (what ASP.NET does with no element at
+/// all) is not a row.
+pub fn iis_machine_keys_of(text: &str) -> Result<Vec<IisMachineKey>, String> {
+    let doc = roxmltree::Document::parse(text.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
+    let mut found = Vec::new();
+    for node in doc.descendants().filter(|n| n.is_element() && n.tag_name().name() == "machineKey") {
+        let by_hand = |attribute: &str| node.attribute(attribute).map(str::trim).filter(|v| !v.is_empty() && !v.to_ascii_lowercase().starts_with("autogenerate")).map(|v| v.chars().count()).unwrap_or(0);
+        let (validation, decryption) = (by_hand("validationKey"), by_hand("decryptionKey"));
+        if validation == 0 && decryption == 0 {
+            continue;
+        }
+        let algorithms: Vec<String> = ["validation", "decryption"].iter().filter_map(|a| node.attribute(*a).map(str::trim).filter(|v| !v.is_empty()).map(|v| format!("{a} {v}"))).collect();
+        found.push(IisMachineKey { validation, decryption, algorithms: algorithms.join(", "), location: iis_location_of(node) });
+    }
+    Ok(found)
+}
+
+/// The rows of one kind of entry of the configuration of IIS, dated as the
+/// modules are: an entry of `applicationHost.config` by the first copy of the
+/// history that has it, one of a `web.config` by the file.
+fn iis_rows<T>(config_files: &[PathBuf], technique: &str, read: fn(&str) -> Result<Vec<T>, String>, same: fn(&T, &T) -> bool, row: fn(&T) -> (String, String)) -> Vec<Persistence> {
+    let mut result = Vec::new();
+    for file in config_files {
+        if file.metadata().map(|m| m.len() > 64 << 20).unwrap_or(true) {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(file) else { continue };
+        let entries = match read(&task_xml_text(&bytes)) {
+            Ok(e) => e,
+            Err(e) => {
+                diag::record(FaramirError::IisConfigParseError(format!("{}: {e}", file.display())));
+                continue;
+            }
+        };
+        if entries.is_empty() {
+            continue;
+        }
+        let of_a_site = file.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(IIS_SITE_CONFIG_FILE));
+        let history = if of_a_site { Vec::new() } else { iis_history_of(file, read) };
+        for entry in &entries {
+            let when = if of_a_site {
+                file_mtime_string(file, false)
+            } else {
+                match history.iter().position(|(_, had)| had.iter().any(|h| same(h, entry))) {
+                    _ if history.is_empty() => String::new(),
+                    Some(0) => String::new(),
+                    Some(i) => file_mtime_string(&history[i].0, false),
+                    None => file_mtime_string(file, false),
+                }
+            };
+            let (place, value) = row(entry);
+            out!("\t{place}: {value}");
+            let mut p = persist(when, technique, place, value, "System");
+            p.origin = file.to_string_lossy().to_string();
+            result.push(p);
+        }
+    }
+    result
+}
+
+/// The handlers of IIS that bring code of their own, of the server
+/// (`applicationHost.config`) and of each site (`web.config`).
+pub fn get_iis_handlers(config_files: &[PathBuf]) -> Vec<Persistence> {
+    out!("+ Checking the handlers IIS answers requests with (applicationHost.config, web.config).");
+    iis_rows(config_files, TechniqueId::IisHandlers.label(), iis_handlers_of, IisHandler::same, |h| (h.place(), h.runs.clone()))
+}
+
+/// The keys of ASP.NET written in the configuration. The row says which keys
+/// are in the file and how long they are: the keys themselves are never copied.
+pub fn get_iis_machine_keys(config_files: &[PathBuf]) -> Vec<Persistence> {
+    out!("+ Checking for keys of ASP.NET written in the configuration (machineKey).");
+    iis_rows(config_files, TechniqueId::IisMachineKey.label(), iis_machine_keys_of, IisMachineKey::same, |k| (k.place(), k.said()))
 }
 
 /// Is this the `web.config` of a site: under a folder `inetpub`, at most
@@ -2339,6 +2520,14 @@ pub fn run_technique(id: TechniqueId, set: &mut HiveSet, source: Option<&Path>) 
         TechniqueId::IisModules => {
             let files = source.map(get_iis_config_files).unwrap_or_default();
             get_iis_modules(&files)
+        }
+        TechniqueId::IisHandlers => {
+            let files = source.map(get_iis_config_files).unwrap_or_default();
+            get_iis_handlers(&files)
+        }
+        TechniqueId::IisMachineKey => {
+            let files = source.map(get_iis_config_files).unwrap_or_default();
+            get_iis_machine_keys(&files)
         }
         TechniqueId::BitsJobs => super::bits::get_bits_jobs(source),
         TechniqueId::DeletedRegistry => super::deleted::scan_set(set),

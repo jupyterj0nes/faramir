@@ -1194,6 +1194,38 @@ pub fn managed_iis_module_of_microsoft(row: &Row) -> bool {
     managed_iis_module(row) && ["system.web.", "system.servicemodel.", "microsoft."].iter().any(|ns| row.command_lower.trim_start().starts_with(ns))
 }
 
+/// A handler of IIS that names a .NET type, not a program or a library.
+pub fn managed_iis_handler(row: &Row) -> bool {
+    row.technique == "iis_handler" && !row.command_lower.trim().is_empty() && !row.command_lower.contains('\\') && ![".dll", ".exe"].contains(&row.image_ext.as_str())
+}
+
+/// A handler of IIS that is the .NET Framework's or Microsoft's: a managed
+/// type of `System.*` or `Microsoft.*`, or the ISAPI library of ASP.NET in
+/// its folder under Windows.
+pub fn iis_handler_of_microsoft(row: &Row) -> bool {
+    if row.technique != "iis_handler" {
+        return false;
+    }
+    if managed_iis_handler(row) {
+        return ["system.", "microsoft."].iter().any(|ns| row.command_lower.trim_start().starts_with(ns));
+    }
+    row.image_name == "aspnet_isapi.dll" && matches!(row.family, DirFamily::WindowsDir | DirFamily::System32 | DirFamily::SysWow64)
+}
+
+/// The requests a handler of IIS answers, as its row says them (`[path *.png, verb *]`), lowercase.
+pub fn iis_handler_path(row: &Row) -> &str {
+    let Some(at) = row.location.rfind("[path ") else { return "" };
+    let rest = &row.location[at + 6..];
+    rest[..rest.find([',', ']']).unwrap_or(rest.len())].trim()
+}
+
+/// The engine of ASP.NET that runs a file as a page, a handler or a web service.
+pub fn iis_handler_runs_pages(row: &Row) -> bool {
+    row.technique == "iis_handler"
+        && (["system.web.ui.pagehandlerfactory", "system.web.ui.simplehandlerfactory", "system.web.services.protocols.webservicehandlerfactory", "system.web.script.services.scripthandlerfactory"].iter().any(|t| row.command_lower.trim_start().starts_with(t))
+            || row.image_name == "aspnet_isapi.dll")
+}
+
 /// What OneDrive leaves in RunOnce after it updates itself, on Windows 10 and 11:
 /// `cmd.exe /q /c del /q "<profile>\AppData\Local\Microsoft\OneDrive\Update\OneDriveSetup.exe"`
 /// (or `StandaloneUpdater`). It deletes its own installer and nothing else.
@@ -1215,7 +1247,7 @@ pub fn stock_reason(row: &Row) -> Option<&'static str> {
             if per_user_service_instance(row) {
                 return Some(PER_USER_SERVICE);
             }
-            if managed_iis_module_of_the_framework(row) || onedrive_cleanup_after_an_update(row) {
+            if managed_iis_module_of_the_framework(row) || iis_handler_of_microsoft(row) || onedrive_cleanup_after_an_update(row) {
                 return Some("stock Windows entry");
             }
             let mut by_folder = false;
