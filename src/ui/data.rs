@@ -68,6 +68,26 @@ pub struct Row {
     /// The file the row was read from, when several timelines are open
     /// without a case ([`Timeline::load_many`]): its place among them.
     pub file: u16,
+    /// On how many hosts of the timeline the same entry is: the same technique
+    /// running the same thing, by the identity the hunt compares hosts with.
+    /// Worked out when the timeline is read; no column of the file holds it.
+    pub on_hosts: u16,
+}
+
+/// What makes two rows the same entry on two hosts: the identity the hunt
+/// counts hosts by (`fleet: on 3 of 40 hosts`).
+fn entry_key(r: &Row) -> String {
+    let e = crate::event::Event {
+        computer: r.cols[col::HOST].clone(),
+        artifact: r.cols[col::ARTIFACT].clone(),
+        target_username: r.cols[col::TARGET_USER].clone(),
+        subject_username: r.cols[col::USER].clone(),
+        processname: r.cols[col::PROCESS].clone(),
+        commandline: Some(r.cols[col::COMMAND].clone()),
+        source_file: r.cols[col::SOURCE].clone(),
+        ..Default::default()
+    };
+    crate::hunt::normalize::normalize(0, &e).canon
 }
 
 /// The columns a search looks in.
@@ -142,7 +162,7 @@ impl Row {
             .and_then(|s| chrono::DateTime::from_timestamp(s, 0))
             .map(|d| (d.weekday().num_days_from_monday() * 24 + d.hour()) as u8)
             .unwrap_or(255);
-        Row { cols, time, hunt, score, os, technique, host_id: 0, technique_id: 0, week_hour, file: 0 }
+        Row { cols, time, hunt, score, os, technique, host_id: 0, technique_id: 0, week_hour, file: 0, on_hosts: 0 }
     }
 
     /// When the row was written, as the window writes it: its first `chars`
@@ -260,6 +280,21 @@ impl Timeline {
             for r in rows.iter_mut() {
                 r.host_id = host_ids.get(r.cols[col::HOST].as_str()).copied().unwrap_or(0);
                 r.technique_id = technique_ids.get(r.technique.as_str()).copied().unwrap_or(0);
+            }
+        }
+        // on how many hosts each entry is
+        {
+            use rayon::prelude::*;
+            let keys: Vec<String> = rows.par_iter().map(entry_key).collect();
+            let mut on: std::collections::HashMap<&str, Vec<u32>> = std::collections::HashMap::new();
+            for (r, key) in rows.iter().zip(&keys) {
+                let hosts = on.entry(key.as_str()).or_default();
+                if !hosts.contains(&r.host_id) {
+                    hosts.push(r.host_id);
+                }
+            }
+            for (r, key) in rows.iter_mut().zip(&keys) {
+                r.on_hosts = on.get(key.as_str()).map(|h| h.len()).unwrap_or(1).min(u16::MAX as usize) as u16;
             }
         }
         let times: Vec<i64> = rows.iter().filter_map(|r| r.time).collect();
@@ -400,6 +435,8 @@ pub struct Filter {
     pub score: Option<(u8, u8)>,
     /// Written on this day of the week (Monday is 0) at this hour (UTC).
     pub hour: Option<(u8, u8)>,
+    /// The entry is on this many hosts of the case, lowest and highest.
+    pub hosts: Option<(u16, u16)>,
     /// Hosts and techniques left out.
     pub without_hosts: Vec<String>,
     pub without_techniques: Vec<String>,
@@ -447,7 +484,7 @@ pub const TEXT_COLUMNS: [(&str, &[usize]); 11] = [
 pub const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 /// What `--ui-filter` takes, said when it is given something else.
-pub const FILTER_PARTS: &str = "host=NAME, technique=NAME, found=STATE (live, deleted, carved…), user=NAME, system=windows|linux, hunt=significant|candidate|habitual|baseline|not-evaluated, score=N or score=N-M, hour=DAY,HOUR (hour=sat,03), contains=COLUMN:TEXT and not-contains=COLUMN:TEXT (COLUMN: command, host, technique, user, process, source, state, why, verdict, notes, time), from=DATE, to=DATE (2026-10-26 or \"2026-10-26 14:00:00\", UTC), not-host=NAME, not-technique=NAME, marked, gone";
+pub const FILTER_PARTS: &str = "host=NAME, technique=NAME, found=STATE (live, deleted, carved…), user=NAME, system=windows|linux, hunt=significant|candidate|habitual|baseline|not-evaluated, score=N or score=N-M, hosts=N, hosts=N-M or hosts=N+ (the entry is on that many hosts of the case), hour=DAY,HOUR (hour=sat,03), contains=COLUMN:TEXT and not-contains=COLUMN:TEXT (COLUMN: command, host, technique, user, process, source, state, why, verdict, notes, time), from=DATE, to=DATE (2026-10-26 or \"2026-10-26 14:00:00\", UTC), not-host=NAME, not-technique=NAME, marked, gone";
 
 impl Filter {
     pub fn is_empty(&self) -> bool {
@@ -508,6 +545,16 @@ impl Filter {
                     _ => return refuse("a score is a number from 0 to 100, or two of them as `40-60`"),
                 }
             }
+            "hosts" => {
+                let (lo, hi) = match value.strip_suffix('+') {
+                    Some(lo) => (lo, "65535"),
+                    None => value.split_once('-').unwrap_or((value, value)),
+                };
+                match (lo.trim().parse::<u16>(), hi.trim().parse::<u16>()) {
+                    (Ok(lo), Ok(hi)) if lo >= 1 && lo <= hi => self.hosts = Some((lo, hi)),
+                    _ => return refuse("a number of hosts is `1`, two of them as `2-5`, or `3+` for that many or more"),
+                }
+            }
             "hour" => {
                 let Some((day, hour)) = value.split_once(',') else { return refuse("an hour is a day of the week and an hour, as `sat,03`") };
                 let day = day.trim().to_ascii_lowercase();
@@ -548,6 +595,25 @@ impl Filter {
     /// The score asked for, as the window writes it: `score 40+`, `score 40 to 60`.
     pub fn score_said(&self) -> Option<String> {
         self.score.map(|(lo, hi)| if hi >= 100 { format!("score {lo}+") } else { format!("score {lo} to {hi}") })
+    }
+
+    /// The number of hosts asked for, as the window writes it: `on 1 host only`, `on 2 to 5 hosts`, `on 3 hosts or more`.
+    pub fn hosts_said(&self) -> Option<String> {
+        self.hosts.map(|(lo, hi)| match (lo, hi) {
+            (1, 1) => "on 1 host only".to_string(),
+            (lo, hi) if lo == hi => format!("on {lo} hosts"),
+            (lo, u16::MAX) => format!("on {lo} hosts or more"),
+            (lo, hi) => format!("on {lo} to {hi} hosts"),
+        })
+    }
+
+    /// The number of hosts asked for, as `--filter` takes it: `hosts=1`, `hosts=2-5`, `hosts=3+`.
+    pub fn hosts_part(&self) -> Option<String> {
+        self.hosts.map(|(lo, hi)| match (lo, hi) {
+            (lo, hi) if lo == hi => format!("hosts={lo}"),
+            (lo, u16::MAX) => format!("hosts={lo}+"),
+            (lo, hi) => format!("hosts={lo}-{hi}"),
+        })
     }
 
     /// The day and hour asked for: `Sat 03:00 UTC`.
@@ -607,6 +673,9 @@ impl Filter {
             return false;
         }
         if self.hour.is_some_and(|(d, h)| r.week_hour as u32 != d as u32 * 24 + h as u32) {
+            return false;
+        }
+        if self.hosts.is_some_and(|(lo, hi)| r.on_hosts < lo || r.on_hosts > hi) {
             return false;
         }
         words.iter().all(|w| SEARCHED.iter().any(|&c| holds(&r.cols[c], w)))
@@ -896,6 +965,33 @@ mod tests {
         assert_eq!(left, all - count(&Filter { host: Some(host), ..Default::default() }));
     }
 
+    /// On how many hosts an entry is: counted when the rows are read, asked for in the filter.
+    #[test]
+    fn the_hosts_an_entry_is_on_are_counted_and_asked_for() {
+        const RUN: &str = "windows:persistence:registry_run_key";
+        let mut rows = Vec::new();
+        for host in ["WEB01", "WEB02", "WEB03"] {
+            rows.push(Row::from_fields("2026-10-20 10:00:00", host, RUN, r"C:\Program Files\Vendor\agent.exe", "habitual", "0"));
+        }
+        // (the same entry twice on one host is one host)
+        rows.push(Row::from_fields("2026-10-21 10:00:00", "WEB01", RUN, r"C:\Program Files\Vendor\agent.exe", "habitual", "0"));
+        rows.push(Row::from_fields("2026-10-22 10:00:00", "WEB02", RUN, r"C:\ProgramData\x\tap.exe", "candidate", "40"));
+        // (the same command under another technique is another entry)
+        rows.push(Row::from_fields("2026-10-22 10:00:00", "WEB03", "windows:persistence:windows_service", r"C:\ProgramData\x\tap.exe", "candidate", "40"));
+        let t = Timeline::from_rows(rows);
+        assert_eq!(t.rows.iter().map(|r| r.on_hosts).collect::<Vec<_>>(), [3, 3, 3, 3, 1, 1]);
+        let asked = |part: &str| {
+            let mut f = Filter::default();
+            f.set(part).unwrap();
+            (f.apply(&t).len(), f.hosts_said().unwrap(), f.hosts_part().unwrap())
+        };
+        assert_eq!(asked("hosts=1"), (2, "on 1 host only".to_string(), "hosts=1".to_string()));
+        assert_eq!(asked("hosts=2-3"), (4, "on 2 to 3 hosts".to_string(), "hosts=2-3".to_string()));
+        assert_eq!(asked("hosts=3+"), (4, "on 3 hosts or more".to_string(), "hosts=3+".to_string()));
+        assert_eq!(asked("hosts=3"), (4, "on 3 hosts".to_string(), "hosts=3".to_string()));
+        assert_eq!(asked("hosts=4+").0, 0);
+    }
+
     #[test]
     fn a_word_is_found_whatever_the_case_of_the_row() {
         assert!(holds(r"C:\Windows\Temp\SVC0492.EXE -k Group", "svc0492.exe"));
@@ -1070,7 +1166,7 @@ mod tests {
         assert_eq!((f.score, f.to, f.states[2], f.hour), (Some((20, 39)), parse_time("2026-10-26 23:59:59"), true, Some((0, 10))));
         assert_eq!((f.score_said().unwrap(), f.hour_said().unwrap()), ("score 20 to 39".to_string(), "Mon 10:00 UTC".to_string()));
         assert_eq!(Filter { score: Some((40, 100)), ..Default::default() }.score_said().unwrap(), "score 40+");
-        for bad in ["colour=red", "host=", "host", "score=high", "score=60-40", "score=0-101", "hour=03", "hour=sa,03", "hour=sat,24", "system=amiga", "hunt=odd", "from=yesterday", "marked=yes", "not-host="] {
+        for bad in ["hosts=0", "hosts=many", "hosts=5-2", "hosts=", "colour=red", "host=", "host", "score=high", "score=60-40", "score=0-101", "hour=03", "hour=sa,03", "hour=sat,24", "system=amiga", "hunt=odd", "from=yesterday", "marked=yes", "not-host="] {
             let mut f = Filter::default();
             let said = f.set(bad).expect_err(bad);
             assert!(said.starts_with(&format!("--ui-filter {bad}: ")) && said.contains("It takes host=NAME"), "{said}");

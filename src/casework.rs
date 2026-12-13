@@ -149,6 +149,9 @@ pub fn filter_parts(f: &Filter) -> Vec<String> {
     if let Some((lo, hi)) = f.score {
         parts.push(if hi >= 100 { format!("score={lo}") } else { format!("score={lo}-{hi}") });
     }
+    if let Some(part) = f.hosts_part() {
+        parts.push(part);
+    }
     if let Some((d, h)) = f.hour {
         parts.push(format!("hour={},{h:02}", rows::DAYS[(d as usize).min(6)].to_ascii_lowercase()));
     }

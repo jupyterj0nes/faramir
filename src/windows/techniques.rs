@@ -2041,21 +2041,25 @@ pub struct IisModule {
     pub runs: String,
     /// The `location path` a managed module is declared for; empty for the whole server.
     pub location: String,
+    /// Declared for the classic pipeline (`system.web\httpModules`), which runs it
+    /// in the application pools that are not in integrated mode.
+    pub classic: bool,
 }
 
 impl IisModule {
     /// Where the module is declared inside the file.
     pub fn place(&self) -> String {
+        let section = if self.classic { "httpModules" } else { "modules" };
         match (self.native, self.location.is_empty()) {
             (true, _) => format!("globalModules\\{}", self.name),
-            (false, true) => format!("modules\\{}", self.name),
-            (false, false) => format!("modules\\{} (location {})", self.name, self.location),
+            (false, true) => format!("{section}\\{}", self.name),
+            (false, false) => format!("{section}\\{} (location {})", self.name, self.location),
         }
     }
 
     /// The same module: its kind, its name, what it loads and where it is declared.
     fn same(&self, other: &IisModule) -> bool {
-        self.native == other.native && self.name.eq_ignore_ascii_case(&other.name) && self.runs.eq_ignore_ascii_case(&other.runs) && self.location.eq_ignore_ascii_case(&other.location)
+        self.native == other.native && self.classic == other.classic && self.name.eq_ignore_ascii_case(&other.name) && self.runs.eq_ignore_ascii_case(&other.runs) && self.location.eq_ignore_ascii_case(&other.location)
     }
 }
 
@@ -2073,13 +2077,14 @@ pub fn iis_modules_of(text: &str) -> Result<Vec<IisModule>, String> {
         match parent.tag_name().name() {
             "globalModules" => {
                 if let Some(image) = written("image") {
-                    found.push(IisModule { native: true, name, runs: image, location: String::new() });
+                    found.push(IisModule { native: true, name, runs: image, location: String::new(), classic: false });
                 }
             }
-            "modules" => {
+            // (`modules` is the integrated pipeline; `httpModules`, of `system.web`, the classic one)
+            section @ ("modules" | "httpModules") => {
                 if let Some(class) = written("type") {
                     let location = node.ancestors().find(|a| a.is_element() && a.tag_name().name() == "location").and_then(|a| a.attribute("path")).unwrap_or("").trim().to_string();
-                    found.push(IisModule { native: false, name, runs: class, location });
+                    found.push(IisModule { native: false, name, runs: class, location, classic: section == "httpModules" });
                 }
             }
             _ => {}

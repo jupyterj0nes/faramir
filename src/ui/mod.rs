@@ -1438,6 +1438,7 @@ impl App {
                     }
                     charts::Pick::Score(lo, hi) => self.filter.score = if self.filter.score == Some((lo, hi)) { None } else { Some((lo, hi)) },
                     charts::Pick::Hour(d, h) => self.filter.hour = if self.filter.hour == Some((d, h)) { None } else { Some((d, h)) },
+                    charts::Pick::Hosts(lo, hi) => self.filter.hosts = if self.filter.hosts == Some((lo, hi)) { None } else { Some((lo, hi)) },
                     charts::Pick::Found(s) => self.filter.found = if self.filter.found.as_ref() == Some(&s) { None } else { Some(s) },
                     charts::Pick::User(u) => self.filter.user = if self.filter.user.as_ref() == Some(&u) { None } else { Some(u) },
                     charts::Pick::System(s) => self.filter.system = if self.filter.system.as_ref() == Some(&s) { None } else { Some(s) },

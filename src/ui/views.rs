@@ -771,6 +771,7 @@ fn narrowed(app: &App) -> bool {
         || f.user.is_some()
         || f.system.is_some()
         || f.score.is_some()
+        || f.hosts.is_some()
         || f.hour.is_some()
         || !f.holds.is_empty()
 }
@@ -828,6 +829,11 @@ fn narrowing_chips(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
     if let (Some(said), Some((lo, hi))) = (app.filter.score_said(), app.filter.score) {
         if chip(ui, &format!("{said}  ×"), true, theme::EMBER) {
             actions.push(Action::Pick(Pick::Score(lo, hi)));
+        }
+    }
+    if let (Some(said), Some((lo, hi))) = (app.filter.hosts_said(), app.filter.hosts) {
+        if chip(ui, &format!("{said}  ×"), true, theme::SILVER) {
+            actions.push(Action::Pick(Pick::Hosts(lo, hi)));
         }
     }
     if let (Some(said), Some((d, h))) = (app.filter.hour_said(), app.filter.hour) {
@@ -976,6 +982,27 @@ fn score_menu(app: &App, ui: &mut Ui, actions: &mut Vec<Action>) {
     }
 }
 
+/// On how many hosts of the case an entry is: what one machine alone has, what a few have, what most have.
+fn hosts_menu(app: &App, ui: &mut Ui, actions: &mut Vec<Action>) {
+    ui.set_min_width(190.0);
+    let all = app.timeline.hosts.len().min(u16::MAX as usize) as u16;
+    let mut offered: Vec<(u16, u16, String)> = vec![(1, 1, "On 1 host only".to_string())];
+    if all > 3 {
+        offered.push((2, 3, "On 2 or 3 hosts".to_string()));
+        offered.push((4, u16::MAX, "On 4 hosts or more".to_string()));
+    } else {
+        offered.push((2, u16::MAX, "On 2 hosts or more".to_string()));
+    }
+    offered.push((all, all, format!("On all {all} hosts")));
+    for (lo, hi, said) in offered {
+        let n = app.timeline.rows.iter().filter(|r| r.on_hosts >= lo && r.on_hosts <= hi).count();
+        if ui.selectable_label(app.filter.hosts == Some((lo, hi)), format!("{said}  ({n})")).on_hover_text("Show only the rows of the entries that are on that many hosts of the case. The same entry is the same technique running the same thing, as the hunt compares hosts. With servers built alike, what only one of them has is what to read first. Click again to undo.").clicked() {
+            actions.push(Action::Pick(Pick::Hosts(lo, hi)));
+            ui.close();
+        }
+    }
+}
+
 /// Every part the rows can be narrowed by, in one menu: what the charts and
 /// the headers of the table do with a click, where it is looked for first.
 fn filter_menu(app: &App, typed: &mut String, ui: &mut Ui, actions: &mut Vec<Action>) {
@@ -987,6 +1014,9 @@ fn filter_menu(app: &App, typed: &mut String, ui: &mut Ui, actions: &mut Vec<Act
         ui.menu_button(format!("A technique  ({})", t.techniques.len()), |ui| values_menu(ui, &t.techniques, f.technique.as_deref(), Pick::Technique, actions)).response.on_hover_text("Show only the rows of one persistence technique.");
         ui.menu_button("What the hunt says", |ui| hunt_menu(app, ui, actions)).response.on_hover_text("Show only the rows of one hunt state: significant, candidate, habitual, baseline or not evaluated.");
         ui.menu_button("A score", |ui| score_menu(app, ui, actions)).response.on_hover_text("Show only the rows with at least a given score.");
+        if t.hosts.len() > 1 {
+            ui.menu_button("On how many hosts", |ui| hosts_menu(app, ui, actions)).response.on_hover_text("Show only the entries one host alone has, or the ones several hosts share.");
+        }
         ui.menu_button("How it was found  (live, deleted…)", |ui| values_menu(ui, &t.found, f.found.as_deref(), Pick::Found, actions)).response.on_hover_text("Show only the rows of one value of the state column: live, deleted, carved.");
         ui.menu_button(format!("A user  ({})", t.users.len()), |ui| values_menu(ui, &t.users, f.user.as_deref(), Pick::User, actions)).response.on_hover_text("Show only the rows of one account.");
         if t.systems.len() > 1 {
@@ -1569,9 +1599,11 @@ fn detail(app: &mut App, ui: &mut Ui, row: u32, actions: &mut Vec<Action>) {
             egui::ScrollArea::vertical().id_salt("detail_fields").auto_shrink([false, false]).show(ui, |ui| {
                 ui.style_mut().interaction.selectable_labels = true;
                 ui.spacing_mut().item_spacing.y = 5.0;
+                let on_hosts = if app.timeline.hosts.len() > 1 { format!("this entry is on {} of the {} hosts of the case", r.on_hosts, app.timeline.hosts.len()) } else { String::new() };
                 for (name, value, mono) in [
                     ("command", r.cols[col::COMMAND].as_str(), true),
                     ("why", r.cols[col::WHY].as_str(), false),
+                    ("hosts", on_hosts.as_str(), false),
                     ("source", r.cols[col::SOURCE].as_str(), true),
                     ("process", r.cols[col::PROCESS].as_str(), true),
                     ("time", r.when(usize::MAX), true),
@@ -1586,6 +1618,7 @@ fn detail(app: &mut App, ui: &mut Ui, row: u32, actions: &mut Vec<Action>) {
                         "why" => "What the hunt said of this row: each rule that fired and what the statistical test gave. A rule that fired is in amber. \"Why this score?\" shows the points of each.",
                         "source" => "Where the entry was read from: the file, registry key or record that holds it.",
                         "process" => "What the timeline has in its process column for this entry.",
+                        "hosts" => "On how many hosts of the case the same entry is: the same technique running the same thing. Counted over the rows of the case as they are now; Filter, On how many hosts, narrows by it.",
                         "time" => "The time the evidence gives for this entry, in UTC.",
                         "user" => "The account the entry runs as, or the account that owns it.",
                         _ => "The kind of entry as the timeline names it: system, category and technique.",

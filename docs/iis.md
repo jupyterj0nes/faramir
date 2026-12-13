@@ -8,7 +8,7 @@ IIS decides what code runs for a request from its configuration. Whoever can wri
 
 | What | Option | Row | What it means |
 |---|---|---|---|
-| Modules | `get-iis-modules` | `windows:persistence:iis_module` | A DLL or a .NET class IIS loads into every worker process. It sees every request of every site. |
+| Modules | `get-iis-modules` | `windows:persistence:iis_module` | A DLL or a .NET class IIS loads into every worker process. It sees every request of every site. Native ones (`globalModules`), managed ones of the integrated pipeline (`modules`) and of the classic one (`httpModules`). |
 | Handlers | `get-iis-handlers` | `windows:persistence:iis_handler` | The code that answers the requests for one path or file type (`*.aspx`, `trace.axd`). The row says both: `*.png -> System.Web.UI.PageHandlerFactory` is "requests for `.png` files are run by the page engine". |
 | Machine key | `get-iis-machine-key` | `windows:persistence:iis_machine_key` | The keys ASP.NET signs and encrypts ViewState and cookies with, when they are written by hand in the configuration. Whoever knows them can forge a ViewState the server will run. faramir says that the key is set, how long it is and with which algorithms. It never copies the key. |
 
@@ -103,7 +103,11 @@ faramir --case D:\cases\iis --rows --filter host=WEB01 --search inetpub
 
 In the window: **Timeline** has every row by time, with the flagged ones marked; **Chronicle** has one lane per server over time, so the same change made on five servers the same night is five marks in a column; **Explorer** opens a server into one tile per technique; **Overview** lists the rows to read first.
 
-For each flagged row, `hunt_why` says which rule matched and whether the row was written before or after the baseline. For a row the test looked at it also says on how many hosts of the case the same entry is (`fleet: on 1 of 12 hosts`). With servers built from the same image, an entry that is on one of them and on none of the others is the one to open first.
+For each flagged row, `hunt_why` says which rule matched and whether the row was written before or after the baseline. For a row the test looked at it also says on how many hosts of the case the same entry is (`fleet: on 1 of 12 hosts`). With servers built from the same image, an entry that is on one of them and on none of the others is the one to open first. `--filter hosts=1` (in the window: **Filter**, *On how many hosts*) keeps only those, whatever the hunt said of them, and the detail of any row says on how many hosts of the case its entry is:
+
+```
+faramir --case D:\cases\iis --rows --filter hosts=1 --filter technique="iis handler"
+```
 
 ## What it does not read yet
 

@@ -1463,3 +1463,20 @@ fn the_configuration_of_the_framework_is_read_where_there_is_iis() {
     assert!(k[0].origin.to_lowercase().ends_with("machine.config") && k[0].value.contains("validationKey set by hand (64 characters)") && !k[0].value.contains("0123456789ABCDEF"), "{k:?}");
     assert_eq!(k[0].timestamp, "2023-11-17 05:46:40.000");
 }
+/// A managed module of the classic pipeline (`system.web\httpModules`) is read
+/// as one of the integrated pipeline is, and is told from it by its place.
+#[test]
+fn the_modules_of_the_classic_pipeline_are_read() {
+    const SITE: &str = r#"<configuration>
+  <system.web><httpModules><add name="Session" type="System.Web.SessionState.SessionStateModule" /><add name="Tap" type="Contoso.Web.Tap, Contoso.Web" /></httpModules></system.web>
+  <system.webServer><modules><add name="Tap" type="Contoso.Web.Tap, Contoso.Web" /></modules></system.webServer>
+</configuration>"#;
+    let d = TempDir::new("t_iis_httpmodules");
+    write_at(&d, "C/inetpub/wwwroot/web.config", SITE, 1_700_000_000);
+    diag::clear();
+    let mut set = HiveSet::empty();
+    let p = run_technique(TechniqueId::IisModules, &mut set, Some(&d.path));
+    let mut said: Vec<(&str, &str)> = p.iter().map(|x| (x.path.as_str(), x.value.as_str())).collect();
+    said.sort();
+    assert_eq!(said, [(r"httpModules\Session", "System.Web.SessionState.SessionStateModule"), (r"httpModules\Tap", "Contoso.Web.Tap, Contoso.Web"), (r"modules\Tap", "Contoso.Web.Tap, Contoso.Web")], "{p:?}");
+}

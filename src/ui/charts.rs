@@ -19,6 +19,8 @@ pub enum Pick {
     Score(u8, u8),
     /// The rows written on this day of the week (Monday 0) at this hour.
     Hour(u8, u8),
+    /// The rows of the entries that are on this many hosts, lowest and highest.
+    Hosts(u16, u16),
     /// How the entry was found: the `state` column.
     Found(String),
     User(String),

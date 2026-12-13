@@ -116,10 +116,21 @@ Every row gets a state in `hunt`: the same column, in the same place, with the s
 | Launchers | `cmstp`, `odbcconf`, `pcalua`, `msxsl`, and `forfiles`, `installutil`, `regasm`, `regsvcs`, `msbuild` written without `.exe`, were the image themselves: `odbcconf.exe /a {REGSVR C:\ProgramData\x.dll}` fired nothing. | Launchers: the file they are given is the image, and its folder is read (`H1020`, `H3001`). |
 | `H1012` empty-on-stock slot | `AppInit_DLLs` of the 32-bit view was not one of the slots. | It is. |
 | `H2021` udev rule running a shell | Tagged `T1546.016` (installer packages). | `T1546.017` (udev rules). |
-| New: `H1030`, `H1031`, `H1032` IIS handlers and the machine key | The handlers of IIS and a `machineKey` written in the configuration were not read. | `H1030`, medium: a handler whose type is not `System.*` or `Microsoft.*`, or whose program is not the `aspnet_isapi.dll` of the .NET Framework. `H1031`, high: a file type a server only sends (`*.png`, `*.css`, `*.txt`) given to the page engine of ASP.NET (`PageHandlerFactory`, `SimpleHandlerFactory`, `aspnet_isapi.dll`), which runs any uploaded file as a page. `H1033`, medium: the page engine given to any other file type that is not a page's (`*.html`, `*.bak`, every request); such a handler is not habitual, so the baseline date judges it. `H1032`, low: a key of ASP.NET written in the configuration. |
 | New: `H1028`, `H1029` IIS modules | A native module left in `System32\inetsrv` beside the ones IIS installs said nothing (its folder is the system's), nor did a managed module of anybody's. | `H1028`, medium: a native module whose name is not one IIS installs, in a system folder or Program Files (outside them `H1008` speaks). `H1029`, medium: a managed module whose type is not `System.Web.*`, `System.ServiceModel.*` or `Microsoft.*`. |
 
 One thing this did not fix: `H3002`, a low rule, is worth 33 points on Windows because the reference servers have nothing in AppData, and a workstation has. Its points need a clean workstation in the reference.
+
+**IIS handlers and the machine key (1.0.1, December 2026).** Written after two questions about what the configuration of IIS can hide, and measured on real servers: one with IIS, ASP.NET and classic ASP, one with the web enrolment of the certificate services, as two triage packages and one disk image.
+
+| Rule | What it did | What it does now |
+|---|---|---|
+| New: `H1030`, `H1031`, `H1032` IIS handlers and the machine key | The handlers of IIS and a `machineKey` written in the configuration were not read. | `H1030`, medium: a handler whose type is not `System.*` or `Microsoft.*`, or whose program is not the `aspnet_isapi.dll` of the .NET Framework. `H1031`, high: a file type a server only sends (`*.png`, `*.css`, `*.txt`) given to the page engine of ASP.NET (`PageHandlerFactory`, `SimpleHandlerFactory`, `aspnet_isapi.dll`), which runs any uploaded file as a page. `H1033`, medium: the page engine given to any other file type that is not a page's (`*.html`, `*.bak`, every request); such a handler is not habitual, so the baseline date judges it. `H1032`, low: a key of ASP.NET written in the configuration. |
+| New: `H1033` page engine on another file type | `*.html` given to the page engine was habitual: the engine is Microsoft's. | Medium: the engine that runs pages (ASP.NET or classic ASP) answering a file type that is not a page's and is not a static one (that is `H1031`). Some applications do it for `.html`. |
+| Classic ASP | `asp.dll` answering `*.asp` and `*.cer` was a handler of nobody (`H1030`): it is in every server with classic ASP. | The library of classic ASP is stock in the folders of Windows, as `aspnet_isapi.dll` is. |
+| The web enrolment of the certificate services | Its application (`CertSrv`) gives `*.crl` and `*.p7b` to classic ASP as the role is installed: `H1033` said both. | Habitual in `CertSrv`, and only there. |
+
+What the measure gave: 377 IIS rows on the disk image (115 of the server's configuration, 262 of the .NET Framework's) and 265 on the two triage packages, none flagged. On the same server with five entries planted (a `*.png` and a `*.html` handler on the page engine, two handlers of a type of nobody, a machine key), the five are flagged and nothing else is. With the `*.png` one taken out again, it is still read from the history of the configuration, as a `deleted` row, and still flagged.
+
 
 ## Where the criteria come from
 

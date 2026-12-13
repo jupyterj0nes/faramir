@@ -6,6 +6,10 @@
 
 - **What is under a folder is said before anything is read.** Evidence dropped on the window or chosen with the buttons is looked into at once: every disk image, triage package and folder of a host under it is listed with its kind before Analyse is pressed, in the options of a new case, in the middle of the window and on the card of the evidence. The buttons count the pieces found (`Analyse 6 new`). Before, the list came only when the run had started.
 
+### On how many hosts an entry is
+
+- **`--filter hosts=N`** (`hosts=1`, `hosts=2-5`, `hosts=3+`), and **Filter, On how many hosts** in the window: only the entries that many hosts of the case have. The same entry is the same technique running the same thing, as the hunt compares hosts. The detail of a row says it (`this entry is on 1 of the 12 hosts of the case`). It is counted when the timeline is read: the file keeps its 19 columns.
+
 ### IIS
 
 - **A triage without `inetsrv\config` is read from the history.** Triage collections often bring `inetpub` and leave `Windows\System32\inetsrv\config` behind. With copies of the history (`inetpub\history\CFGHISTORY_<n>`) and no `applicationHost.config`, faramir now reads the newest copy as the configuration, for modules, handlers and the machine key, and dates each entry by the copies before it. It is the configuration as it was at its last change. Before, such a triage gave no IIS row at all. Found on two real triage packages of IIS servers.
@@ -14,6 +18,7 @@
 - **What was removed from the configuration is a row.** An entry (module, handler, machine key) that the history of IIS has and the configuration no longer does is read as `deleted`, dated by the first copy that has it, with by when it was gone at the start of its place and `recovered_from` `iis_history:CFGHISTORY_<n>`. A handler added, used and taken out again was in no row before.
 - **Sites outside `inetpub`.** The configuration says which folder each site is served from; its `web.config` is read there (`D:\sites\shop`), in a folder, a mounted volume or a disk image.
 - **`machine.config` and the global `web.config` of the .NET Framework** are read on a machine that has IIS: a handler or a machine key written there holds for every site.
+- **The modules of the classic pipeline.** A managed module declared in `system.web\httpModules` (what an application pool in classic mode runs) is read as one of `modules` is, with the same rules.
 - **A guide for a case of IIS servers**, `docs/iis.md`: what to collect, how each entry gets its date, the baseline, the rules and how to read the rows as a timeline.
 
 ## 1.0.1 (2026-12-13)
