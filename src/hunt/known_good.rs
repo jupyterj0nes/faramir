@@ -1239,7 +1239,15 @@ const IIS_PAGE_EXT: &[&str] = &["aspx", "ashx", "asmx", "axd", "svc", "rem", "so
 /// a file type of pages, or the requests with no extension (`*.`)?
 pub fn iis_handler_answers_pages(row: &Row) -> bool {
     let path = iis_handler_path(row);
-    path == "*." || path.rsplit_once('.').is_some_and(|(_, ext)| IIS_PAGE_EXT.contains(&ext))
+    path == "*." || path.rsplit_once('.').is_some_and(|(_, ext)| IIS_PAGE_EXT.contains(&ext)) || certificate_enrolment_page(row)
+}
+
+/// The web enrolment of Active Directory Certificate Services: its application
+/// (`CertSrv`) gives the certificate files it serves (`*.crl`, `*.p7b`) to
+/// classic ASP, as the role is installed. Only there, and only for `asp.dll`.
+fn certificate_enrolment_page(row: &Row) -> bool {
+    let path = iis_handler_path(row);
+    row.image_name == "asp.dll" && (path == "*.crl" || path == "*.p7b") && row.location.ends_with("/certsrv]")
 }
 
 /// The requests a handler of IIS answers, as its row says them before the

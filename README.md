@@ -196,6 +196,7 @@ The rules are kept honest by a corpus in the repository: 184 persistence rows in
 |---|---|
 | Every option, examples for each kind of evidence, what a run takes from the machine | [docs/usage.md](docs/usage.md) |
 | Cases: evidence that arrives over days | [docs/cases.md](docs/cases.md) |
+| A case of IIS servers: what to collect, the baseline, reading the timeline | [docs/iis.md](docs/iis.md) |
 | The window: views, verdicts and notes, agentc00pr | [docs/window.md](docs/window.md) |
 | Supported evidence, format by format | [docs/evidence.md](docs/evidence.md) |
 | Detected techniques, Windows and Linux, with their MITRE ATT&CK ids | [docs/techniques.md](docs/techniques.md) |

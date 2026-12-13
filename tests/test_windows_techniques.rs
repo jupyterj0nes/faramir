@@ -1324,3 +1324,33 @@ fn a_machine_key_written_in_the_configuration_is_said_without_the_key() {
     }
     assert!(!diag::has("ERR_WIN_IIS_CONFIG_PARSE"));
 }
+/// A triage often brings `inetpub` and not `System32\inetsrv\config`: the
+/// newest copy of the history is then the configuration that is read, dated by
+/// the copies before it.
+#[test]
+fn with_no_configuration_of_iis_the_newest_copy_of_its_history_is_read() {
+    const PLANTED: &str = r#"<add name="img" path="*.png" verb="*" type="System.Web.UI.PageHandlerFactory" />"#;
+    let d = TempDir::new("t_iis_history_only");
+    write_at(&d, "C/inetpub/history/CFGHISTORY_0000000001/applicationHost.config", &iis_handlers_config(""), 1_700_000_000);
+    write_at(&d, "C/inetpub/history/CFGHISTORY_0000000002/applicationHost.config", &iis_handlers_config(""), 1_700_100_000);
+    write_at(&d, "C/inetpub/history/CFGHISTORY_0000000010/applicationHost.config", &iis_handlers_config(PLANTED), 1_700_200_000);
+    diag::clear();
+    let mut set = HiveSet::empty();
+    let p = run_technique(TechniqueId::IisHandlers, &mut set, Some(&d.path));
+    // the newest copy by its number (10, not 2), once: the copies are not rows of their own
+    assert_eq!(p.len(), 3, "{p:?}");
+    assert!(p.iter().all(|x| x.origin.replace('\\', "/").ends_with("CFGHISTORY_0000000010/applicationHost.config")), "{p:?}");
+    let planted = p.iter().find(|x| x.value == "*.png -> System.Web.UI.PageHandlerFactory").unwrap();
+    assert_eq!(planted.timestamp, "2023-11-17 05:46:40.000");
+    let stock = p.iter().find(|x| x.value == "*.aspx -> System.Web.UI.PageHandlerFactory").unwrap();
+    assert_eq!(stock.timestamp, "", "in the oldest copy: before the history that is kept");
+    // with the configuration itself on the volume, the history only dates
+    write_at(&d, "C/Windows/System32/inetsrv/config/applicationHost.config", &iis_handlers_config(""), 1_700_300_000);
+    let p = run_technique(TechniqueId::IisHandlers, &mut set, Some(&d.path));
+    assert_eq!(p.len(), 2, "{p:?}");
+    assert!(p.iter().all(|x| x.origin.replace('\\', "/").ends_with("inetsrv/config/applicationHost.config")), "{p:?}");
+    // the modules are read the same way
+    let only = TempDir::new("t_iis_history_only_modules");
+    write_at(&only, "C/inetpub/history/CFGHISTORY_0000000003/applicationHost.config", &iis_config("", ""), 1_700_000_000);
+    assert_eq!(run_technique(TechniqueId::IisModules, &mut set, Some(&only.path)).len(), 4);
+}

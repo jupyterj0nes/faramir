@@ -1254,7 +1254,7 @@ static LATER: &[Rule] = &[
         id: "H1033",
         attack: "T1505.003",
         level: Level::Medium,
-        title: "Page engine of ASP.NET given to a file type that is not a page's",
+        title: "Page engine (ASP.NET or classic ASP) given to a file type that is not a page's",
         // `*.html`, `*.bak` or every request (`*`) answered by the engine that compiles
         // pages. Some applications do it for `*.html`; so does whoever hides a web
         // shell under an extension nobody looks at. (a static type is `H1031`)
@@ -2244,6 +2244,15 @@ mod tests {
             let hit = at(cmd, place);
             assert!(!hit.iter().any(|id| ["H1030", "H1031", "H1033", "H1008"].contains(id)), "{cmd} at {place}: {hit:?}");
             assert!(super::super::known_good::stock_reason(&row(IIS, &said(cmd, place))).is_some(), "{cmd}");
+        }
+        // the web enrolment of the certificate services gives its certificate files to classic ASP: only there
+        for path in ["*.crl", "*.p7b"] {
+            let asp = "C:" .to_string() + &["", "Windows", "system32", "inetsrv", "asp.dll"].join(&'\\'.to_string());
+            let ids_at = |place: &str| -> Vec<&'static str> { matching(&row_at(IIS, &format!("{path} -> {asp}"), &format!("C:/inetpub/history/CFGHISTORY_0000000003/applicationHost.config:handlers/x [path {path}, verb GET,HEAD,POST, location {place}]"))).iter().map(|r| r.id).collect() };
+            let there = ids_at("Default Web Site/CertSrv");
+            assert!(!there.iter().any(|id| ["H1030", "H1031", "H1033"].contains(id)), "{path}: {there:?}");
+            let elsewhere = ids_at("Default Web Site/app");
+            assert!(elsewhere.contains(&"H1033"), "{path}: {elsewhere:?}");
         }
         // somebody's own type, or a program that is not the library of ASP.NET
         for cmd in ["Contoso.Web.Tap, Contoso.Web", "Tap", r"C:\PHP\php-cgi.exe -c C:\PHP\php.ini", r"C:\ProgramData\iis\x.dll", r"C:\inetpub\temp\aspnet_isapi.dll", r"C:\inetpub\wwwroot\bin\asp.dll"] {

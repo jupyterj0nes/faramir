@@ -2093,13 +2093,29 @@ fn child_named(dir: &Path, name: &str) -> Option<PathBuf> {
     std::fs::read_dir(dir).ok()?.flatten().find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name)).map(|e| e.path())
 }
 
+/// The number of a copy of the history, by the name of its folder (`CFGHISTORY_0000000042`).
+fn iis_copy_number(folder: &Path) -> Option<u64> {
+    folder.file_name()?.to_string_lossy().to_uppercase().strip_prefix("CFGHISTORY_")?.parse().ok()
+}
+
+/// The folder of the history of a configuration: `<volume>\inetpub\history`
+/// for the file IIS reads (`<volume>\Windows\System32\inetsrv\config`), and
+/// the folder the copy is in when the configuration is itself a copy of the history.
+fn iis_history_folder(config: &Path) -> Option<PathBuf> {
+    let copy = config.parent()?;
+    if iis_copy_number(copy).is_some() {
+        return copy.parent().map(Path::to_path_buf);
+    }
+    config.ancestors().nth(5).and_then(|volume| child_named(volume, "inetpub")).and_then(|p| child_named(&p, "history"))
+}
+
 /// The copies IIS keeps of its configuration (`inetpub\history\CFGHISTORY_<n>`,
 /// one each time the configuration changed, ten by default), oldest first, each
 /// with the entries `read` finds in it (its modules, its handlers). They are
 /// looked for on the volume the configuration is on:
 /// `<volume>\Windows\System32\inetsrv\config`.
 fn iis_history_of<T>(config: &Path, read: fn(&str) -> Result<Vec<T>, String>) -> Vec<(PathBuf, Vec<T>)> {
-    let Some(history) = config.ancestors().nth(5).and_then(|volume| child_named(volume, "inetpub")).and_then(|p| child_named(&p, "history")) else { return Vec::new() };
+    let Some(history) = iis_history_folder(config) else { return Vec::new() };
     let mut copies: Vec<(u64, PathBuf, Vec<T>)> = Vec::new();
     for entry in std::fs::read_dir(&history).into_iter().flatten().flatten() {
         let folder = entry.file_name().to_string_lossy().to_uppercase();
@@ -2363,11 +2379,17 @@ pub fn is_iis_site_config(path: &Path) -> bool {
 
 /// The configuration of IIS under `source`: the `applicationHost.config` in a
 /// folder `inetsrv\config`, and the `web.config` of the sites under `inetpub`.
-/// The copies of the history are not rows of their own.
+/// The copies of the history are not rows of their own. A triage often brings
+/// `inetpub` and not `System32\inetsrv\config`: on a volume with a history
+/// and no configuration, the newest copy of the history is read in its place
+/// (it is the configuration as it was when it last changed).
 pub fn get_iis_config_files(source: &Path) -> Vec<PathBuf> {
     out!("+ Searching for the configuration of IIS...");
     let named = |dir: Option<&Path>, name: &str| dir.and_then(|p| p.file_name()).map(|n| n.to_string_lossy().eq_ignore_ascii_case(name)).unwrap_or(false);
     let mut files = Vec::new();
+    // the volumes a configuration was found on, and the newest copy of each history
+    let mut with_config: Vec<PathBuf> = Vec::new();
+    let mut newest: Vec<(PathBuf, u64, PathBuf)> = Vec::new();
     for entry in WalkDir::new(source).into_iter().flatten() {
         if entry.file_name().to_string_lossy().eq_ignore_ascii_case(IIS_SITE_CONFIG_FILE) {
             // (judged by its place under the evidence, not by where the evidence is)
@@ -2386,6 +2408,28 @@ pub fn get_iis_config_files(source: &Path) -> Vec<PathBuf> {
         if path.is_file() && named(folder, "config") && named(folder.and_then(|p| p.parent()), "inetsrv") {
             out!("\tFound {}", path.display());
             files.push(path.to_path_buf());
+            if let Some(volume) = path.ancestors().nth(5) {
+                with_config.push(volume.to_path_buf());
+            }
+            continue;
+        }
+        // a copy of the history: `<volume>\inetpub\history\CFGHISTORY_<n>\applicationHost.config`
+        let Some(number) = folder.and_then(iis_copy_number) else { continue };
+        let history = folder.and_then(|p| p.parent());
+        if !path.is_file() || !named(history, "history") || !named(history.and_then(|p| p.parent()), "inetpub") {
+            continue;
+        }
+        let Some(volume) = path.ancestors().nth(4).map(Path::to_path_buf) else { continue };
+        match newest.iter_mut().find(|(v, _, _)| *v == volume) {
+            Some(known) if known.1 < number => *known = (volume, number, path.to_path_buf()),
+            Some(_) => {}
+            None => newest.push((volume, number, path.to_path_buf())),
+        }
+    }
+    for (volume, _, copy) in newest {
+        if !with_config.contains(&volume) {
+            out!("\tNo applicationHost.config in inetsrv\\config: the newest copy of the history is read, {}", copy.display());
+            files.push(copy);
         }
     }
     files

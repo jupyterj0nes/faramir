@@ -6,6 +6,13 @@
 
 - **What is under a folder is said before anything is read.** Evidence dropped on the window or chosen with the buttons is looked into at once: every disk image, triage package and folder of a host under it is listed with its kind before Analyse is pressed, in the options of a new case, in the middle of the window and on the card of the evidence. The buttons count the pieces found (`Analyse 6 new`). Before, the list came only when the run had started.
 
+### IIS
+
+- **A triage without `inetsrv\config` is read from the history.** Triage collections often bring `inetpub` and leave `Windows\System32\inetsrv\config` behind. With copies of the history (`inetpub\history\CFGHISTORY_<n>`) and no `applicationHost.config`, faramir now reads the newest copy as the configuration, for modules, handlers and the machine key, and dates each entry by the copies before it. It is the configuration as it was at its last change. Before, such a triage gave no IIS row at all. Found on two real triage packages of IIS servers.
+- **The web enrolment of the certificate services is stock.** Its application (`CertSrv`) gives `*.crl` and `*.p7b` to classic ASP as the role is installed; `H1033` flagged both. They are habitual there, and only there. The title of `H1033` now names classic ASP too.
+
+- **A guide for a case of IIS servers**, `docs/iis.md`: what to collect, how each entry gets its date, the baseline, the rules and how to read the rows as a timeline.
+
 ## 1.0.1 (2026-12-13)
 
 ### IIS: handlers and the machine key
