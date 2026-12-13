@@ -1,6 +1,6 @@
 # Changelog
 
-## Not released yet
+## 1.0.2 (2026-12-13)
 
 ### The window
 
