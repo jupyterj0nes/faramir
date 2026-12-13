@@ -27,7 +27,7 @@ From each server, keeping the folders as they are on the disk:
 C:\Windows\System32\inetsrv\config\        the configuration of the server
 C:\inetpub\history\                        the copies IIS keeps of it (this is what dates the entries)
 C:\inetpub\...\web.config                  the configuration of each site
-D:\sites\...\web.config                   the same, for the sites served from another folder
+D:\sites\...\web.config                    the same, for the sites served from another folder
 C:\Windows\Microsoft.NET\Framework*\v*\Config\   machine.config and web.config of the .NET Framework
 C:\Windows\System32\config\SOFTWARE        the registry hives: they give the host name and the rest of the persistence
 C:\Windows\System32\config\SYSTEM
@@ -45,7 +45,6 @@ A configuration file has no date per entry. faramir takes it from what IIS keeps
 
 - **An entry of `applicationHost.config`**: IIS saves a copy of the file to `inetpub\history\CFGHISTORY_<n>` when it changes. The date of the entry is the date of the first copy that has it. An entry that is already in the oldest copy has no date: it was there before the history that is kept. An entry that is in no copy takes the date of the file.
 - **An entry of a `web.config`**: the date the file was last written.
-
 - **An entry that was removed**: the history still has it. If a handler is in copies 2 and 3 and not in the configuration, faramir gives a row in state `deleted`, dated by copy 2 (when it was written), whose place starts with by when it was gone: `removed by 2026-12-14 08:02:11: handlers\img [path *.png, verb *]`. Somebody who adds a handler, uses it and takes it out again leaves that row. IIS keeps ten copies by default; what is older than the oldest copy is not recoverable this way.
 - **An entry of the .NET Framework's files**: the date the file was last written.
 
