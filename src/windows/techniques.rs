@@ -2196,6 +2196,11 @@ impl IisHandler {
         format!("{}\\{} [path {}, verb {}{}]", self.section, self.name, self.path, self.verb, scope)
     }
 
+    /// What the row says: the requests it answers, then what runs for them.
+    pub fn said(&self) -> String {
+        if self.path.is_empty() { self.runs.clone() } else { format!("{} -> {}", self.path, self.runs) }
+    }
+
     fn same(&self, other: &IisHandler) -> bool {
         let eq = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
         eq(&self.section, &other.section) && eq(&self.name, &other.name) && eq(&self.path, &other.path) && eq(&self.runs, &other.runs) && eq(&self.location, &other.location)
@@ -2328,10 +2333,12 @@ fn iis_rows<T>(config_files: &[PathBuf], technique: &str, read: fn(&str) -> Resu
 }
 
 /// The handlers of IIS that bring code of their own, of the server
-/// (`applicationHost.config`) and of each site (`web.config`).
+/// (`applicationHost.config`) and of each site (`web.config`). The command of
+/// a row starts with the requests the handler answers, which is what tells a
+/// planted one from the others: `*.png -> System.Web.UI.PageHandlerFactory`.
 pub fn get_iis_handlers(config_files: &[PathBuf]) -> Vec<Persistence> {
     out!("+ Checking the handlers IIS answers requests with (applicationHost.config, web.config).");
-    iis_rows(config_files, TechniqueId::IisHandlers.label(), iis_handlers_of, IisHandler::same, |h| (h.place(), h.runs.clone()))
+    iis_rows(config_files, TechniqueId::IisHandlers.label(), iis_handlers_of, IisHandler::same, |h| (h.place(), h.said()))
 }
 
 /// The keys of ASP.NET written in the configuration. The row says which keys

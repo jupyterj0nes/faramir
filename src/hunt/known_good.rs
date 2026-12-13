@@ -1194,9 +1194,16 @@ pub fn managed_iis_module_of_microsoft(row: &Row) -> bool {
     managed_iis_module(row) && ["system.web.", "system.servicemodel.", "microsoft."].iter().any(|ns| row.command_lower.trim_start().starts_with(ns))
 }
 
+/// What a handler of IIS runs, lowercase: the part of its row after the
+/// requests it answers (`*.aspx -> system.web.ui.pagehandlerfactory`).
+fn iis_handler_runs(row: &Row) -> &str {
+    row.command_lower.rsplit_once(" -> ").map(|x| x.1).unwrap_or(&row.command_lower).trim()
+}
+
 /// A handler of IIS that names a .NET type, not a program or a library.
 pub fn managed_iis_handler(row: &Row) -> bool {
-    row.technique == "iis_handler" && !row.command_lower.trim().is_empty() && !row.command_lower.contains('\\') && ![".dll", ".exe"].contains(&row.image_ext.as_str())
+    let runs = iis_handler_runs(row);
+    row.technique == "iis_handler" && !runs.is_empty() && !runs.contains('\\') && ![".dll", ".exe"].contains(&row.image_ext.as_str())
 }
 
 /// A handler of IIS that is the .NET Framework's or Microsoft's: a managed
@@ -1208,7 +1215,7 @@ pub fn iis_handler_of_microsoft(row: &Row) -> bool {
         return false;
     }
     if managed_iis_handler(row) {
-        return ["system.", "microsoft."].iter().any(|ns| row.command_lower.trim_start().starts_with(ns));
+        return ["system.", "microsoft."].iter().any(|ns| iis_handler_runs(row).starts_with(ns));
     }
     iis_page_library(row) && matches!(row.family, DirFamily::WindowsDir | DirFamily::System32 | DirFamily::SysWow64)
 }
@@ -1218,17 +1225,33 @@ fn iis_page_library(row: &Row) -> bool {
     ["aspnet_isapi.dll", "asp.dll"].contains(&row.image_name.as_str())
 }
 
-/// The requests a handler of IIS answers, as its row says them (`[path *.png, verb *]`), lowercase.
+/// A handler of IIS that is habitual: the .NET Framework's or Microsoft's, on
+/// requests of its own. The engine that runs pages given to any other file
+/// type is not: it is judged like any entry written when it was.
+pub fn stock_iis_handler(row: &Row) -> bool {
+    iis_handler_of_microsoft(row) && !(iis_handler_runs_pages(row) && !iis_handler_answers_pages(row))
+}
+
+/// File types the page engines of IIS answer on a server as it is installed.
+const IIS_PAGE_EXT: &[&str] = &["aspx", "ashx", "asmx", "axd", "svc", "rem", "soap", "aspq", "cshtm", "cshtml", "vbhtm", "vbhtml", "xamlx", "xoml", "rules", "asp", "asa", "cer", "cdx"];
+
+/// Are the requests of this handler the ones a page engine is installed for:
+/// a file type of pages, or the requests with no extension (`*.`)?
+pub fn iis_handler_answers_pages(row: &Row) -> bool {
+    let path = iis_handler_path(row);
+    path == "*." || path.rsplit_once('.').is_some_and(|(_, ext)| IIS_PAGE_EXT.contains(&ext))
+}
+
+/// The requests a handler of IIS answers, as its row says them before the
+/// arrow (`*.png -> ...`), lowercase.
 pub fn iis_handler_path(row: &Row) -> &str {
-    let Some(at) = row.location.rfind("[path ") else { return "" };
-    let rest = &row.location[at + 6..];
-    rest[..rest.find([',', ']']).unwrap_or(rest.len())].trim()
+    row.command_lower.rsplit_once(" -> ").map(|x| x.0.trim()).unwrap_or("")
 }
 
 /// The engine of ASP.NET that runs a file as a page, a handler or a web service.
 pub fn iis_handler_runs_pages(row: &Row) -> bool {
     row.technique == "iis_handler"
-        && (["system.web.ui.pagehandlerfactory", "system.web.ui.simplehandlerfactory", "system.web.services.protocols.webservicehandlerfactory", "system.web.script.services.scripthandlerfactory"].iter().any(|t| row.command_lower.trim_start().starts_with(t))
+        && (["system.web.ui.pagehandlerfactory", "system.web.ui.simplehandlerfactory", "system.web.services.protocols.webservicehandlerfactory", "system.web.script.services.scripthandlerfactory"].iter().any(|t| iis_handler_runs(row).starts_with(t))
             || iis_page_library(row))
 }
 
@@ -1253,7 +1276,7 @@ pub fn stock_reason(row: &Row) -> Option<&'static str> {
             if per_user_service_instance(row) {
                 return Some(PER_USER_SERVICE);
             }
-            if managed_iis_module_of_the_framework(row) || iis_handler_of_microsoft(row) || onedrive_cleanup_after_an_update(row) {
+            if managed_iis_module_of_the_framework(row) || stock_iis_handler(row) || onedrive_cleanup_after_an_update(row) {
                 return Some("stock Windows entry");
             }
             let mut by_folder = false;

@@ -1251,6 +1251,21 @@ static LATER: &[Rule] = &[
         },
     },
     Rule {
+        id: "H1033",
+        attack: "T1505.003",
+        level: Level::Medium,
+        title: "Page engine of ASP.NET given to a file type that is not a page's",
+        // `*.html`, `*.bak` or every request (`*`) answered by the engine that compiles
+        // pages. Some applications do it for `*.html`; so does whoever hides a web
+        // shell under an extension nobody looks at. (a static type is `H1031`)
+        check: |r| {
+            is_windows(r) && super::known_good::iis_handler_runs_pages(r) && !super::known_good::iis_handler_answers_pages(r) && {
+                let path = super::known_good::iis_handler_path(r);
+                !path.rsplit_once('.').is_some_and(|(_, ext)| IIS_STATIC_EXT.contains(&ext))
+            }
+        },
+    },
+    Rule {
         id: "H1032",
         attack: "T1606",
         level: Level::Low,
@@ -2210,11 +2225,12 @@ mod tests {
     #[test]
     fn an_iis_handler_is_judged_by_what_it_runs_and_by_what_it_answers() {
         const IIS: &str = "windows:persistence:iis_handler";
-        let at = |cmd: &str, place: &str| -> Vec<&'static str> {
-            let mut r = row(IIS, cmd);
-            r.location = format!(r"c\windows\system32\inetsrv\config\applicationhost.config:{place}").to_lowercase();
-            matching(&r).iter().map(|r| r.id).collect()
+        // (the row of a handler: the requests it answers, an arrow, what runs for them)
+        let said = |cmd: &str, place: &str| -> String {
+            let path = place.split_once("[path ").map(|x| x.1).and_then(|rest| rest.split([',', ']']).next()).unwrap_or("").trim();
+            format!("{path} -> {cmd}")
         };
+        let at = |cmd: &str, place: &str| -> Vec<&'static str> { ids(IIS, &said(cmd, place)) };
         // what ASP.NET registers, on the paths it registers it for: nothing
         for (cmd, place) in [
             ("System.Web.UI.PageHandlerFactory", r"handlers\PageHandlerFactory-Integrated-4.0 [path *.aspx, verb GET,HEAD,POST,DEBUG]"),
@@ -2226,10 +2242,8 @@ mod tests {
             (r"%windir%\system32\inetsrv\asp.dll", r"handlers\SecurityCertificate [path *.cer, verb GET,HEAD,POST]"),
         ] {
             let hit = at(cmd, place);
-            assert!(!hit.iter().any(|id| ["H1030", "H1031", "H1008"].contains(id)), "{cmd} at {place}: {hit:?}");
-            let mut r = row(IIS, cmd);
-            r.location = place.to_lowercase();
-            assert!(super::super::known_good::stock_reason(&r).is_some(), "{cmd}");
+            assert!(!hit.iter().any(|id| ["H1030", "H1031", "H1033", "H1008"].contains(id)), "{cmd} at {place}: {hit:?}");
+            assert!(super::super::known_good::stock_reason(&row(IIS, &said(cmd, place))).is_some(), "{cmd}");
         }
         // somebody's own type, or a program that is not the library of ASP.NET
         for cmd in ["Contoso.Web.Tap, Contoso.Web", "Tap", r"C:\PHP\php-cgi.exe -c C:\PHP\php.ini", r"C:\ProgramData\iis\x.dll", r"C:\inetpub\temp\aspnet_isapi.dll", r"C:\inetpub\wwwroot\bin\asp.dll"] {
@@ -2246,9 +2260,23 @@ mod tests {
             let hit = at(cmd, place);
             assert!(hit.contains(&"H1031") && !hit.contains(&"H1030"), "{cmd} at {place}: {hit:?}");
         }
+        // any other file type that is not a page's: said, and not habitual
+        for (cmd, place) in [
+            ("System.Web.UI.PageHandlerFactory", r"handlers\html [path *.html, verb *]"),
+            ("System.Web.UI.PageHandlerFactory", r"handlers\all [path *, verb *]"),
+            (r"%windir%\system32\inetsrv\asp.dll", r"handlers\bak [path *.bak, verb GET]"),
+        ] {
+            let hit = at(cmd, place);
+            assert!(hit.contains(&"H1033") && !hit.contains(&"H1031") && !hit.contains(&"H1030"), "{cmd} at {place}: {hit:?}");
+            assert!(super::super::known_good::stock_reason(&row(IIS, &said(cmd, place))).is_none(), "{cmd} at {place}");
+        }
+        assert_eq!((by_id("H1033").unwrap().level, by_id("H1033").unwrap().attack), (Level::Medium, "T1505.003"));
         assert_eq!((by_id("H1030").unwrap().level, by_id("H1030").unwrap().attack), (Level::Medium, "T1505.004"));
         assert_eq!((by_id("H1031").unwrap().level, by_id("H1031").unwrap().attack), (Level::High, "T1505.003"));
         // only rows of handlers
+        // a row with no arrow (no path was written) is still read
+        assert!(ids(IIS, "Contoso.Web.Tap, Contoso.Web").contains(&"H1030"));
+        assert!(!ids(IIS, "System.Web.Handlers.TraceHandler").contains(&"H1030"));
         let module = ids("windows:persistence:iis_module", "Contoso.Web.Tap, Contoso.Web");
         assert!(!module.contains(&"H1030") && !module.contains(&"H1031"), "{module:?}");
     }
@@ -2278,6 +2306,6 @@ mod tests {
             assert!(r.attack.starts_with('T') && !r.title.is_empty(), "{}", r.id);
         }
         assert_eq!(every.len(), RULES.len() + LATER.len());
-        assert_eq!(every.iter().filter(|r| r.id.starts_with("H1")).map(|r| r.id).max(), Some("H1032"));
+        assert_eq!(every.iter().filter(|r| r.id.starts_with("H1")).map(|r| r.id).max(), Some("H1033"));
     }
 }

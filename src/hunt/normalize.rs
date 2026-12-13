@@ -583,7 +583,8 @@ pub fn canonical(os: Os, technique: &str, command_lower: &str) -> String {
 /// Build the hunt's view of one event.
 /// Techniques whose rows are written `{CLSID} -> C:\path\x.dll` or
 /// `name = {CLSID} -> dll`: what loads is after the arrow.
-const ARROW_TECHNIQUES: &[&str] = &["shell_extension___bho", "credential_provider", "com_treatas_redirect", "shellserviceobjectdelayload"];
+// (a handler of IIS: `*.aspx -> System.Web.UI.PageHandlerFactory`, the requests and what answers them)
+const ARROW_TECHNIQUES: &[&str] = &["shell_extension___bho", "credential_provider", "com_treatas_redirect", "shellserviceobjectdelayload", "iis_handler"];
 
 fn what_loads<'a>(technique: &str, command: &'a str) -> &'a str {
     if ARROW_TECHNIQUES.contains(&technique) {

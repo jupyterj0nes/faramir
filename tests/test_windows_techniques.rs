@@ -1269,20 +1269,21 @@ fn the_handlers_of_iis_are_read_with_the_requests_they_answer() {
     let row = |path: &str| p.iter().find(|x| x.path == path).unwrap_or_else(|| panic!("no row at {path}: {p:?}"));
     // what was already in the oldest copy of the history has no date
     let stock = row(r"handlers\PageHandlerFactory-Integrated-4.0 [path *.aspx, verb GET,HEAD,POST,DEBUG]");
-    assert_eq!((stock.value.as_str(), stock.timestamp.as_str()), ("System.Web.UI.PageHandlerFactory", ""));
+    assert_eq!((stock.value.as_str(), stock.timestamp.as_str()), ("*.aspx -> System.Web.UI.PageHandlerFactory", ""));
     let isapi = row(r"handlers\PageHandlerFactory-ISAPI-4.0_64bit [path *.aspx, verb GET,HEAD,POST,DEBUG]");
-    assert_eq!(isapi.value, r"%windir%\Microsoft.NET\Framework64\v4.0.30319\aspnet_isapi.dll");
+    assert_eq!(isapi.value, r"*.aspx -> %windir%\Microsoft.NET\Framework64\v4.0.30319\aspnet_isapi.dll");
     // the planted one is dated by the first copy that has it
     let planted = row(r"handlers\img [path *.png, verb *]");
-    assert_eq!((planted.value.as_str(), planted.timestamp.as_str()), ("System.Web.UI.PageHandlerFactory", "2023-11-17 05:46:40.000"));
+    // the requests it answers open the row: that is what tells it from the stock one
+    assert_eq!((planted.value.as_str(), planted.timestamp.as_str()), ("*.png -> System.Web.UI.PageHandlerFactory", "2023-11-17 05:46:40.000"));
     // the handlers of a site are dated by its web.config
     let tap = row(r"handlers\tap [path status.axd, verb GET]");
-    assert_eq!((tap.value.as_str(), tap.timestamp.as_str()), ("Contoso.Web.Tap, Contoso.Web", "2023-11-19 13:20:00.000"));
+    assert_eq!((tap.value.as_str(), tap.timestamp.as_str()), ("status.axd -> Contoso.Web.Tap, Contoso.Web", "2023-11-19 13:20:00.000"));
     assert!(tap.origin.ends_with("web.config"));
     // the arguments FastCGI writes after a bar are the arguments of the program
-    assert_eq!(row(r"handlers\php [path *.php, verb *]").value, r"C:\PHP\php-cgi.exe -c C:\PHP\php.ini");
+    assert_eq!(row(r"handlers\php [path *.php, verb *]").value, r"*.php -> C:\PHP\php-cgi.exe -c C:\PHP\php.ini");
     // a handler of the classic pipeline has no name: its path names it
-    assert_eq!(row(r"httpHandlers\*.report [path *.report, verb *]").value, "Contoso.Reports.Handler");
+    assert_eq!(row(r"httpHandlers\*.report [path *.report, verb *]").value, "*.report -> Contoso.Reports.Handler");
     assert!(!diag::has("ERR_WIN_IIS_CONFIG_PARSE"));
     // the modules are another technique's rows
     assert!(run_technique(TechniqueId::IisModules, &mut set, Some(&d.path)).is_empty());

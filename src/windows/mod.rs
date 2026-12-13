@@ -126,7 +126,9 @@ pub fn technique_slug(label: &str) -> String {
 /// `source_file` relative to `root` (the evidence directory or the folder an
 /// image was extracted to), so the column reads the same on every machine.
 pub fn persistence_to_event_in(p: &Persistence, computer_name: &str, root: Option<&Path>) -> Event {
-    let processname = process_name_of(&p.value);
+    // (a handler of IIS says the requests it answers first, `*.png -> type`: what runs is after the arrow)
+    let runs = if p.technique == techniques::TechniqueId::IisHandlers.label() { p.value.rsplit_once(" -> ").map(|x| x.1).unwrap_or(&p.value) } else { p.value.as_str() };
+    let processname = process_name_of(runs);
 
     let clean_tech = technique_slug(&p.technique);
     let artifact = if p.source.starts_with(crate::carve::SOURCE_CARVED_DELETED) {
