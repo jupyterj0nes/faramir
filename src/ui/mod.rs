@@ -159,6 +159,26 @@ pub(crate) struct Queued {
     pub is_dir: bool,
 }
 
+/// The pieces found under the evidence that waits, each with its kind, and how
+/// many things were left out.
+pub(crate) fn found_under(queued: &[Queued], inventory: &HashMap<String, Inventory>) -> (Vec<(&'static str, String)>, usize) {
+    let mut pieces = Vec::new();
+    let mut left_out = 0;
+    for q in queued {
+        if let Some(i) = inventory.get(&q.path) {
+            pieces.extend(i.pieces.iter().cloned());
+            left_out += i.left_out.len();
+        }
+    }
+    (pieces, left_out)
+}
+
+/// How many pieces wait: the ones found under each thing given; a thing nothing
+/// is known of yet, or under which nothing was found, counts as one.
+pub(crate) fn waiting_pieces(queued: &[Queued], inventory: &HashMap<String, Inventory>) -> usize {
+    queued.iter().map(|q| inventory.get(&q.path).map(|i| i.pieces.len()).unwrap_or(0).max(1)).sum()
+}
+
 /// What a run said it found under a piece of evidence before reading it (the
 /// `inventory` line of `--progress-json`): how many of each kind, and what it left out.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -360,6 +380,9 @@ pub struct App {
     pub(crate) live: HashMap<String, Live>,
     /// What the last run said it found under each piece, by its path.
     pub(crate) inventory: HashMap<String, Inventory>,
+    /// The pieces that wait and are being looked into: what is under each is
+    /// said before anything is read, by a search off the thread that draws.
+    pub(crate) scans: HashMap<String, std::sync::mpsc::Receiver<serde_json::Value>>,
     pub(crate) run_said: Vec<String>,
     pub(crate) run_phase: String,
     /// What the run going on has said of the reading of each piece: its steps, its techniques.
@@ -492,6 +515,7 @@ impl App {
             run: None,
             live: HashMap::new(),
             inventory: HashMap::new(),
+            scans: HashMap::new(),
             run_said: Vec::new(),
             run_phase: String::new(),
             run_waiting: None,
@@ -584,6 +608,62 @@ impl App {
             }
         }
         app
+    }
+
+    /// What is under each piece of evidence that waits is looked for as soon as
+    /// it is given: the disk images, the packages and the folders of a host a
+    /// folder holds are said before Analyse is pressed. The search is the one a
+    /// run makes (`ingest::find_evidence`), on a thread of its own.
+    fn look_inside_what_waits(&mut self, ctx: &egui::Context) {
+        if self.busy() {
+            return;
+        }
+        for q in &self.queued {
+            if self.inventory.contains_key(&q.path) || self.scans.contains_key(&q.path) {
+                continue;
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (path, is_dir, wake) = (q.path.clone(), q.is_dir, ctx.clone());
+            std::thread::spawn(move || {
+                let given = [path];
+                let found = if is_dir { crate::ingest::find_evidence(Some(&given), None) } else { crate::ingest::find_evidence(None, Some(&given)) };
+                let _ = tx.send(found.json());
+                wake.request_repaint();
+            });
+            self.scans.insert(q.path.clone(), rx);
+        }
+        let mut answered: Vec<(String, Option<serde_json::Value>)> = Vec::new();
+        for (path, rx) in &self.scans {
+            match rx.try_recv() {
+                Ok(v) => answered.push((path.clone(), Some(v))),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => answered.push((path.clone(), None)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        for (path, v) in answered {
+            self.scans.remove(&path);
+            // (a search that ended with nothing to say is not started again)
+            let found = v.map(|v| Inventory::of(&v)).unwrap_or_default();
+            if self.queued.iter().any(|q| q.path == path) {
+                self.inventory.insert(path, found);
+            }
+        }
+        if !self.scans.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(150));
+        }
+    }
+
+    /// What was found under the evidence that waits: each piece with its kind,
+    /// how many things were left out, and whether a search is still going on.
+    pub(crate) fn found_waiting(&self) -> (Vec<(&'static str, String)>, usize, bool) {
+        let (pieces, left_out) = found_under(&self.queued, &self.inventory);
+        (pieces, left_out, self.queued.iter().any(|q| self.scans.contains_key(&q.path)))
+    }
+
+    /// How many pieces of evidence wait to be read: what was found under each
+    /// thing given, or the thing itself while nothing is known of it yet.
+    pub(crate) fn waiting(&self) -> usize {
+        waiting_pieces(&self.queued, &self.inventory)
     }
 
     pub(crate) fn busy(&self) -> bool {
@@ -1300,7 +1380,10 @@ impl App {
                 }
             }
             Action::Queue(paths) => self.queue(paths),
-            Action::Unqueue(path) => self.queued.retain(|q| q.path != path),
+            Action::Unqueue(path) => {
+                self.queued.retain(|q| q.path != path);
+                self.inventory.remove(&path);
+            }
             Action::Remove(path) => {
                 self.confirm_remove = None;
                 self.start(vec!["--remove".into(), path], ctx);
@@ -1751,6 +1834,7 @@ impl App {
         let ctx = ui.ctx().clone();
         self.time = ctx.input(|i| i.time);
         self.poll_run();
+        self.look_inside_what_waits(&ctx);
         self.tour_step(&ctx);
         self.safeguard();
         let building = std::time::Instant::now();
@@ -2058,6 +2142,16 @@ mod kept_tests {
         assert_eq!(folder.pieces, vec![("folder", "host7".to_string()), ("file", "NTUSER.DAT".to_string())]);
         assert!(i.tip().contains("left out: old.7z (7z is not opened)"), "{}", i.tip());
         assert_eq!(Inventory::of(&serde_json::json!({"event": "inventory"})).line, "nothing faramir reads");
+        // what waits is counted by what was found under it, before anything is read
+        let queued = vec![Queued { path: "D:\\intake".into(), is_dir: true }, Queued { path: "D:\\one.E01".into(), is_dir: false }, Queued { path: "D:\\empty".into(), is_dir: true }];
+        let mut known: HashMap<String, Inventory> = HashMap::new();
+        assert_eq!((found_under(&queued, &known), waiting_pieces(&queued, &known)), ((Vec::new(), 0), 3), "nothing looked into yet: each thing given is one");
+        known.insert("D:\\intake".into(), i.clone());
+        known.insert("D:\\empty".into(), Inventory::of(&serde_json::json!({"event": "inventory", "left_out": [{"name": "x.7z", "why": "not opened"}]})));
+        let (pieces, left_out) = found_under(&queued, &known);
+        assert_eq!(pieces, i.pieces);
+        assert_eq!(left_out, i.left_out.len() + 1);
+        assert_eq!(waiting_pieces(&queued, &known), i.pieces.len() + 2);
         let cut = Inventory::of(&serde_json::json!({"folders": ["x"], "truncated": "more than 200,000 files"}));
         assert!(cut.tip().contains("not walked whole: more than 200,000 files"), "{}", cut.tip());
     }

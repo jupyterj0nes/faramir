@@ -1,5 +1,11 @@
 # Changelog
 
+## Not released yet
+
+### The window
+
+- **What is under a folder is said before anything is read.** Evidence dropped on the window or chosen with the buttons is looked into at once: every disk image, triage package and folder of a host under it is listed with its kind before Analyse is pressed, in the options of a new case, in the middle of the window and on the card of the evidence. The buttons count the pieces found (`Analyse 6 new`). Before, the list came only when the run had started.
+
 ## 1.0.1 (2026-12-13)
 
 ### IIS: handlers and the machine key

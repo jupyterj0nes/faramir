@@ -272,7 +272,7 @@ impl Found<'_> {
     }
 }
 
-fn kind_color(kind: &str) -> egui::Color32 {
+pub(super) fn kind_color(kind: &str) -> egui::Color32 {
     match kind {
         "disk image" => theme::ACCENT,
         "package" => theme::GOLD,

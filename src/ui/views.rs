@@ -233,7 +233,7 @@ pub(super) fn header(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                         None => ui.label(RichText::new(&app.run_phase).color(theme::DIM)).on_hover_text("What the run is doing now."),
                     };
                 } else if app.case_path.is_some() {
-                    if !app.queued.is_empty() && primary_r(ui, &format!("Analyse {} new", app.queued.len()), app.time, app.effects).on_hover_text(ANALYSE_HINT).clicked() {
+                    if !app.queued.is_empty() && primary_r(ui, &format!("Analyse {} new", app.waiting()), app.time, app.effects).on_hover_text(ANALYSE_HINT).clicked() {
                         actions.push(if app.case.is_none() { Action::OpenOptions } else { Action::Analyse });
                     }
                     if app.queued.is_empty() && app.case.is_some() && !app.timeline.rows.is_empty() && primary_r(ui, "Hunt", app.time, app.effects).on_hover_text(HUNT_HINT).clicked() {
@@ -385,7 +385,15 @@ pub(super) fn evidence(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                         if e.errors() > 0 { theme::AMBER } else { theme::MOSS },
                         format!("{} · {}{}", plural(e.rows.len() as u64, "row"), if e.hosts.is_empty() { "no host".to_string() } else { e.hosts.join(", ") }, if e.carved { " · carved" } else { "" }),
                     ),
-                    (None, None) => (theme::AMBER, "new · not read yet".to_string()),
+                    // (what is under it is looked for as soon as it is given)
+                    (None, None) => (
+                        theme::AMBER,
+                        match app.inventory.get(&path) {
+                            Some(i) => format!("new · {}", i.line),
+                            None if app.scans.contains_key(&path) => "new · looking inside…".to_string(),
+                            None => "new · not read yet".to_string(),
+                        },
+                    ),
                 };
                 let reading = matches!(live, Some(Live::Reading(_)));
                 let p = ui.painter();
@@ -611,7 +619,7 @@ pub(super) fn waiting(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
     }
     mark(app, ui.painter(), c - vec2(0.0, 84.0), 120.0, 0.9);
     let (title, sub) = if !app.queued.is_empty() {
-        (format!("{} piece{} of evidence ready", app.queued.len(), ending(app.queued.len() as u64)), "Analyse reads them, hunts the rows of the whole case and writes the timeline.")
+        (format!("{} piece{} of evidence ready", app.waiting(), ending(app.waiting() as u64)), "Analyse reads them, hunts the rows of the whole case and writes the timeline.")
     } else if app.case.is_some() {
         ("The case has no rows".to_string(), "Its evidence gave nothing that persists, or could not be read: see each piece on the left.")
     } else {
@@ -619,13 +627,59 @@ pub(super) fn waiting(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
     };
     label(ui, c + vec2(0.0, 6.0), Align2::CENTER_CENTER, title, 22.0, theme::TEXT);
     label(ui, c + vec2(0.0, 36.0), Align2::CENTER_CENTER, sub, 13.0, theme::DIM);
+    // what is under what was given, said before Analyse is pressed
+    let (pieces, left_out, looking) = app.found_waiting();
+    let listed = !pieces.is_empty() || left_out > 0 || looking;
+    let below = if listed { FOUND_ROWS.min(pieces.len().div_ceil(2)).max(1) as f32 * 24.0 + 78.0 } else { 0.0 };
+    if listed {
+        let list = Rect::from_min_size(pos2(c.x - 330.0, c.y + 62.0), vec2(660.0, below));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(list).layout(Layout::top_down(Align::Center)), |ui| found_waiting(app, ui));
+    }
     if !app.queued.is_empty() {
-        let row = Rect::from_center_size(c + vec2(0.0, 84.0), vec2(170.0, 36.0));
+        let row = Rect::from_center_size(c + vec2(0.0, 84.0 + below), vec2(170.0, 36.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)), |ui| {
-            if primary_r(ui, &format!("Analyse {} new", app.queued.len()), app.time, app.effects).on_hover_text(ANALYSE_HINT).clicked() {
+            if primary_r(ui, &format!("Analyse {} new", app.waiting()), app.time, app.effects).on_hover_text(ANALYSE_HINT).clicked() {
                 actions.push(if app.case.is_none() { Action::OpenOptions } else { Action::Analyse });
             }
         });
+    }
+}
+
+/// How many lines of pieces the list of what was found shows, two pieces a line.
+const FOUND_ROWS: usize = 5;
+
+/// What was found under the evidence that waits, before anything is read: how
+/// many of each kind, then each piece with its kind. While a folder is still
+/// being looked into it says so; with nothing to say it draws nothing.
+pub(super) fn found_waiting(app: &App, ui: &mut Ui) {
+    let (pieces, left_out, looking) = app.found_waiting();
+    if pieces.is_empty() && left_out == 0 && !looking {
+        return;
+    }
+    ui.label(RichText::new("FOUND IN WHAT YOU GAVE").font(theme::font(10.5)).color(theme::GOLD));
+    if pieces.is_empty() && left_out == 0 {
+        ui.label(RichText::new("looking inside…").font(theme::font(13.0)).color(theme::DIM));
+        return;
+    }
+    let found = super::reading::Found { pieces: &pieces, left_out, since: 0.0 };
+    let line = if pieces.is_empty() { format!("nothing faramir reads  ·  {left_out} left out") } else { found.line() };
+    ui.label(RichText::new(if looking { format!("{line}  ·  still looking…") } else { line }).font(theme::font(14.0)).color(theme::TEXT))
+        .on_hover_text("What Analyse will read: every disk image, triage package and folder of a host under what was given. What was left out is said on each piece of evidence, on the left.");
+    let shown = pieces.len().min(FOUND_ROWS * 2);
+    ui.add_space(2.0);
+    egui::Grid::new("found_waiting").num_columns(4).spacing(vec2(10.0, 5.0)).show(ui, |ui| {
+        for (i, (kind, name)) in pieces.iter().take(shown).enumerate() {
+            let color = super::reading::kind_color(kind);
+            let text: String = if name.chars().count() > 30 { name.chars().take(29).chain(['…']).collect() } else { name.clone() };
+            ui.label(RichText::new(*kind).font(theme::font(11.0)).color(color));
+            ui.label(RichText::new(text).font(theme::mono(12.5)).color(theme::TEXT)).on_hover_text(name);
+            if i % 2 == 1 {
+                ui.end_row();
+            }
+        }
+    });
+    if shown < pieces.len() {
+        ui.label(RichText::new(format!("and {} more", pieces.len() - shown)).font(theme::font(11.5)).color(theme::DIM));
     }
 }
 
@@ -1628,6 +1682,11 @@ pub(super) fn options(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Acti
         ui.set_width(660.0);
         ui.label(RichText::new(if new_case { "A new case: how it is hunted" } else { "How the case is hunted" }).font(theme::font(20.0)).color(theme::TEXT).strong());
         ui.label(RichText::new("Each of these can be changed later; the hunt then runs again over the rows already read, without reading any evidence twice.").font(theme::font(12.0)).color(theme::DIM));
+        // what is under the evidence given, said before the case is created
+        if !app.queued.is_empty() {
+            ui.add_space(8.0);
+            found_waiting(app, ui);
+        }
 
         option_title(
             ui,
@@ -1704,7 +1763,7 @@ pub(super) fn options(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Acti
         }
         ui.add_space(14.0);
         ui.horizontal(|ui| {
-            let (what, tip) = match (new_case, app.queued.len()) {
+            let (what, tip) = match (new_case, if app.queued.is_empty() { 0 } else { app.waiting() }) {
                 (true, n) => (format!("Create the case and analyse {n} piece{}", ending(n as u64)), "Create the case with these options, read its evidence, hunt the rows and write the timeline."),
                 (false, 0) => ("Save and hunt again".to_string(), "Save these options in the case and run the hunt again over the rows already read. No evidence is read again."),
                 (false, n) => (format!("Save and analyse {n} new"), "Save these options, read the new pieces of evidence and hunt the rows of the whole case again."),
