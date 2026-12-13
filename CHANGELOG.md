@@ -11,6 +11,9 @@
 - **A triage without `inetsrv\config` is read from the history.** Triage collections often bring `inetpub` and leave `Windows\System32\inetsrv\config` behind. With copies of the history (`inetpub\history\CFGHISTORY_<n>`) and no `applicationHost.config`, faramir now reads the newest copy as the configuration, for modules, handlers and the machine key, and dates each entry by the copies before it. It is the configuration as it was at its last change. Before, such a triage gave no IIS row at all. Found on two real triage packages of IIS servers.
 - **The web enrolment of the certificate services is stock.** Its application (`CertSrv`) gives `*.crl` and `*.p7b` to classic ASP as the role is installed; `H1033` flagged both. They are habitual there, and only there. The title of `H1033` now names classic ASP too.
 
+- **What was removed from the configuration is a row.** An entry (module, handler, machine key) that the history of IIS has and the configuration no longer does is read as `deleted`, dated by the first copy that has it, with by when it was gone at the start of its place and `recovered_from` `iis_history:CFGHISTORY_<n>`. A handler added, used and taken out again was in no row before.
+- **Sites outside `inetpub`.** The configuration says which folder each site is served from; its `web.config` is read there (`D:\sites\shop`), in a folder, a mounted volume or a disk image.
+- **`machine.config` and the global `web.config` of the .NET Framework** are read on a machine that has IIS: a handler or a machine key written there holds for every site.
 - **A guide for a case of IIS servers**, `docs/iis.md`: what to collect, how each entry gets its date, the baseline, the rules and how to read the rows as a timeline.
 
 ## 1.0.1 (2026-12-13)

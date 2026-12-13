@@ -472,6 +472,24 @@ fn stage_windows(fs: &dyn FileSystem, part_dir: &Path, snapshot: bool) -> usize 
     for (name, site) in listing(fs, "/inetpub").into_iter().filter(|(n, e)| e.kind == EntryKind::Dir && !n.eq_ignore_ascii_case("history")) {
         total += site_configs(fs, &site.path, &part_dir.join("inetpub").join(&name), 1);
     }
+    // on a server with IIS: the sites its configuration serves from another folder
+    // (`D:\sites\shop`, looked for in this volume), and the configuration of the .NET
+    // Framework every application of ASP.NET starts from
+    if let Some(config) = crate::windows::techniques::iis_config_of_volume(part_dir) {
+        let text = std::fs::read(&config).map(|b| String::from_utf8_lossy(&b).to_string()).unwrap_or_default();
+        for (_, parts) in crate::windows::techniques::iis_site_folders_of(&text) {
+            if parts[0].eq_ignore_ascii_case("inetpub") {
+                continue;
+            }
+            total += site_configs(fs, &format!("/{}", parts.join("/")), &parts.iter().fold(part_dir.to_path_buf(), |p, c| p.join(c)), 1);
+        }
+        for bits in ["Framework", "Framework64"] {
+            for (version, kept) in listing(fs, &format!("/Windows/Microsoft.NET/{bits}")).into_iter().filter(|(n, e)| e.kind == EntryKind::Dir && n.to_lowercase().starts_with('v')) {
+                let dest = ["Windows", "Microsoft.NET", bits, &version, "Config"].iter().fold(part_dir.to_path_buf(), |p, c| p.join(c));
+                total += copy_matching(fs, &format!("{}/Config", kept.path), &dest, |name| name.eq_ignore_ascii_case("machine.config") || name.eq_ignore_ascii_case("web.config"));
+            }
+        }
+    }
     for rel in [&["Program Files", "Google", "Chrome", "Application"][..], &["Program Files (x86)", "Google", "Chrome", "Application"][..], &["Program Files (x86)", "Microsoft", "Edge", "Application"][..]] {
         total += copy_matching(fs, &format!("/{}", rel.join("/")), &rel.iter().fold(part_dir.to_path_buf(), |p, c| p.join(c)), |name| name.to_lowercase().ends_with("external_extensions.json"));
     }

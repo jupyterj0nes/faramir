@@ -12,10 +12,12 @@ IIS decides what code runs for a request from its configuration. Whoever can wri
 | Handlers | `get-iis-handlers` | `windows:persistence:iis_handler` | The code that answers the requests for one path or file type (`*.aspx`, `trace.axd`). The row says both: `*.png -> System.Web.UI.PageHandlerFactory` is "requests for `.png` files are run by the page engine". |
 | Machine key | `get-iis-machine-key` | `windows:persistence:iis_machine_key` | The keys ASP.NET signs and encrypts ViewState and cookies with, when they are written by hand in the configuration. Whoever knows them can forge a ViewState the server will run. faramir says that the key is set, how long it is and with which algorithms. It never copies the key. |
 
-They are read from two places:
+They are read from four places:
 
 - `Windows\System32\inetsrv\config\applicationHost.config`: the configuration of the whole server.
 - Every `web.config` under `inetpub`, up to four folders deep: what a site or an application adds.
+- The `web.config` of a site served from another folder (`D:\sites\shop`): the configuration of the server says where each site is (`physicalPath`), and faramir looks there.
+- `machine.config` and the global `web.config` of the .NET Framework (`Windows\Microsoft.NET\Framework64\v4.0.30319\Config`): every application of ASP.NET on the machine starts from them, so a handler or a machine key written there holds for all the sites.
 
 ## What to collect
 
@@ -25,6 +27,8 @@ From each server, keeping the folders as they are on the disk:
 C:\Windows\System32\inetsrv\config\        the configuration of the server
 C:\inetpub\history\                        the copies IIS keeps of it (this is what dates the entries)
 C:\inetpub\...\web.config                  the configuration of each site
+D:\sites\...\web.config                   the same, for the sites served from another folder
+C:\Windows\Microsoft.NET\Framework*\v*\Config\   machine.config and web.config of the .NET Framework
 C:\Windows\System32\config\SOFTWARE        the registry hives: they give the host name and the rest of the persistence
 C:\Windows\System32\config\SYSTEM
 ```
@@ -41,6 +45,9 @@ A configuration file has no date per entry. faramir takes it from what IIS keeps
 
 - **An entry of `applicationHost.config`**: IIS saves a copy of the file to `inetpub\history\CFGHISTORY_<n>` when it changes. The date of the entry is the date of the first copy that has it. An entry that is already in the oldest copy has no date: it was there before the history that is kept. An entry that is in no copy takes the date of the file.
 - **An entry of a `web.config`**: the date the file was last written.
+
+- **An entry that was removed**: the history still has it. If a handler is in copies 2 and 3 and not in the configuration, faramir gives a row in state `deleted`, dated by copy 2 (when it was written), whose place starts with by when it was gone: `removed by 2026-12-14 08:02:11: handlers\img [path *.png, verb *]`. Somebody who adds a handler, uses it and takes it out again leaves that row. IIS keeps ten copies by default; what is older than the oldest copy is not recoverable this way.
+- **An entry of the .NET Framework's files**: the date the file was last written.
 
 Example: the history has copies 1 to 4. A handler for `*.png` is absent from copies 1 to 3 and present in copy 4, written on 12 December at 23:39. The row of that handler is dated 12 December 23:39, between whatever else was installed on the server that night.
 
@@ -100,7 +107,7 @@ For each flagged row, `hunt_why` says which rule matched and whether the row was
 
 ## What it does not read yet
 
-- Sites whose folder is outside `inetpub` (`D:\sites\shop`): their `web.config` is not found.
-- The `machine.config` and the global `web.config` of the .NET Framework.
-- A handler or a module that was removed again: it is in an older copy of the history and in no row.
+- A site outside `inetpub` in a triage package that did not collect its folder, or on a drive the evidence does not have.
+- A site on a network share (`\\server\web`).
+- An entry removed from a `web.config`: IIS keeps no history of those files.
 - The web shell itself: a `.aspx` file dropped in a site is a file, not a configuration entry. faramir reads what makes the server run code, not the content of the sites.

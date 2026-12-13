@@ -138,6 +138,8 @@ pub fn is_relevant_artifact(entry_name: &str) -> bool {
         || file_name == "applicationhost.config"
         // (a package whose root is the volume has `inetpub/...` with nothing before it)
         || (file_name == "web.config" && (lower.contains("/inetpub/") || lower.starts_with("inetpub/")) && !lower.contains("inetpub/history/"))
+        // (machine.config and the global web.config of the .NET Framework)
+        || ((file_name == "web.config" || file_name == "machine.config") && lower.contains("microsoft.net/framework") && lower.contains("/config/"))
         || (file_name == "manifest.json" && lower.contains("/extensions/"))
         || lower.contains("/policies/managed/")
         || lower.contains("/start menu/programs/startup/")
@@ -640,7 +642,7 @@ mod hostile_name_tests {
     /// package starts, and the copies IIS keeps of its own configuration are not sites.
     #[test]
     fn the_web_config_of_a_site_is_taken_from_a_package() {
-        for name in ["inetpub/wwwroot/web.config", "C/inetpub/wwwroot/app/Web.config", "host/C/inetpub/site/web.config"] {
+        for name in ["inetpub/wwwroot/web.config", "C/inetpub/wwwroot/app/Web.config", "host/C/inetpub/site/web.config", "C/Windows/Microsoft.NET/Framework64/v4.0.30319/Config/machine.config", "Windows/Microsoft.NET/Framework/v2.0.50727/CONFIG/web.config"] {
             assert!(is_relevant_artifact(name), "{name}");
         }
         for name in ["inetpub/history/CFGHISTORY_0000000001/web.config", "Users/bob/source/web.config"] {

@@ -16,7 +16,7 @@ One CSV, 19 columns: as wide as masstin's timeline, every faramir field in the s
 | 6 | `target_username` | `target_user_name` | `System`, `User`, `root`, the account of the crontab or the SSH key |
 | 7 | `confidence` | `target_domain_name` | How sure an entry that is not `live` is: `high`, `medium`, `low`; empty for `live` |
 | 8 | `processname` | `src_computer` | The image name: `updater.exe`, `run.sh`, `/usr/bin/snap` |
-| 9 | `recovered_from` | `src_ip` | Where an entry that is not `live` was found: `hive_cell:0x9bc0b8`, `hive_free_space:0x3d3328`, `txlog:476`, `usn:0x22a7d6f0`, `logfile:0x107f60` (the number of the record in `$LogFile`), `mft_record:1234`, `i30_slack:1234`, `vss:0`, `carved:0x1f400000`, `evtx:0x3fe10000:4242`, `eventlog:4242` (the id of the record in its log), `wmi_page:812` (the page of the WMI repository); empty for `live` |
+| 9 | `recovered_from` | `src_ip` | Where an entry that is not `live` was found: `hive_cell:0x9bc0b8`, `hive_free_space:0x3d3328`, `txlog:476`, `usn:0x22a7d6f0`, `logfile:0x107f60` (the number of the record in `$LogFile`), `mft_record:1234`, `i30_slack:1234`, `iis_history:CFGHISTORY_0000000003` (the last copy IIS kept of its configuration that has the entry), `vss:0`, `carved:0x1f400000`, `evtx:0x3fe10000:4242`, `eventlog:4242` (the id of the record in its log), `wmi_page:812` (the page of the WMI repository); empty for `live` |
 | 10 | `subject_username` | `subject_user_name` | the same account |
 | 11 | `reserved_3` | `subject_domain_name` | empty |
 | 12 | `pid` | `logon_id` | The process id when the row is a running process (`linux:process:…`), `0` otherwise |

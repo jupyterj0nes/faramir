@@ -1347,10 +1347,119 @@ fn with_no_configuration_of_iis_the_newest_copy_of_its_history_is_read() {
     // with the configuration itself on the volume, the history only dates
     write_at(&d, "C/Windows/System32/inetsrv/config/applicationHost.config", &iis_handlers_config(""), 1_700_300_000);
     let p = run_technique(TechniqueId::IisHandlers, &mut set, Some(&d.path));
-    assert_eq!(p.len(), 2, "{p:?}");
-    assert!(p.iter().all(|x| x.origin.replace('\\', "/").ends_with("inetsrv/config/applicationHost.config")), "{p:?}");
+    // (and what the newest copy has and the configuration does not was removed)
+    let (live, gone): (Vec<_>, Vec<_>) = p.iter().partition(|x| x.source.is_empty());
+    assert_eq!((live.len(), gone.len()), (2, 1), "{p:?}");
+    assert!(live.iter().all(|x| x.origin.replace('\\', "/").ends_with("inetsrv/config/applicationHost.config")), "{p:?}");
     // the modules are read the same way
     let only = TempDir::new("t_iis_history_only_modules");
     write_at(&only, "C/inetpub/history/CFGHISTORY_0000000003/applicationHost.config", &iis_config("", ""), 1_700_000_000);
     assert_eq!(run_technique(TechniqueId::IisModules, &mut set, Some(&only.path)).len(), 4);
+}
+/// An entry that was added to the configuration of IIS and taken out again is
+/// in no row of the configuration: the history still has it, and says between
+/// which two copies it was there.
+#[test]
+fn an_entry_of_iis_that_was_removed_is_read_from_the_history() {
+    const PLANTED: &str = r#"<add name="img" path="*.png" verb="*" type="System.Web.UI.PageHandlerFactory" />"#;
+    let d = TempDir::new("t_iis_removed");
+    write_at(&d, "C/inetpub/history/CFGHISTORY_0000000001/applicationHost.config", &iis_handlers_config(""), 1_700_000_000);
+    write_at(&d, "C/inetpub/history/CFGHISTORY_0000000002/applicationHost.config", &iis_handlers_config(PLANTED), 1_700_100_000);
+    write_at(&d, "C/inetpub/history/CFGHISTORY_0000000003/applicationHost.config", &iis_handlers_config(""), 1_700_200_000);
+    write_at(&d, "C/Windows/System32/inetsrv/config/applicationHost.config", &iis_handlers_config(""), 1_700_300_000);
+    diag::clear();
+    let mut set = HiveSet::empty();
+    let p = run_technique(TechniqueId::IisHandlers, &mut set, Some(&d.path));
+    assert_eq!(p.len(), 3, "{p:?}");
+    let gone: Vec<_> = p.iter().filter(|x| x.source == "deleted").collect();
+    assert_eq!(gone.len(), 1, "{p:?}");
+    let g = gone[0];
+    assert_eq!(g.value, "*.png -> System.Web.UI.PageHandlerFactory");
+    assert_eq!(g.timestamp, "2023-11-16 02:00:00.000", "written by the first copy that has it");
+    assert!(g.path.starts_with("removed by 2023-11-17 05:46:40: handlers\\img [path *.png"), "{}", g.path);
+    assert_eq!((g.recovered_from.as_str(), g.confidence.as_str()), ("iis_history:CFGHISTORY_0000000002", "high"));
+    assert!(g.origin.replace('\\', "/").ends_with("CFGHISTORY_0000000002/applicationHost.config"), "{}", g.origin);
+    assert!(p.iter().filter(|x| x.source.is_empty()).all(|x| x.recovered_from.is_empty() && x.confidence.is_empty()));
+    // in the last copy and not in the configuration: gone by the time the configuration was written
+    write_at(&d, "C/inetpub/history/CFGHISTORY_0000000003/applicationHost.config", &iis_handlers_config(PLANTED), 1_700_200_000);
+    let p = run_technique(TechniqueId::IisHandlers, &mut set, Some(&d.path));
+    let g = p.iter().find(|x| x.source == "deleted").unwrap();
+    assert!(g.path.starts_with("removed by 2023-11-18 09:33:20: "), "{}", g.path);
+    assert_eq!(g.recovered_from, "iis_history:CFGHISTORY_0000000003");
+    // a module, the same way
+    let m = TempDir::new("t_iis_removed_module");
+    write_at(&m, "C/inetpub/history/CFGHISTORY_0000000001/applicationHost.config", &iis_config("", ""), 1_700_000_000);
+    write_at(&m, "C/inetpub/history/CFGHISTORY_0000000002/applicationHost.config", &iis_config(r#"<add name="Tap" image="C:\ProgramData\tap.dll" />"#, ""), 1_700_100_000);
+    write_at(&m, "C/Windows/System32/inetsrv/config/applicationHost.config", &iis_config("", ""), 1_700_300_000);
+    let p = run_technique(TechniqueId::IisModules, &mut set, Some(&m.path));
+    let gone: Vec<_> = p.iter().filter(|x| x.source == "deleted").collect();
+    assert_eq!(gone.len(), 1, "{p:?}");
+    assert_eq!((gone[0].value.as_str(), gone[0].timestamp.as_str()), (r"C:\ProgramData\tap.dll", "2023-11-16 02:00:00.000"));
+    assert!(gone[0].path.starts_with("removed by 2023-11-18 09:33:20: "), "{}", gone[0].path);
+}
+
+/// A site served from a folder that is not under `inetpub` is found by what
+/// the configuration says of it, on its drive or on another one of the evidence.
+#[test]
+fn the_web_config_of_a_site_outside_inetpub_is_found_by_the_configuration() {
+    const SITES: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+  <system.applicationHost>
+    <sites>
+      <site name="Default Web Site" id="1"><application path="/"><virtualDirectory path="/" physicalPath="%SystemDrive%\inetpub\wwwroot" /></application></site>
+      <site name="shop" id="2"><application path="/"><virtualDirectory path="/" physicalPath="D:\sites\shop" /></application></site>
+      <site name="intranet" id="3"><application path="/"><virtualDirectory path="/" physicalPath="C:\web\intranet" /></application></site>
+      <site name="share" id="4"><application path="/"><virtualDirectory path="/" physicalPath="\\files\web" /></application></site>
+      <site name="gone" id="5"><application path="/"><virtualDirectory path="/" physicalPath="E:\nothing" /></application></site>
+    </sites>
+  </system.applicationHost>
+</configuration>"#;
+    let site = |path: &str| format!(r#"<configuration><system.webServer><handlers><add name="x" path="{path}" verb="*" type="System.Web.UI.PageHandlerFactory" /></handlers></system.webServer></configuration>"#);
+    assert_eq!(
+        faramir::windows::techniques::iis_site_folders_of(SITES),
+        vec![
+            (None, vec!["inetpub".to_string(), "wwwroot".to_string()]),
+            (Some('d'), vec!["sites".to_string(), "shop".to_string()]),
+            (Some('c'), vec!["web".to_string(), "intranet".to_string()]),
+            (Some('e'), vec!["nothing".to_string()]),
+        ]
+    );
+    let d = TempDir::new("t_iis_sites_elsewhere");
+    write_at(&d, "C/Windows/System32/inetsrv/config/applicationHost.config", SITES, 1_700_000_000);
+    write_at(&d, "C/inetpub/wwwroot/web.config", &site("*.one"), 1_700_100_000);
+    write_at(&d, "D/sites/shop/Web.config", &site("*.two"), 1_700_200_000);
+    write_at(&d, "C/web/intranet/app/web.config", &site("*.three"), 1_700_300_000);
+    // (a web.config nobody serves is not read)
+    write_at(&d, "C/Users/bob/source/web.config", &site("*.four"), 1_700_300_000);
+    diag::clear();
+    let mut set = HiveSet::empty();
+    let p = run_technique(TechniqueId::IisHandlers, &mut set, Some(&d.path));
+    let mut said: Vec<(&str, &str)> = p.iter().map(|x| (x.value.split(" -> ").next().unwrap(), x.timestamp.as_str())).collect();
+    said.sort();
+    assert_eq!(said, [("*.one", "2023-11-16 02:00:00.000"), ("*.three", "2023-11-18 09:33:20.000"), ("*.two", "2023-11-17 05:46:40.000")], "{p:?}");
+}
+
+/// `machine.config` and the global `web.config` of the .NET Framework are read
+/// on a volume that has IIS, and not on one that does not.
+#[test]
+fn the_configuration_of_the_framework_is_read_where_there_is_iis() {
+    const GLOBAL: &str = r#"<configuration><system.web><httpHandlers><add path="*.aspx" verb="*" type="System.Web.UI.PageHandlerFactory" validate="True" /><add path="*.jpg" verb="*" type="System.Web.UI.PageHandlerFactory" /></httpHandlers></system.web></configuration>"#;
+    const MACHINE: &str = r#"<configuration><system.web><machineKey validationKey="0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF" decryptionKey="AutoGenerate,IsolateApps" validation="SHA1" /></system.web></configuration>"#;
+    let d = TempDir::new("t_iis_framework");
+    write_at(&d, "C/Windows/Microsoft.NET/Framework64/v4.0.30319/Config/web.config", GLOBAL, 1_700_100_000);
+    write_at(&d, "C/Windows/Microsoft.NET/Framework64/v4.0.30319/Config/machine.config", MACHINE, 1_700_200_000);
+    diag::clear();
+    let mut set = HiveSet::empty();
+    assert!(run_technique(TechniqueId::IisHandlers, &mut set, Some(&d.path)).is_empty(), "no IIS on the volume");
+    assert!(run_technique(TechniqueId::IisMachineKey, &mut set, Some(&d.path)).is_empty());
+    write_at(&d, "C/Windows/System32/inetsrv/config/applicationHost.config", &iis_handlers_config(""), 1_700_000_000);
+    let p = run_technique(TechniqueId::IisHandlers, &mut set, Some(&d.path));
+    let of_framework: Vec<_> = p.iter().filter(|x| x.origin.replace('\\', "/").ends_with("Framework64/v4.0.30319/Config/web.config")).collect();
+    assert_eq!(of_framework.len(), 2, "{p:?}");
+    assert!(of_framework.iter().all(|x| x.timestamp == "2023-11-16 02:00:00.000"), "dated by the file");
+    assert!(of_framework.iter().any(|x| x.value == "*.jpg -> System.Web.UI.PageHandlerFactory"));
+    let k = run_technique(TechniqueId::IisMachineKey, &mut set, Some(&d.path));
+    assert_eq!(k.len(), 1, "{k:?}");
+    assert!(k[0].origin.to_lowercase().ends_with("machine.config") && k[0].value.contains("validationKey set by hand (64 characters)") && !k[0].value.contains("0123456789ABCDEF"), "{k:?}");
+    assert_eq!(k[0].timestamp, "2023-11-17 05:46:40.000");
 }

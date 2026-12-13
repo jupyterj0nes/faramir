@@ -2109,6 +2109,116 @@ fn iis_history_folder(config: &Path) -> Option<PathBuf> {
     config.ancestors().nth(5).and_then(|volume| child_named(volume, "inetpub")).and_then(|p| child_named(&p, "history"))
 }
 
+/// The kind of place a row of IIS that is no longer in the configuration was
+/// found in (`recovered_from`): `iis_history:CFGHISTORY_0000000003`, the last
+/// copy of the history that has it.
+pub const KIND_IIS_HISTORY: &str = "iis_history";
+
+/// What the history of IIS has and the configuration no longer does: an entry
+/// that was added and taken out again. Each with when it was written (the first
+/// copy that has it; nothing when the oldest copy already does), the last copy
+/// that has it, and by when it was gone (the copy after that one, or the
+/// configuration itself).
+fn iis_removed<'a, T>(history: &'a [(PathBuf, Vec<T>)], now: &[T], config: &Path, same: impl Fn(&T, &T) -> bool) -> Vec<(&'a T, String, PathBuf, String)> {
+    let mut gone: Vec<(&T, String, PathBuf, String)> = Vec::new();
+    for (i, (copy, had)) in history.iter().enumerate() {
+        for entry in had {
+            if now.iter().any(|n| same(n, entry)) || gone.iter().any(|(known, ..)| same(known, entry)) {
+                continue;
+            }
+            let last = (i..history.len()).rev().find(|&j| history[j].1.iter().any(|h| same(h, entry))).unwrap_or(i);
+            let when = if i == 0 { String::new() } else { file_mtime_string(copy, false) };
+            let by = history.get(last + 1).map(|next| file_mtime_string(&next.0, false)).unwrap_or_else(|| file_mtime_string(config, false));
+            gone.push((entry, when, history[last].0.clone(), by));
+        }
+    }
+    gone
+}
+
+/// The row of an entry of IIS that only the history has: `deleted`, found in
+/// the last copy that has it, its place starting with by when it was gone.
+fn iis_removed_row(technique: &str, when: String, place: String, value: String, copy: &Path, by: &str) -> Persistence {
+    let by = by.split('.').next().unwrap_or(by);
+    let mut p = persist(when, technique, if by.is_empty() { place } else { format!("removed by {by}: {place}") }, value, "System");
+    p.origin = copy.to_string_lossy().to_string();
+    p.source = super::deleted::SOURCE_DELETED.to_string();
+    p.confidence = "high".to_string();
+    p.recovered_from = format!("{KIND_IIS_HISTORY}:{}", copy.parent().and_then(|f| f.file_name()).map(|f| f.to_string_lossy().to_string()).unwrap_or_default());
+    p
+}
+
+/// The configuration of IIS a volume has: the file IIS reads, or with none
+/// the newest copy of its history.
+pub fn iis_config_of_volume(volume: &Path) -> Option<PathBuf> {
+    let live = ["Windows", "System32", "inetsrv", "config", IIS_CONFIG_FILE].iter().try_fold(volume.to_path_buf(), |at, part| child_named(&at, part));
+    if live.as_ref().is_some_and(|f| f.is_file()) {
+        return live;
+    }
+    let history = child_named(volume, "inetpub").and_then(|p| child_named(&p, "history"))?;
+    std::fs::read_dir(history)
+        .ok()?
+        .flatten()
+        .filter_map(|e| Some((iis_copy_number(&e.path())?, child_named(&e.path(), IIS_CONFIG_FILE)?)))
+        .max_by_key(|c| c.0)
+        .map(|c| c.1)
+}
+
+/// The folders the sites of a configuration are served from (`physicalPath` of
+/// each `virtualDirectory`), as the folders under the root of their drive:
+/// `D:\sites\shop` is `(Some('d'), ["sites", "shop"])`, and
+/// `%SystemDrive%\inetpub\wwwroot` is `(None, ["inetpub", "wwwroot"])`. A share
+/// (`\\server\web`) or a path with another variable is not a folder of the evidence.
+pub fn iis_site_folders_of(text: &str) -> Vec<(Option<char>, Vec<String>)> {
+    let Ok(doc) = roxmltree::Document::parse(text.trim_start_matches('\u{feff}')) else { return Vec::new() };
+    let mut found: Vec<(Option<char>, Vec<String>)> = Vec::new();
+    for node in doc.descendants().filter(|n| n.is_element() && n.tag_name().name() == "virtualDirectory") {
+        let Some(path) = node.attribute("physicalPath").map(|p| p.trim().replace('/', "\\")) else { continue };
+        let lower = path.to_lowercase();
+        let (drive, rest) = if lower.starts_with("%systemdrive%") {
+            (None, &path["%systemdrive%".len()..])
+        } else if path.len() > 2 && path.as_bytes()[1] == b':' && path.as_bytes()[0].is_ascii_alphabetic() {
+            (Some(lower.as_bytes()[0] as char), &path[2..])
+        } else {
+            continue;
+        };
+        let parts: Vec<String> = rest.split('\\').filter(|p| !p.is_empty()).map(str::to_string).collect();
+        if parts.is_empty() || parts.iter().any(|p| p.contains('%') || p == "..") || found.iter().any(|f| f.0 == drive && f.1 == parts) {
+            continue;
+        }
+        found.push((drive, parts));
+    }
+    found
+}
+
+/// The folder of the evidence a site is served from. A folder on the drive of
+/// the configuration is under its volume; one on another drive is looked for
+/// beside it, in a folder named by its letter (`C\`, `D\`: how a triage keeps
+/// several drives). In a volume that is not named by a letter (a mounted image)
+/// every folder is looked for in that volume.
+fn iis_site_folder(volume: &Path, drive: Option<char>, parts: &[String]) -> Option<PathBuf> {
+    let named = volume.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let letter = (named.len() == 1).then(|| named.chars().next()).flatten();
+    let base = match (drive, letter) {
+        (Some(d), Some(l)) if d != l => child_named(volume.parent()?, &d.to_string())?,
+        _ => volume.to_path_buf(),
+    };
+    parts.iter().try_fold(base, |at, part| child_named(&at, part)).filter(|p| p.is_dir())
+}
+
+/// Is this a configuration of the .NET Framework every application of ASP.NET
+/// on the machine starts from: `machine.config` or the global `web.config`, in
+/// `Windows\Microsoft.NET\Framework[64]\v<version>\Config`?
+pub fn is_framework_config(path: &Path) -> bool {
+    let parts: Vec<String> = path.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect();
+    let n = parts.len();
+    n >= 5
+        && (parts[n - 1] == "machine.config" || parts[n - 1] == IIS_SITE_CONFIG_FILE)
+        && parts[n - 2] == "config"
+        && parts[n - 3].starts_with('v')
+        && (parts[n - 4] == "framework" || parts[n - 4] == "framework64")
+        && parts[n - 5] == "microsoft.net"
+}
+
 /// The copies IIS keeps of its configuration (`inetpub\history\CFGHISTORY_<n>`,
 /// one each time the configuration changed, ten by default), oldest first, each
 /// with the entries `read` finds in it (its modules, its handlers). They are
@@ -2158,7 +2268,7 @@ pub fn get_iis_modules(config_files: &[PathBuf]) -> Vec<Persistence> {
                 continue;
             }
         };
-        if file.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(IIS_SITE_CONFIG_FILE)) {
+        if !file.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(IIS_CONFIG_FILE)) {
             // (a native module is declared for the whole server, never by a site)
             let when = file_mtime_string(file, false);
             for module in modules.into_iter().filter(|m| !m.native) {
@@ -2170,8 +2280,8 @@ pub fn get_iis_modules(config_files: &[PathBuf]) -> Vec<Persistence> {
             continue;
         }
         let history = iis_history_of(file, iis_modules_of);
-        for module in modules {
-            let first = history.iter().position(|(_, had)| had.iter().any(|h| h.same(&module)));
+        for module in &modules {
+            let first = history.iter().position(|(_, had)| had.iter().any(|h| h.same(module)));
             let when = match first {
                 _ if history.is_empty() => String::new(),
                 Some(0) => String::new(),
@@ -2182,6 +2292,11 @@ pub fn get_iis_modules(config_files: &[PathBuf]) -> Vec<Persistence> {
             let mut p = persist(when, technique, module.place(), module.runs.clone(), "System");
             p.origin = file.to_string_lossy().to_string();
             result.push(p);
+        }
+        // a module that was added and taken out again: only the history has it
+        for (module, when, copy, by) in iis_removed(&history, &modules, file, IisModule::same) {
+            out!("\t{}: {} (removed by {by})", module.name, module.runs);
+            result.push(iis_removed_row(technique, when, module.place(), module.runs.clone(), &copy, &by));
         }
     }
     result
@@ -2325,7 +2440,8 @@ fn iis_rows<T>(config_files: &[PathBuf], technique: &str, read: fn(&str) -> Resu
         if entries.is_empty() {
             continue;
         }
-        let of_a_site = file.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(IIS_SITE_CONFIG_FILE));
+        // (a web.config, or a configuration of the Framework: IIS keeps no history of them)
+        let of_a_site = !file.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(IIS_CONFIG_FILE));
         let history = if of_a_site { Vec::new() } else { iis_history_of(file, read) };
         for entry in &entries {
             let when = if of_a_site {
@@ -2343,6 +2459,12 @@ fn iis_rows<T>(config_files: &[PathBuf], technique: &str, read: fn(&str) -> Resu
             let mut p = persist(when, technique, place, value, "System");
             p.origin = file.to_string_lossy().to_string();
             result.push(p);
+        }
+        // an entry that was added and taken out again: only the history has it
+        for (entry, when, copy, by) in iis_removed(&history, &entries, file, same) {
+            let (place, value) = row(entry);
+            out!("\t{place}: {value} (removed by {by})");
+            result.push(iis_removed_row(technique, when, place, value, &copy, &by));
         }
     }
     result
@@ -2390,13 +2512,18 @@ pub fn get_iis_config_files(source: &Path) -> Vec<PathBuf> {
     // the volumes a configuration was found on, and the newest copy of each history
     let mut with_config: Vec<PathBuf> = Vec::new();
     let mut newest: Vec<(PathBuf, u64, PathBuf)> = Vec::new();
+    // the configuration of the .NET Framework, kept only for a volume that has IIS
+    let mut framework: Vec<PathBuf> = Vec::new();
     for entry in WalkDir::new(source).into_iter().flatten() {
-        if entry.file_name().to_string_lossy().eq_ignore_ascii_case(IIS_SITE_CONFIG_FILE) {
+        let name = entry.file_name().to_string_lossy();
+        if name.eq_ignore_ascii_case(IIS_SITE_CONFIG_FILE) || name.eq_ignore_ascii_case("machine.config") {
             // (judged by its place under the evidence, not by where the evidence is)
             let under = entry.path().strip_prefix(source).unwrap_or(entry.path());
             if is_iis_site_config(under) && entry.path().is_file() {
                 out!("\tFound {}", entry.path().display());
                 files.push(entry.path().to_path_buf());
+            } else if is_framework_config(entry.path()) && entry.path().is_file() {
+                framework.push(entry.path().to_path_buf());
             }
             continue;
         }
@@ -2426,10 +2553,35 @@ pub fn get_iis_config_files(source: &Path) -> Vec<PathBuf> {
             None => newest.push((volume, number, path.to_path_buf())),
         }
     }
+    let mut volumes = with_config.clone();
     for (volume, _, copy) in newest {
         if !with_config.contains(&volume) {
             out!("\tNo applicationHost.config in inetsrv\\config: the newest copy of the history is read, {}", copy.display());
             files.push(copy);
+            volumes.push(volume);
+        }
+    }
+    // the sites served from a folder that is not under inetpub (`D:\sites\shop`): the
+    // configuration says where each site is, and its web.config is read there
+    for volume in &volumes {
+        let Some(text) = iis_config_of_volume(volume).and_then(|f| std::fs::read(f).ok()).map(|b| task_xml_text(&b)) else { continue };
+        for (drive, parts) in iis_site_folders_of(&text) {
+            let Some(folder) = iis_site_folder(volume, drive, &parts) else { continue };
+            for entry in WalkDir::new(&folder).max_depth(IIS_SITE_DEPTH).into_iter().flatten() {
+                let path = entry.path();
+                if entry.file_name().to_string_lossy().eq_ignore_ascii_case(IIS_SITE_CONFIG_FILE) && path.is_file() && !files.iter().any(|f| f == path) {
+                    out!("\tFound {} (a site outside inetpub)", path.display());
+                    files.push(path.to_path_buf());
+                }
+            }
+        }
+    }
+    // machine.config and the global web.config of the Framework: every application of
+    // ASP.NET starts from them. Only where there is an IIS to serve one.
+    for file in framework {
+        if file.ancestors().nth(6).is_some_and(|volume| volumes.iter().any(|v| v == volume)) {
+            out!("\tFound {}", file.display());
+            files.push(file);
         }
     }
     files
