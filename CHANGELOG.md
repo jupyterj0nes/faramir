@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.1.0 (not released)
+## 1.0.1 (2026-12-13)
 
 ### IIS: handlers and the machine key
 

@@ -22,7 +22,7 @@ Faramir is the Rust successor of [Boromir](https://github.com/Alexgpsec/Persiste
 ## From the evidence to the persistence
 
 1. **The evidence, as it comes.** A disk image (E01, raw, VMDK, VHD/VHDX, QCOW2), a triage package (KAPE, Velociraptor, Cortex XDR, CyLR, UAC), a mounted volume or a single hive. Faramir finds the volumes, takes out the registry hives and the Linux configuration it needs, and rebuilds dirty hives from their transaction logs. [Supported evidence →](docs/evidence.md)
-2. **Every place persistence hides.** 74 Windows techniques, each read from the hive it lives in, and the Linux ones: cron and `at`, systemd and SysV init, shell profiles, the scripts run at login and when a network comes up, SSH, sudoers, PAM, polkit, udev, kernel modules, git hooks, what an initramfs runs. WMI subscriptions and BITS jobs are read from their own files. [Detected techniques →](docs/techniques.md)
+2. **Every place persistence hides.** 76 Windows techniques, each read from the hive it lives in, and the Linux ones: cron and `at`, systemd and SysV init, shell profiles, the scripts run at login and when a network comes up, SSH, sudoers, PAM, polkit, udev, kernel modules, git hooks, what an initramfs runs. WMI subscriptions and BITS jobs are read from their own files. [Detected techniques →](docs/techniques.md)
 3. **What was deleted, too.** Keys and values recovered from freed hive cells, what a Volume Shadow Copy still has, tasks and Startup entries from the `$MFT` and the change journal, the services and tasks the event logs saw installed, and with `--carve` the hives and log chunks no file system points to any more. [How it works →](docs/how-it-works.md)
 4. **It says what to look at.** Every row gets a state: a catalogue of what known-bad persistence looks like, and a statistical test that asks how unusual the entry is among the hosts of the case. No rules to write; the only date it asks for is when the investigation starts. [Hunting →](docs/hunting.md)
 5. **A window to read the case in.** Charts, a chronicle of every host over time, a map of the hosts where each one opens into everything that persists on it, and the table. Your verdicts and notes go into the timeline, and a row opens in agentc00pr (the case workbench of the same family, not public yet) and back. [The window →](docs/window.md)
@@ -77,7 +77,7 @@ One file, no installer, no runtime to install. Get the one for your system from 
 **Windows** (PowerShell, in the folder you downloaded to):
 
 ```powershell
-Rename-Item faramir-v1.0.0-windows.exe faramir.exe
+Rename-Item faramir-v1.0.1-windows.exe faramir.exe
 .\faramir.exe                                          # the window: drop the evidence on it
 .\faramir.exe -f D:\cases\HRSERVER.E01 -o hrserver.csv   # or straight to a timeline
 .\faramir.exe --live --ui                                # this computer, as it is now (asks for administrator rights)
@@ -88,7 +88,7 @@ A double click on the file opens the window too. The binary is not code-signed: 
 **Linux and macOS**:
 
 ```bash
-mv faramir-v1.0.0-linux faramir && chmod +x faramir     # macOS: also  xattr -d com.apple.quarantine faramir
+mv faramir-v1.0.1-linux faramir && chmod +x faramir     # macOS: also  xattr -d com.apple.quarantine faramir
 ./faramir -f /cases/HRSERVER.E01 -o hrserver.csv
 sudo ./faramir -d / -o this-host.csv                    # the machine you are on
 ```
