@@ -65,7 +65,13 @@ pub enum Step {
     /// Stopped if it is running; a service that was not running is no failure.
     StopService { name: String },
     DeleteService { name: String },
+    /// A change to the configuration of IIS, made by its own tool (`appcmd`),
+    /// which writes the file as IIS expects it. `file` is the file it changes.
+    IisConfig { file: PathBuf, args: Vec<String> },
 }
+
+/// The tool of IIS that changes its configuration, under `System32`.
+const APPCMD: &str = r"inetsrv\appcmd.exe";
 
 fn q(s: &str) -> String {
     format!("\"{s}\"")
@@ -90,6 +96,10 @@ impl Step {
             Step::DeleteTask { name } => format!("schtasks /delete /tn {} /f", q(name)),
             Step::StopService { name } => format!("sc stop {}", q(name)),
             Step::DeleteService { name } => format!("sc delete {}", q(name)),
+            Step::IisConfig { args, .. } => {
+                let shown: Vec<String> = args.iter().map(|a| if a.contains([' ', '[', '\'']) { q(a) } else { a.clone() }).collect();
+                format!("%windir%\\system32\\{APPCMD} {}", shown.join(" "))
+            }
         }
     }
 }
@@ -149,6 +159,9 @@ pub trait System {
     fn drive(&self) -> String;
     /// `C:\Windows`
     fn windows(&self) -> PathBuf;
+    /// The text of a configuration file of IIS as it is now; `None` when it
+    /// is not there or cannot be read.
+    fn file_text(&self, path: &Path) -> Option<String>;
 }
 
 /// How faramir removes a kind of entry.
@@ -161,10 +174,20 @@ enum Kind {
     StartupFile,
     Task,
     Service,
+    /// An entry of the configuration of IIS.
+    Iis(Iis),
+}
+
+/// What of the configuration of IIS a row is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Iis {
+    Module,
+    Handler,
+    MachineKey,
 }
 
 /// Kinds faramir does not remove yet, and whose removal would not harm Windows.
-const HARMLESS_BUT_NOT_YET: [&str; 10] = ["iis_module", "iis_handler", "iis_machine_key", "browser_extension", "bits_job", "wmi_event_subscription", "office_add-in", "outlook_home_page_or_macro", "powershell_profile_script", "windows_terminal_startonuserlogin"];
+const HARMLESS_BUT_NOT_YET: [&str; 7] = ["browser_extension", "bits_job", "wmi_event_subscription", "office_add-in", "outlook_home_page_or_macro", "powershell_profile_script", "windows_terminal_startonuserlogin"];
 
 /// The kinds removed as a key or a value of the registry. Each has its places in [`places`].
 const REGISTRY_KINDS: [&str; 16] = [
@@ -194,6 +217,9 @@ fn kind_of(slug: &str) -> Option<Kind> {
         "startup_folder" => Kind::StartupFile,
         "scheduled_task" | "scheduled_task__xml_" => Kind::Task,
         "windows_service" => Kind::Service,
+        "iis_module" => Kind::Iis(Iis::Module),
+        "iis_handler" => Kind::Iis(Iis::Handler),
+        "iis_machine_key" => Kind::Iis(Iis::MachineKey),
         s if REGISTRY_KINDS.contains(&s) => Kind::Registry,
         _ => return None,
     })
@@ -576,6 +602,8 @@ fn guard(steps: &[Step]) -> Result<(), FaramirError> {
             }
             Step::DeleteTask { name } => before.iter().any(|b| matches!(b, Step::ExportTask { name: n, .. } if n == name)),
             Step::DeleteService { name } => before.iter().any(|b| matches!(b, Step::ExportKey { key, .. } if key.to_ascii_lowercase().ends_with(&format!("\\services\\{}", name.to_ascii_lowercase())))),
+            // (the whole file, copied before the tool of IIS writes it)
+            Step::IisConfig { file, .. } => before.iter().any(|b| matches!(b, Step::CopyFile { from, .. } if from == file)),
             _ => true,
         };
         if !copied {
@@ -863,9 +891,268 @@ pub fn plan(row: Row<'_>, sys: &dyn System, backup: &Path) -> Result<Plan, Faram
                 backup: backup.to_path_buf(),
             }
         }
+        Kind::Iis(which) => iis_plan(which, row, sys, backup)?,
     };
     guard(&made.steps)?;
     Ok(made)
+}
+
+/// The configuration of the server, under the folder of Windows.
+const IIS_CONFIG: &str = r"System32\inetsrv\config\applicationHost.config";
+
+/// One entry of a configuration file of IIS, as the reading names it and as
+/// `appcmd` is told to take it out.
+struct IisEntry {
+    /// Where it is inside the file, as the row has it.
+    place: String,
+    /// What it runs, as the row has it.
+    said: String,
+    name: String,
+    /// The section of the configuration it is in, as `appcmd` names it.
+    section: &'static str,
+    /// The element of the section it is (`[name='x']`); `None` for a section
+    /// that is one element (`machineKey`).
+    element: Option<String>,
+    /// The `location path` it is declared for, inside the file.
+    location: String,
+}
+
+fn iis_entries(which: Iis, text: &str) -> Result<Vec<IisEntry>, String> {
+    use crate::windows::techniques::{iis_handlers_of, iis_machine_keys_of, iis_modules_of};
+    Ok(match which {
+        Iis::Handler => iis_handlers_of(text)?
+            .into_iter()
+            .map(|h| {
+                let classic = h.section.eq_ignore_ascii_case("httpHandlers");
+                IisEntry {
+                    place: h.place(),
+                    said: h.said(),
+                    section: if classic { "system.web/httpHandlers" } else { "system.webServer/handlers" },
+                    // (a handler of the classic pipeline has no name: it is its path and its verb)
+                    element: Some(if classic { format!("[path='{}',verb='{}']", h.path, h.verb) } else { format!("[name='{}']", h.name) }),
+                    name: if h.name.trim().is_empty() { h.path.clone() } else { h.name.clone() },
+                    location: h.location,
+                }
+            })
+            .collect(),
+        Iis::Module => iis_modules_of(text)?
+            .into_iter()
+            .map(|m| IisEntry {
+                place: m.place(),
+                said: m.runs.clone(),
+                section: match (m.native, m.classic) {
+                    (true, _) => "system.webServer/globalModules",
+                    (false, true) => "system.web/httpModules",
+                    (false, false) => "system.webServer/modules",
+                },
+                element: Some(format!("[name='{}']", m.name)),
+                name: m.name,
+                location: m.location,
+            })
+            .collect(),
+        Iis::MachineKey => iis_machine_keys_of(text)?.into_iter().map(|k| IisEntry { place: k.place(), said: k.said(), section: "system.web/machineKey", element: None, name: "machineKey".into(), location: k.location }).collect(),
+    })
+}
+
+/// The `location path`s of a configuration whose list of modules names
+/// `name`: where a native module is switched on. IIS does not start a site
+/// whose list names a module that is not installed, so a native module is
+/// taken out of these lists before it is taken out of the server.
+fn iis_switched_on(text: &str, name: &str) -> Vec<String> {
+    let Ok(doc) = roxmltree::Document::parse(text.trim_start_matches('\u{feff}')) else { return Vec::new() };
+    let mut at: Vec<String> = Vec::new();
+    for node in doc.descendants().filter(|n| n.is_element() && n.tag_name().name() == "add" && n.attribute("name").is_some_and(|v| v.trim().eq_ignore_ascii_case(name))) {
+        if !node.parent().is_some_and(|p| p.tag_name().name() == "modules") {
+            continue;
+        }
+        let location = node.ancestors().find(|a| a.is_element() && a.tag_name().name() == "location").and_then(|a| a.attribute("path")).unwrap_or("").trim().to_string();
+        if !at.iter().any(|l| l.eq_ignore_ascii_case(&location)) {
+            at.push(location);
+        }
+    }
+    at
+}
+
+/// What IIS calls the folder `folder` is served as (`Default Web Site/app/sub`),
+/// by the sites, applications and virtual directories of the configuration of
+/// the server: the one whose folder is `folder` or holds it most closely.
+/// `None` when no site is served from there now.
+fn iis_path_of(config: &str, folder: &Path, sys: &dyn System) -> Option<String> {
+    let doc = roxmltree::Document::parse(config.trim_start_matches('\u{feff}')).ok()?;
+    let parts = |p: &str| -> Vec<String> { p.replace('/', "\\").split('\\').filter(|s| !s.is_empty()).map(|s| s.to_ascii_lowercase()).collect() };
+    let wanted = parts(&folder.to_string_lossy());
+    let windows = sys.windows().to_string_lossy().to_string();
+    let mut best: Option<(usize, String)> = None;
+    for site in doc.descendants().filter(|n| n.is_element() && n.tag_name().name() == "site") {
+        let Some(name) = site.attribute("name").map(str::trim).filter(|n| !n.is_empty()) else { continue };
+        for app in site.children().filter(|n| n.is_element() && n.tag_name().name() == "application") {
+            for dir in app.children().filter(|n| n.is_element() && n.tag_name().name() == "virtualDirectory") {
+                let Some(physical) = dir.attribute("physicalPath") else { continue };
+                let mut physical = physical.trim().to_string();
+                for (variable, value) in [("%systemdrive%", sys.drive()), ("%windir%", windows.clone()), ("%systemroot%", windows.clone())] {
+                    if physical.to_ascii_lowercase().starts_with(variable) {
+                        physical = format!("{value}{}", &physical[variable.len()..]);
+                    }
+                }
+                let served = parts(&physical);
+                if served.is_empty() || served.len() > wanted.len() || served[..] != wanted[..served.len()] || served.iter().any(|p| p.contains('%')) {
+                    continue;
+                }
+                let mut path = name.to_string();
+                let inside: Vec<&str> = app.attribute("path").unwrap_or("/").split('/').chain(dir.attribute("path").unwrap_or("/").split('/')).filter(|s| !s.is_empty()).collect();
+                // (below the folder that is served, a folder is a path of the site: as the file names it)
+                let below: Vec<String> = folder.to_string_lossy().replace('/', "\\").split('\\').filter(|s| !s.is_empty()).skip(served.len()).map(str::to_string).collect();
+                for part in inside.iter().map(|s| s.to_string()).chain(below) {
+                    path.push('/');
+                    path.push_str(&part);
+                }
+                if !path.contains('/') {
+                    path.push('/');
+                }
+                if best.as_ref().is_none_or(|(depth, _)| served.len() > *depth) {
+                    best = Some((served.len(), path));
+                }
+            }
+        }
+    }
+    best.map(|(_, path)| path)
+}
+
+/// What is written to `appcmd` as it is: a name inside `[name='…']`, a path of a site.
+fn iis_plain(text: &str, what: &str) -> Result<(), FaramirError> {
+    plain(text, what)?;
+    if text.contains(['\'', '[', ']', ',']) || text.starts_with(['/', '-']) {
+        return Err(refused(format!("{what} has a character faramir does not pass to the tool of IIS: {text:?}. Remove it by hand")));
+    }
+    Ok(())
+}
+
+/// The plan for an entry of the configuration of IIS: a module, a handler,
+/// the keys of ASP.NET. The file is copied whole, and the entry is taken out
+/// by `appcmd`, the tool of IIS, which writes the file as IIS reads it.
+fn iis_plan(which: Iis, row: Row<'_>, sys: &dyn System, backup: &Path) -> Result<Plan, FaramirError> {
+    let kind = match which {
+        Iis::Module => "module",
+        Iis::Handler => "handler",
+        Iis::MachineKey => "machine key",
+    };
+    let rel = within_volume(row.source);
+    let lower = rel.to_ascii_lowercase();
+    let cut = lower.find(".config:").map(|at| at + ".config".len()).ok_or_else(|| refused(format!("{} does not name a configuration file of IIS", row.source)))?;
+    let (inside, place) = (&rel[..cut], rel[cut + 1..].trim());
+    if inside.contains("..") || inside.contains(':') {
+        return Err(refused(format!("{} does not name a configuration file of IIS", row.source)));
+    }
+    if lower.starts_with("inetpub\\history\\") || lower.contains("\\cfghistory_") {
+        return Err(refused(format!("this {kind} is in a copy IIS keeps of its configuration as it was ({inside}), not in the configuration of now: it was removed already")));
+    }
+    if lower.starts_with("windows\\microsoft.net\\") {
+        return Err(refused(format!(
+            "this {kind} is in the configuration of the .NET Framework ({inside}), which every site of the machine reads and Windows installs with entries of its own: faramir does not change it. If you are sure, edit the file by hand"
+        )));
+    }
+    let windows = sys.windows();
+    let server = windows.join(IIS_CONFIG);
+    let file = PathBuf::from(format!("{}\\{inside}", sys.drive()));
+    let of_the_server = file.to_string_lossy().eq_ignore_ascii_case(&server.to_string_lossy());
+    if !of_the_server && !file.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("web.config")) {
+        return Err(refused(format!("{inside} is not the configuration of the server nor the web.config of a site")));
+    }
+    let text = sys.file_text(&file).ok_or_else(|| gone(&file.display().to_string()))?;
+    let entries = iis_entries(which, &text).map_err(|e| refused(format!("{} cannot be read as a configuration of IIS now ({e})", file.display())))?;
+    let there: Vec<&IisEntry> = entries.iter().filter(|e| same(&e.place, place)).collect();
+    let entry = match there.as_slice() {
+        [] => return Err(gone(&format!("{place} in {}", file.display()))),
+        [one] if same(&one.said, row.command) => *one,
+        [one] => return Err(changed(&format!("{place} in {}", file.display()), &one.said)),
+        many => match many.iter().filter(|e| same(&e.said, row.command)).collect::<Vec<_>>().as_slice() {
+            [one] => **one,
+            _ => return Err(refused(format!("{} entries of {} are {place}: remove the one meant by hand", many.len(), file.display()))),
+        },
+    };
+    iis_plain(&entry.name, "the name of the entry")?;
+    if let Some(element) = &entry.element {
+        // (what is inside the quotes of `[name='…']`, `[path='…',verb='…']`)
+        for value in element.split('\'').skip(1).step_by(2) {
+            iis_plain(value, "the entry")?;
+        }
+    }
+    // what IIS calls the place the file configures, and where the tool writes
+    let (folder_path, commit) = if of_the_server {
+        (String::new(), Some("apphost".to_string()))
+    } else {
+        let folder = file.parent().unwrap_or(Path::new(""));
+        let config = sys.file_text(&server).ok_or_else(|| refused(format!("the configuration of IIS ({}) cannot be read now, so faramir cannot tell which site {} is of", server.display(), file.display())))?;
+        let path = iis_path_of(&config, folder, sys).ok_or_else(|| refused(format!("no site of IIS is served from {} now: its web.config configures nothing. If the file is to go, remove it by hand", folder.display())))?;
+        iis_plain(&path, "the path of the site")?;
+        // (an entry inside a `location` of the file is written where the file is)
+        let commit = (!entry.location.is_empty()).then(|| path.clone());
+        (path, commit)
+    };
+    let target = match (folder_path.is_empty(), entry.location.is_empty()) {
+        (true, true) => String::new(),
+        (true, false) => entry.location.clone(),
+        (false, true) => folder_path.clone(),
+        (false, false) => format!("{}/{}", folder_path.trim_end_matches('/'), entry.location.trim_matches('/')),
+    };
+    if !target.is_empty() {
+        iis_plain(&target, "the path of the site")?;
+    }
+    let change = |verb: &[&str], target: &str, section: &str, element: Option<&str>| {
+        let mut args: Vec<String> = verb.iter().map(|v| v.to_string()).collect();
+        if !target.is_empty() {
+            args.push(target.to_string());
+        }
+        args.push(format!("-section:{section}"));
+        if let Some(element) = element {
+            args.push(format!("/-{element}"));
+        }
+        if let Some(commit) = &commit {
+            args.push(format!("/commit:{commit}"));
+        }
+        Step::IisConfig { file: file.clone(), args }
+    };
+    let copy = backup.join(file.file_name().unwrap_or_default());
+    let mut steps = vec![Step::CopyFile { from: file.clone(), to: copy.clone() }];
+    let effect = match which {
+        Iis::MachineKey => {
+            if target.is_empty() {
+                return Err(refused(format!("the keys of ASP.NET are written for the whole server in {}: faramir does not take them out there. Edit the file by hand", file.display())));
+            }
+            steps.push(change(&["clear", "config"], &target, entry.section, None));
+            "The keys written in the configuration are taken out, and ASP.NET goes back to keys it generates by itself: whoever holds the old keys can no longer sign what the site trusts. Sessions and sign-ins made with the old keys stop being valid (users sign in again). On a farm of several servers, each server then generates its own: set a new shared key there instead.".to_string()
+        }
+        Iis::Module if entry.section.ends_with("/globalModules") => {
+            // IIS does not start a site whose list of modules names one that is not installed
+            for location in iis_switched_on(&text, &entry.name) {
+                if !location.is_empty() {
+                    iis_plain(&location, "the path of the site")?;
+                }
+                steps.push(change(&["set", "config"], &location, "system.webServer/modules", entry.element.as_deref()));
+            }
+            steps.push(change(&["set", "config"], "", entry.section, entry.element.as_deref()));
+            "The module is taken out of the lists of modules that name it and out of the modules of the server: IIS no longer loads its library into the processes that answer requests (IIS starts them again by itself). The library stays on disk.".to_string()
+        }
+        Iis::Module => {
+            steps.push(change(&["set", "config"], &target, entry.section, entry.element.as_deref()));
+            "The module is taken out of the configuration: IIS no longer runs its class on the requests of that site (IIS starts the application again by itself). Its file stays on disk.".to_string()
+        }
+        Iis::Handler => {
+            steps.push(change(&["set", "config"], &target, entry.section, entry.element.as_deref()));
+            "The handler is taken out of the configuration: IIS no longer answers those requests with it (IIS starts the application again by itself). What it ran stays on disk.".to_string()
+        }
+    };
+    Ok(Plan {
+        name: entry.name.clone(),
+        runs: entry.said.clone(),
+        what: format!("the IIS {kind} {}, which runs {}", entry.name, entry.said),
+        place: format!("{}: {}", file.display(), entry.place),
+        steps,
+        effect,
+        restore: format!("copy the file in the backup folder back over {} (the whole file goes back as it was when it was copied: what was changed in it since is lost).", file.display()),
+        undo: format!("copy /y \"{}\" \"{}\"", copy.display(), file.display()),
+        backup: backup.to_path_buf(),
+    })
 }
 
 /// The value lines `reg query` prints: those of the first key alone, or
@@ -984,6 +1271,13 @@ mod sys {
         fn windows(&self) -> PathBuf {
             std::env::var_os("SystemRoot").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
         }
+        fn file_text(&self, path: &Path) -> Option<String> {
+            // (a configuration is tens of KiB of XML: what is far larger is not one)
+            if path.metadata().ok()?.len() > 64 << 20 {
+                return None;
+            }
+            std::fs::read(path).ok().map(|bytes| crate::windows::techniques::task_xml_text(&bytes))
+        }
     }
 
     /// Does one step. `Err` says what the program answered.
@@ -1014,6 +1308,7 @@ mod sys {
                 Ok(())
             }
             Step::DeleteService { name } => said(run("sc.exe", &["delete", name])),
+            Step::IisConfig { args, .. } => said(run(APPCMD, &args.iter().map(String::as_str).collect::<Vec<_>>())),
         }
     }
 }
@@ -1101,6 +1396,8 @@ mod tests {
         files: BTreeSet<PathBuf>,
         /// The XML the Task Scheduler gives of each task.
         tasks: BTreeMap<String, String>,
+        /// The configuration files of IIS, by their path in lower case.
+        texts: BTreeMap<String, String>,
     }
 
     impl Fake {
@@ -1115,6 +1412,10 @@ mod tests {
         }
         fn task(mut self, name: &str, xml: &str) -> Self {
             self.tasks.insert(name.to_string(), xml.to_string());
+            self
+        }
+        fn text(mut self, path: &str, text: &str) -> Self {
+            self.texts.insert(path.to_ascii_lowercase(), text.to_string());
             self
         }
         /// A service as its key has it: `kind` and `start` as `reg query` prints them.
@@ -1155,6 +1456,9 @@ mod tests {
         }
         fn windows(&self) -> PathBuf {
             PathBuf::from("C:\\Windows")
+        }
+        fn file_text(&self, path: &Path) -> Option<String> {
+            self.texts.get(&path.to_string_lossy().to_ascii_lowercase()).cloned()
         }
     }
 
@@ -1550,6 +1854,194 @@ mod tests {
         let p = plan(row("windows:persistence:office_test_dll", "partition_0\\Users\\ana_NTUSER.DAT:SOFTWARE\\Microsoft\\Office test\\Special\\Perf\\(Default)", "C:\\Users\\Public\\o.dll"), &sys, &b()).unwrap();
         assert_eq!(p.steps[1], Step::DeleteValue { key: perf.into(), value: DEFAULT_VALUE.into() });
         assert_eq!(p.steps[1].command_line(), format!("reg delete \"{perf}\" /ve /f /reg:64"));
+    }
+
+    // ─── the configuration of IIS ───────────────────────────────────────────
+
+    const APPHOST: &str = r"C:\Windows\System32\inetsrv\config\applicationHost.config";
+    const APPHOST_ROW: &str = r"partition_0\Windows\System32\inetsrv\config\applicationHost.config";
+
+    /// A configuration of the server: two sites (one outside inetpub, with an
+    /// application and a virtual directory), a native module switched on for
+    /// the server and for one site, and entries inside a `location`.
+    fn apphost() -> String {
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+  <system.applicationHost>
+    <sites>
+      <site name="Default Web Site" id="1">
+        <application path="/"><virtualDirectory path="/" physicalPath="%SystemDrive%\inetpub\wwwroot" /></application>
+      </site>
+      <site name="Portal" id="2">
+        <application path="/"><virtualDirectory path="/" physicalPath="D:\Sites\Portal" /></application>
+        <application path="/shop">
+          <virtualDirectory path="/" physicalPath="C:\Sites\Shop" />
+          <virtualDirectory path="/img" physicalPath="C:\Sites\Images" />
+        </application>
+      </site>
+    </sites>
+  </system.applicationHost>
+  <system.webServer>
+    <globalModules>
+      <add name="StaticFileModule" image="%windir%\System32\inetsrv\static.dll" />
+      <add name="CacheHelper" image="C:\ProgramData\cache\helper.dll" />
+    </globalModules>
+    <modules>
+      <add name="StaticFileModule" lockItem="true" />
+      <add name="CacheHelper" />
+    </modules>
+    <handlers>
+      <add name="Uploader" path="*.upl" verb="*" type="Portal.Uploader, Portal" />
+    </handlers>
+  </system.webServer>
+  <location path="Portal/shop">
+    <system.webServer>
+      <modules><add name="CacheHelper" /><add name="Audit" type="Shop.Audit, Shop" /></modules>
+      <handlers><add name="Export" path="export.axd" verb="GET" type="Shop.Export, Shop" /></handlers>
+    </system.webServer>
+    <system.web><machineKey validationKey="0123456789ABCDEF0123456789ABCDEF" decryptionKey="AutoGenerate" validation="SHA1" /></system.web>
+  </location>
+</configuration>"#
+            .to_string()
+    }
+
+    fn site_config() -> String {
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+  <system.web>
+    <machineKey validationKey="0123456789ABCDEF0123456789ABCDEF" decryptionKey="FEDCBA9876543210" validation="SHA1" decryption="AES" />
+    <httpHandlers><add path="*.old" verb="GET,POST" type="Legacy.Handler, Legacy" /></httpHandlers>
+  </system.web>
+  <system.webServer>
+    <handlers><add name="Thumb" path="*.png" verb="*" type="System.Web.UI.PageHandlerFactory" /></handlers>
+    <modules><add name="Tracker" type="Shop.Tracker, Shop" /></modules>
+  </system.webServer>
+  <location path="admin">
+    <system.webServer><handlers><add name="Panel" path="panel.axd" verb="*" type="Shop.Panel, Shop" /></handlers></system.webServer>
+  </location>
+</configuration>"#
+            .to_string()
+    }
+
+    fn iis() -> Fake {
+        Fake::default().text(APPHOST, &apphost()).text(r"C:\Sites\Shop\web.config", &site_config()).text(r"C:\Sites\Shop\reports\web.config", &site_config()).text(r"C:\inetpub\wwwroot\web.config", &site_config())
+    }
+
+    /// The steps of a plan after the copy of the file, as the commands they are.
+    fn tool(p: &Plan, file: &str) -> Vec<String> {
+        assert_eq!(p.steps[0], Step::CopyFile { from: PathBuf::from(file), to: b().join(Path::new(file).file_name().unwrap()) }, "the whole file is copied first");
+        p.steps[1..].iter().map(|s| s.command_line().replace(r"%windir%\system32\inetsrv\appcmd.exe ", "")).collect()
+    }
+
+    #[test]
+    fn a_handler_of_a_site_outside_inetpub_is_taken_out_by_the_tool_of_iis_with_the_file_copied_first() {
+        let sys = iis();
+        let p = plan(row("windows:persistence:iis_handler", r"partition_0\Sites\Shop\web.config:handlers\Thumb [path *.png, verb *]", "*.png -> System.Web.UI.PageHandlerFactory"), &sys, &b()).unwrap();
+        assert_eq!(tool(&p, r"C:\Sites\Shop\web.config"), [r#"set config Portal/shop -section:system.webServer/handlers "/-[name='Thumb']""#]);
+        assert_eq!(p.name, "Thumb");
+        assert_eq!(p.undo, format!("copy /y \"{}\" \"C:\\Sites\\Shop\\web.config\"", b().join("web.config").display()));
+        assert!(p.text().contains("(a copy, before anything is removed)") && p.effect.contains("no longer answers"), "{}", p.text());
+        // the site of inetpub, whose folder the configuration writes with a variable
+        let p = plan(row("windows:persistence:iis_handler", r"partition_0\inetpub\wwwroot\web.config:handlers\Thumb [path *.png, verb *]", "*.png -> System.Web.UI.PageHandlerFactory"), &sys, &b()).unwrap();
+        assert_eq!(tool(&p, r"C:\inetpub\wwwroot\web.config"), [r#"set config "Default Web Site/" -section:system.webServer/handlers "/-[name='Thumb']""#]);
+        // a folder below the one that is served is a path of the site
+        let p = plan(row("windows:persistence:iis_handler", r"partition_0\Sites\Shop\reports\web.config:handlers\Thumb [path *.png, verb *]", "*.png -> System.Web.UI.PageHandlerFactory"), &sys, &b()).unwrap();
+        assert_eq!(tool(&p, r"C:\Sites\Shop\reports\web.config"), [r#"set config Portal/shop/reports -section:system.webServer/handlers "/-[name='Thumb']""#]);
+    }
+
+    #[test]
+    fn an_entry_inside_a_location_is_written_where_its_file_is() {
+        let sys = iis();
+        // of a web.config: the path is the site's plus the location's, and the file is the site's
+        let p = plan(row("windows:persistence:iis_handler", r"partition_0\Sites\Shop\web.config:handlers\Panel [path panel.axd, verb *, location admin]", "panel.axd -> Shop.Panel, Shop"), &sys, &b()).unwrap();
+        assert_eq!(tool(&p, r"C:\Sites\Shop\web.config"), [r#"set config Portal/shop/admin -section:system.webServer/handlers "/-[name='Panel']" /commit:Portal/shop"#]);
+        // of the configuration of the server
+        let p = plan(row("windows:persistence:iis_handler", &format!(r"{APPHOST_ROW}:handlers\Export [path export.axd, verb GET, location Portal/shop]"), "export.axd -> Shop.Export, Shop"), &sys, &b()).unwrap();
+        assert_eq!(tool(&p, APPHOST), [r#"set config Portal/shop -section:system.webServer/handlers "/-[name='Export']" /commit:apphost"#]);
+        let p = plan(row("windows:persistence:iis_handler", &format!(r"{APPHOST_ROW}:handlers\Uploader [path *.upl, verb *]"), "*.upl -> Portal.Uploader, Portal"), &sys, &b()).unwrap();
+        assert_eq!(tool(&p, APPHOST), [r#"set config -section:system.webServer/handlers "/-[name='Uploader']" /commit:apphost"#]);
+    }
+
+    #[test]
+    fn a_handler_of_the_classic_pipeline_is_named_by_its_path_and_its_verb() {
+        let p = plan(row("windows:persistence:iis_handler", r"partition_0\Sites\Shop\web.config:httpHandlers\*.old [path *.old, verb GET,POST]", "*.old -> Legacy.Handler, Legacy"), &iis(), &b());
+        // (a verb list has a comma, which is what separates the attributes for the tool)
+        assert!(why(p).contains("does not pass to the tool of IIS"));
+        let one = Fake::default().text(APPHOST, &apphost()).text(r"C:\Sites\Shop\web.config", &site_config().replace("GET,POST", "GET"));
+        let p = plan(row("windows:persistence:iis_handler", r"partition_0\Sites\Shop\web.config:httpHandlers\*.old [path *.old, verb GET]", "*.old -> Legacy.Handler, Legacy"), &one, &b()).unwrap();
+        assert_eq!(tool(&p, r"C:\Sites\Shop\web.config"), [r#"set config Portal/shop -section:system.web/httpHandlers "/-[path='*.old',verb='GET']""#]);
+    }
+
+    #[test]
+    fn a_module_goes_out_of_every_list_that_names_it_before_it_goes_out_of_the_server() {
+        let sys = iis();
+        let p = plan(row("windows:persistence:iis_module", &format!(r"{APPHOST_ROW}:globalModules\CacheHelper"), r"C:\ProgramData\cache\helper.dll"), &sys, &b()).unwrap();
+        assert_eq!(
+            tool(&p, APPHOST),
+            [
+                r#"set config -section:system.webServer/modules "/-[name='CacheHelper']" /commit:apphost"#,
+                r#"set config Portal/shop -section:system.webServer/modules "/-[name='CacheHelper']" /commit:apphost"#,
+                r#"set config -section:system.webServer/globalModules "/-[name='CacheHelper']" /commit:apphost"#,
+            ],
+            "a list that names a module that is not installed stops the site"
+        );
+        // a managed module: one entry, where it is declared
+        let p = plan(row("windows:persistence:iis_module", &format!(r"{APPHOST_ROW}:modules\Audit (location Portal/shop)"), "Shop.Audit, Shop"), &sys, &b()).unwrap();
+        assert_eq!(tool(&p, APPHOST), [r#"set config Portal/shop -section:system.webServer/modules "/-[name='Audit']" /commit:apphost"#]);
+        let p = plan(row("windows:persistence:iis_module", r"partition_0\Sites\Shop\web.config:modules\Tracker", "Shop.Tracker, Shop"), &sys, &b()).unwrap();
+        assert_eq!(tool(&p, r"C:\Sites\Shop\web.config"), [r#"set config Portal/shop -section:system.webServer/modules "/-[name='Tracker']""#]);
+    }
+
+    #[test]
+    fn the_keys_of_asp_net_are_cleared_and_the_plan_says_what_that_does() {
+        let sys = iis();
+        let said = "machineKey: validationKey set by hand (32 characters), decryptionKey set by hand (16 characters), validation SHA1, decryption AES";
+        let p = plan(row("windows:persistence:iis_machine_key", r"partition_0\Sites\Shop\web.config:machineKey", said), &sys, &b()).unwrap();
+        assert_eq!(tool(&p, r"C:\Sites\Shop\web.config"), ["clear config Portal/shop -section:system.web/machineKey"]);
+        assert!(p.effect.contains("sign in again") && p.effect.contains("farm"), "{}", p.effect);
+        assert!(!p.text().contains("0123456789ABCDEF"), "the keys are never written in a plan");
+        let inside = "machineKey: validationKey set by hand (32 characters), decryptionKey generated by ASP.NET, validation SHA1";
+        let p = plan(row("windows:persistence:iis_machine_key", &format!(r"{APPHOST_ROW}:machineKey (location Portal/shop)"), inside), &sys, &b()).unwrap();
+        assert_eq!(tool(&p, APPHOST), ["clear config Portal/shop -section:system.web/machineKey /commit:apphost"]);
+    }
+
+    #[test]
+    fn an_entry_of_iis_that_is_gone_changed_or_not_of_a_site_is_refused() {
+        let sys = iis();
+        let handler = |source: &str, runs: &str| plan(row("windows:persistence:iis_handler", source, runs), &sys, &b());
+        assert!(why(handler(r"partition_0\Sites\Shop\web.config:handlers\Ghost [path *.x, verb *]", "*.x -> A.B")).contains("not there now"));
+        assert!(why(handler(r"partition_0\Sites\Shop\web.config:handlers\Thumb [path *.png, verb *]", "*.png -> Some.Other, Thing")).contains("does not run what the row says now"));
+        assert!(why(handler(r"partition_0\Sites\Gone\web.config:handlers\Thumb [path *.png, verb *]", "*.png -> System.Web.UI.PageHandlerFactory")).contains("not there now"));
+        // a copy of the history, the configuration of the Framework, a file that is no configuration of a site
+        let old = r"partition_0\inetpub\history\CFGHISTORY_0000000004\applicationHost.config:removed by 2026-12-12 23:44:11: handlers\Thumb [path *.png, verb *]";
+        assert!(why(handler(old, "*.png -> System.Web.UI.PageHandlerFactory")).contains("removed already"));
+        let framework = r"partition_0\Windows\Microsoft.NET\Framework64\v4.0.30319\Config\web.config:httpHandlers\trace.axd [path trace.axd, verb *]";
+        assert!(why(handler(framework, "trace.axd -> System.Web.Handlers.TraceHandler")).contains(".NET Framework"));
+        assert!(why(handler(r"partition_0\Sites\Shop\other.config:handlers\Thumb [path *.png, verb *]", "x")).contains("not the configuration of the server nor the web.config of a site"));
+        assert!(why(handler(r"partition_0\Sites\..\Windows\web.config:handlers\Thumb [path *.png, verb *]", "x")).contains("does not name a configuration file"));
+        // a web.config in a folder no site is served from configures nothing
+        let stray = Fake::default().text(APPHOST, &apphost()).text(r"C:\Temp\web.config", &site_config());
+        let p = plan(row("windows:persistence:iis_handler", r"partition_0\Temp\web.config:handlers\Thumb [path *.png, verb *]", "*.png -> System.Web.UI.PageHandlerFactory"), &stray, &b());
+        assert!(why(p).contains("no site of IIS is served from"));
+    }
+
+    #[test]
+    fn a_name_that_would_say_something_else_to_the_tool_of_iis_is_refused() {
+        let odd = site_config().replace("name=\"Thumb\"", "name=\"Th'] /+[name='x\"");
+        let sys = Fake::default().text(APPHOST, &apphost()).text(r"C:\Sites\Shop\web.config", &odd);
+        let p = plan(row("windows:persistence:iis_handler", r"partition_0\Sites\Shop\web.config:handlers\Th'] /+[name='x [path *.png, verb *]", "*.png -> System.Web.UI.PageHandlerFactory"), &sys, &b());
+        assert!(why(p).contains("does not pass to the tool of IIS"));
+    }
+
+    #[test]
+    fn the_tool_of_iis_never_writes_a_file_that_was_not_copied() {
+        let change = Step::IisConfig { file: PathBuf::from(APPHOST), args: vec!["set".into(), "config".into()] };
+        assert!(guard(std::slice::from_ref(&change)).is_err());
+        let other = Step::CopyFile { from: PathBuf::from(r"C:\Sites\Shop\web.config"), to: b().join("web.config") };
+        assert!(guard(&[other, change.clone()]).is_err(), "the copy of another file is not a copy of this one");
+        let copy = Step::CopyFile { from: PathBuf::from(APPHOST), to: b().join("applicationHost.config") };
+        assert!(guard(&[copy, change.clone()]).is_ok());
+        assert!(change.changes());
     }
 
     #[test]

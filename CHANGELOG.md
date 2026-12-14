@@ -2,6 +2,14 @@
 
 ## Not released yet
 
+### Removing an entry from this machine
+
+- **`--live-remove` takes out a module, a handler and the keys of ASP.NET of IIS.** From the configuration of the server (`applicationHost.config`) or the `web.config` of a site, under `inetpub` or not. The file is read again and the entry removed only if it still runs what the row said; the file is copied whole to the backup folder; the entry is taken out with `appcmd`, the tool of IIS, by the path IIS gives the folder (worked out from its sites, applications and virtual directories). A native module leaves every list of modules that names it first. Clearing the keys of ASP.NET says what it does to sessions and to a farm. Refused: an entry only the history of IIS has, the configuration of the .NET Framework, keys written for the whole server, a `web.config` no site is served from. In the window, **Remove from this computer…** on those rows. See [usage](docs/usage.md#removing-an-entry-from-this-machine).
+
+### A hive that was cut short
+
+- **A hive whose root key points past its end is read.** The reader stopped on the root itself (its list of values was in the part that is gone) and the hive was left out whole (`ERR_WIN_HIVE_PARSE_PANIC`, 3024). What the root points to and is not there is now left out, as for any other key, and the keys below it are read (`ERR_WIN_HIVE_CELLS_LEFT_OUT`, 3052, says what was left out and that no transaction log was applied to that hive).
+
 ### Deleted persistence
 
 - **A deleted value says which key it was in and when it was removed.** A value deleted from the registry comes back from its free cell with its name and what it ran, and until now as a value of no known key, with no date. When the list of values of a key still points to that cell (it does when the value was the last one added to the key, which is what an entry planted and later removed is), the row now names the key, is a row of that key's technique (`registry_run_key`, not `deleted_registry_persistence`), and is dated by the last write of the key, which is the removal: `deleted value Microsoft\Windows\CurrentVersion\Run\Updater, removed by 2026-12-14 08:24:56.316 (the last write of its key)`. With the row the transaction logs give (the value as it was written, with its date), an entry that was set and removed is two rows: when it was set and when it was removed. Measured on a Windows Server: a Run value set at 08:21:39.981 and removed at 08:24:56.390 comes back as 08:21:39.905 and 08:24:56.316. When the lists of two keys point to the same cell (a cell is used again), the row names both and is `low`; a key that has a value of that name today is not named. See [how it works](docs/how-it-works.md).

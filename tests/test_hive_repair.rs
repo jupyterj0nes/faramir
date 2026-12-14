@@ -439,3 +439,23 @@ fn a_list_of_subkeys_just_past_the_end_of_the_file_is_repaired_too() {
     assert!(!diag::has("ERR_WIN_KEY_NOT_FOUND"), "what is repaired is not said as a key that is not found: {:?}", diag::snapshot());
     assert_eq!(values(&run_technique(TechniqueId::Run, &mut set, None)).len(), 3, "and the rest of the hive is read");
 }
+
+/// The root key itself can point past the end of a hive that was cut short:
+/// its list of values. The hive is not opened then, and nothing of it is read,
+/// though every key below the root is whole.
+#[test]
+fn a_root_whose_list_of_values_is_past_the_end_is_read_without_its_values() {
+    let d = TempDir::new("rep_root_values");
+    let mut b = software();
+    let root = BASE + u32_at(&b, 0x24) as usize + 4;
+    assert_eq!(&b[root..root + 2], b"nk");
+    let past = (b.len() - BASE + 8 * 4096 + 0x20) as u32;
+    b[root + 36..root + 40].copy_from_slice(&2u32.to_le_bytes());
+    b[root + 40..root + 44].copy_from_slice(&past.to_le_bytes());
+    let (mut set, _) = set_of(&d, &b);
+    diag::clear();
+    let p = run_technique(TechniqueId::Run, &mut set, None);
+    assert_eq!(values(&p).len(), 3, "{:?}", diag::snapshot());
+    assert!(!diag::has("ERR_WIN_HIVE_PARSE_PANIC") && !diag::has("ERR_WIN_TECH_PANIC"), "{:?}", diag::snapshot());
+    assert!(diag::has("ERR_WIN_HIVE_CELLS_LEFT_OUT"), "{:?}", diag::snapshot());
+}

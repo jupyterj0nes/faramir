@@ -1453,7 +1453,7 @@ pub fn get_startup_programs(startup_files: &[PathBuf]) -> Vec<Persistence> {
 
 /// The text of a task XML file: Windows writes them in UTF-16 LE with a BOM;
 /// a hand-made one may be UTF-8.
-fn task_xml_text(bytes: &[u8]) -> String {
+pub(crate) fn task_xml_text(bytes: &[u8]) -> String {
     match bytes {
         [0xFF, 0xFE, rest @ ..] => {
             let units: Vec<u16> = rest.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();

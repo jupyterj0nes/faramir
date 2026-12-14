@@ -290,13 +290,17 @@ pub fn open_hive(info: &HiveInfo) -> Result<OpenedHive, FaramirError> {
     // The deleted cells are scanned by `deleted` when it is their turn, on these same bytes.
     let opts = dirtyhive::OpenOptions::new().search_root(info.evidence_root.clone()).recover_deleted(false);
     let opened = dirtyhive::Hive::open(&info.path, &opts);
-    // (what the hive is was said when it was classified)
-    let seen = absorb(&[9, 10]);
+    // (what the hive is was said when it was classified; a reader that stops on
+    // the root key is said here, when the hive cannot be read around it)
+    let seen = absorb(&[9, 10, 12]);
     let hive = match opened {
         Ok(h) => h,
         Err(e) => {
             let (id, err) = (e.code.id, convert(e));
-            return Err(if seen.contains(&id) { err } else { diag::record(err) });
+            match (id == 12).then(|| open_around_the_root(info, &opts)).flatten() {
+                Some(h) => h,
+                None => return Err(if seen.contains(&id) && id != 12 { err } else { diag::record(err) }),
+            }
         }
     };
     let (parsed, bytes, opened_info) = hive.into_parts();
@@ -315,6 +319,27 @@ pub fn open_hive(info: &HiveInfo) -> Result<OpenedHive, FaramirError> {
         out!("\t    [!] No transaction log applied, proceeding with dirty state");
     }
     Ok(OpenedHive { hive: parsed, bytes, recovery })
+}
+
+/// The reader stopped on the root key of a hive: what the root points to and
+/// is not in the file (a hive cut short has its lists past its end) is taken
+/// out of a copy held in memory, as [`super::repair`] does for any key, and
+/// the hive is opened from that copy. The keys below the root are read. The
+/// transaction logs are not applied to such a hive: it is said.
+fn open_around_the_root(info: &HiveInfo, opts: &dirtyhive::OpenOptions) -> Option<dirtyhive::Hive> {
+    const LARGEST: u64 = 2 << 30;
+    if info.path.metadata().ok()?.len() > LARGEST {
+        return None;
+    }
+    let (bytes, done) = super::repair::repair(std::fs::read(&info.path).ok()?)?;
+    if !done.anything() {
+        return None;
+    }
+    let hive = dirtyhive::Hive::from_bytes(bytes, &info.file_name(), opts);
+    let _ = dirtyhive::diag::drain();
+    let hive = hive.ok()?;
+    diag::record(FaramirError::HiveCellsLeftOut(format!("{}: {done}; the root key pointed to them, and the hive is read as the file has it, with no transaction log applied", info.path.display())));
+    Some(hive)
 }
 
 /// Convenience: classify + open a single file.
