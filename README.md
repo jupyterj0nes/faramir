@@ -77,7 +77,7 @@ One file, no installer, no runtime to install. Get the one for your system from 
 **Windows** (PowerShell, in the folder you downloaded to):
 
 ```powershell
-Rename-Item faramir-v1.0.2-windows.exe faramir.exe
+Rename-Item faramir-v1.0.3-windows.exe faramir.exe
 .\faramir.exe                                          # the window: drop the evidence on it
 .\faramir.exe -f D:\cases\HRSERVER.E01 -o hrserver.csv   # or straight to a timeline
 .\faramir.exe --live --ui                                # this computer, as it is now (asks for administrator rights)
@@ -88,7 +88,7 @@ A double click on the file opens the window too. The binary is not code-signed: 
 **Linux and macOS**:
 
 ```bash
-mv faramir-v1.0.2-linux faramir && chmod +x faramir     # macOS: also  xattr -d com.apple.quarantine faramir
+mv faramir-v1.0.3-linux faramir && chmod +x faramir     # macOS: also  xattr -d com.apple.quarantine faramir
 ./faramir -f /cases/HRSERVER.E01 -o hrserver.csv
 sudo ./faramir -d / -o this-host.csv                    # the machine you are on
 ```
