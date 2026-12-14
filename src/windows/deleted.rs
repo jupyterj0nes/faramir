@@ -66,6 +66,172 @@ pub struct RawValue {
     pub interior: bool,
     /// The text was read out of binary data.
     pub from_binary: bool,
+    /// The keys it may have been a value of, for a deleted value no deleted
+    /// key holds: see [`Owner`]. One, most of the time; the one written last
+    /// first.
+    pub owners: Vec<Owner>,
+}
+
+/// The key a deleted value was in, when the list of values of a key in use
+/// still points to the cell of the value.
+///
+/// Windows takes a value out of a key by moving up the entries of the list
+/// that come after it and counting one less: the list keeps its size. When the
+/// value was the last of the list (the one added last, which is what an entry
+/// added and then taken away is), nothing is moved over its entry, and the
+/// list still holds the offset of its cell past the entries it counts. That
+/// ties the value to the key. And taking a value out writes the key: its last
+/// write is the removal, or something done to the key after it.
+///
+/// A cell is used again: the value of one key is deleted, the cell is given to
+/// a value of another key, and that one is deleted too. Then two lists point
+/// to the cell, the first with what it held before. Nothing in the hive says
+/// which of the two the value of today was in, so both are given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Owner {
+    /// Root-relative path of the key (`Microsoft\Windows\CurrentVersion\Run`).
+    pub path: String,
+    /// Last write of the key: the value was removed then, or before.
+    pub timestamp_filetime: u64,
+    /// Offset of the key cell.
+    pub offset: u32,
+    /// The names of the values the key has today, in lower case. A value
+    /// whose name is among them was written again, not removed.
+    pub has_today: Vec<String>,
+}
+
+/// How the row of a deleted value says its date is the last write of its key:
+/// when the value was removed, not when it was set.
+pub const REMOVED_BY_NOTE: &str = "(the last write of its key)";
+
+/// More hops than a path has keys: a chain of parents that long is a loop.
+const MAX_PARENTS: usize = 512;
+/// More values than a key has.
+const MAX_LIST_VALUES: usize = 100_000;
+/// More keys pointing to one cell than are worth saying: past this the cell
+/// has been through too many hands for a list to say anything.
+pub const MAX_OWNERS: usize = 3;
+
+/// For each of `orphans` (offsets of the cells of deleted values), the keys in
+/// use whose list of values still points to it, past the entries the key
+/// counts: the one written last first. A value more than [`MAX_OWNERS`] keys
+/// point to is given to none.
+pub fn owners_of(bytes: &[u8], orphans: &std::collections::HashSet<u32>) -> std::collections::HashMap<u32, Vec<Owner>> {
+    use std::collections::HashMap;
+    let mut out = HashMap::new();
+    if orphans.is_empty() || bytes.len() < BASE_BLOCK_SIZE + HBIN_HEADER {
+        return out;
+    }
+    let r = &bytes[BASE_BLOCK_SIZE..];
+    let root = u32::from_le_bytes([bytes[0x24], bytes[0x25], bytes[0x26], bytes[0x27]]);
+    let u16_at = |b: &[u8], o: usize| u16::from_le_bytes([b[o], b[o + 1]]) as usize;
+    let u32_at = |b: &[u8], o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+    // every key in use: its name and its parent, for the path of the few that are owners
+    let mut keys: HashMap<u32, (String, u32, u64)> = HashMap::new();
+    // (the value, the key)
+    let mut found: Vec<(u32, u32)> = Vec::new();
+    // the names of the values of each such key
+    let mut names_of: HashMap<u32, Vec<String>> = HashMap::new();
+    let value_name = |at: usize| -> Option<String> {
+        let raw = i32::from_le_bytes(r.get(at..at + 4)?.try_into().ok()?);
+        let p = r.get(at + 4..at + raw.unsigned_abs() as usize)?;
+        if raw >= 0 || p.len() < 20 || &p[..2] != b"vk" {
+            return None;
+        }
+        let len = u16_at(p, 2);
+        let name = p.get(20..20 + len)?;
+        Some(if len == 0 {
+            "(default)".to_string()
+        } else if u16_at(p, 16) & 1 != 0 {
+            name.iter().map(|b| (*b as char).to_ascii_lowercase()).collect()
+        } else {
+            String::from_utf16_lossy(&name.chunks_exact(2).map(|u| u16::from_le_bytes([u[0], u[1]])).collect::<Vec<_>>()).to_lowercase()
+        })
+    };
+    let mut pos = 0usize;
+    while pos + HBIN_HEADER <= r.len() {
+        let size = if &r[pos..pos + 4] == b"hbin" { u32_at(r, pos + 8) as usize } else { 0 };
+        if size == 0 || !size.is_multiple_of(4096) || pos + size > r.len() {
+            pos += 4096;
+            continue;
+        }
+        let end = pos + size;
+        let mut c = pos + HBIN_HEADER;
+        while c + 8 <= end {
+            let raw = i32::from_le_bytes([r[c], r[c + 1], r[c + 2], r[c + 3]]);
+            let csize = raw.unsigned_abs() as usize;
+            if csize < 8 || !csize.is_multiple_of(8) || c + csize > end {
+                break;
+            }
+            let p = &r[c + 4..c + csize];
+            if raw < 0 && p.len() >= 0x4c && &p[..2] == b"nk" {
+                let name_len = u16_at(p, 0x48);
+                if name_len > 0 && 0x4c + name_len <= p.len() {
+                    let name: String = if u16_at(p, 2) & 0x20 != 0 {
+                        p[0x4c..0x4c + name_len].iter().map(|b| *b as char).collect()
+                    } else {
+                        String::from_utf16_lossy(&p[0x4c..0x4c + name_len].chunks_exact(2).map(|u| u16::from_le_bytes([u[0], u[1]])).collect::<Vec<_>>())
+                    };
+                    let stamp = u64::from_le_bytes(p[4..12].try_into().unwrap());
+                    keys.insert(c as u32, (name, u32_at(p, 0x10), stamp));
+                    let (count, list) = (u32_at(p, 0x24) as usize, u32_at(p, 0x28) as usize);
+                    // the list of the key: a cell in use, whole in the hive
+                    if count > 0 && count < MAX_LIST_VALUES && list != u32::MAX as usize && list.is_multiple_of(8) && list + 4 <= r.len() {
+                        let lraw = i32::from_le_bytes([r[list], r[list + 1], r[list + 2], r[list + 3]]);
+                        let lsize = lraw.unsigned_abs() as usize;
+                        if lraw < 0 && lsize >= 8 && list + lsize <= r.len() {
+                            let slots = (lsize - 4) / 4;
+                            for j in count..slots.min(MAX_LIST_VALUES) {
+                                let v = u32_at(r, list + 4 + 4 * j);
+                                if orphans.contains(&v) {
+                                    found.push((v, c as u32));
+                                    names_of.entry(c as u32).or_insert_with(|| (0..count.min(slots)).filter_map(|i| value_name(u32_at(r, list + 4 + 4 * i) as usize)).collect());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            c += csize;
+        }
+        pos = end;
+    }
+    let mut by_value: HashMap<u32, Vec<u32>> = HashMap::new();
+    for (v, k) in found {
+        let ks = by_value.entry(v).or_default();
+        if !ks.contains(&k) {
+            ks.push(k);
+        }
+    }
+    for (v, k) in by_value.into_iter().filter(|(_, ks)| ks.len() <= MAX_OWNERS).flat_map(|(v, ks)| ks.into_iter().map(move |k| (v, k))) {
+        let Some((name, parent, stamp)) = keys.get(&k) else { continue };
+        // the path, through the parents, up to the root: a chain that does not
+        // reach it names no key
+        let mut parts = vec![name.as_str()];
+        let (mut cur, mut whole) = (*parent, false);
+        for _ in 0..MAX_PARENTS {
+            if cur == root {
+                whole = true;
+                break;
+            }
+            match keys.get(&cur) {
+                Some((n, up, _)) => {
+                    parts.push(n.as_str());
+                    cur = *up;
+                }
+                None => break,
+            }
+        }
+        if !whole || k == root {
+            continue;
+        }
+        parts.reverse();
+        out.entry(v).or_insert_with(Vec::new).push(Owner { path: parts.join("\\"), timestamp_filetime: *stamp, offset: k, has_today: names_of.get(&k).cloned().unwrap_or_default() });
+    }
+    for owners in out.values_mut() {
+        owners.sort_by(|a, b| b.timestamp_filetime.cmp(&a.timestamp_filetime).then(a.path.cmp(&b.path)));
+    }
+    out
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,7 +274,7 @@ fn value_from(v: blockcarve::hive_cells::RawValue, interior: bool) -> RawValue {
         REG_BINARY => (v.data.as_deref().and_then(binary_paths), true),
         _ => (None, false),
     };
-    RawValue { offset: v.offset, allocated: v.allocated, name: v.name, data_type: v.data_type, data, interior, from_binary }
+    RawValue { offset: v.offset, allocated: v.allocated, name: v.name, data_type: v.data_type, data, interior, from_binary, owners: Vec::new() }
 }
 
 /// Paths and command lines found as UTF-16 text inside binary data, joined
@@ -205,6 +371,10 @@ impl HiveImage {
     pub fn scan(&self) -> DeletedScan {
         let s = self.image().scan();
         let inside = s.interior;
+        // the key each value of no deleted key was in, where a list still says it
+        // (a value found inside a free cell is too old for a list to be believed)
+        let loose: std::collections::HashSet<u32> = s.orphan_values.iter().map(|v| v.offset).filter(|o| !inside.contains(o)).collect();
+        let mut owners = owners_of(&self.bytes, &loose);
         DeletedScan {
             bins: s.bins,
             cells: s.cells,
@@ -222,7 +392,8 @@ impl HiveImage {
                 .into_iter()
                 .map(|v| {
                     let interior = inside.contains(&v.offset);
-                    value_from(v, interior)
+                    let owners = owners.remove(&v.offset).unwrap_or_default();
+                    RawValue { owners, ..value_from(v, interior) }
                 })
                 .collect(),
         }
@@ -525,6 +696,54 @@ pub fn findings_for_hive(info: &HiveInfo, scan: &DeletedScan) -> Vec<Persistence
     }
     for v in &scan.orphan_values {
         let Some(data) = &v.data else { continue };
+        // The key is known when its list of values still points to the cell. Then
+        // the value is read as a value of that key is: under a persistence
+        // location it is an entry of the location, whatever its text looks like.
+        // Its date is the last write of the key, which is the removal or
+        // something done to the key after it: the row says so. When the lists of
+        // more than one key point to the cell, the value is read as one of the
+        // key that is a persistence location (the one written last, among
+        // several), the others are named, and it is `low`.
+        let place_of = |o: &Owner| locate_deleted_path(&o.path, info.kind).filter(|(id, _, below)| value_is_read(*id, *below, &v.name));
+        // (a key that has a value of this name today wrote it again: Windows
+        // does that with whole keys, a task registered again, a service set
+        // again. The value was not removed from that key, and the key is not
+        // said: with no other key, the value is read as one of no known key)
+        let named_today = |o: &Owner| o.has_today.iter().any(|n| n.eq_ignore_ascii_case(&v.name));
+        let owners: Vec<&Owner> = v.owners.iter().filter(|o| !named_today(o)).collect();
+        if let Some(owner) = owners.iter().find(|o| place_of(o).is_some()).or(owners.first()).copied() {
+            let ts = filetime_to_string(owner.timestamp_filetime);
+            let others: Vec<&str> = owners.iter().filter(|o| o.offset != owner.offset).map(|o| o.path.as_str()).collect();
+            let mut said = format!("deleted value {}\\{}, removed by {} {REMOVED_BY_NOTE}", owner.path, v.name, if ts.is_empty() { "an unknown date" } else { ts.as_str() });
+            if !others.is_empty() {
+                said.push_str(&format!("; or a value of {} (its list points to the same cell)", others.join(", of ")));
+            }
+            // what is said is what runs something: a location holds other values
+            // too (the security descriptor of a task, the description of a service)
+            let runs = loose_value_runs(data) && !loose_name_is_a_resource(&v.name) && !loose_value_is_a_resource(data);
+            let entry = match place_of(owner) {
+                Some((id, access, _)) if runs => Some((id.label().to_string(), access.to_string())),
+                None if runs && !v.from_binary => Some((TechniqueId::DeletedRegistry.label().to_string(), "Unknown".to_string())),
+                _ => None,
+            };
+            if let Some((technique, access_gained)) = entry {
+                out!("\t[deleted value] {} \\ {} = {}", owner.path, v.name, data);
+                out.push(Persistence {
+                    timestamp: ts,
+                    technique,
+                    path: said,
+                    value: data.clone(),
+                    access_gained,
+                    source: SOURCE_DELETED.to_string(),
+                    origin: origin.clone(),
+                    // (the list ties the cell to the key, not what is in the cell
+                    // today: a cell used again and freed again would still be pointed to)
+                    confidence: if v.from_binary || !others.is_empty() { crate::csv_out::CONFIDENCE_LOW } else { crate::csv_out::CONFIDENCE_MEDIUM }.to_string(),
+                    recovered_from: cell_place(v.offset, v.interior),
+                });
+            }
+            continue;
+        }
         // (text read out of binary data is taken only where a key says what it is)
         if v.from_binary || !loose_value_runs(data) || loose_name_is_a_product_record(&v.name) || loose_name_is_a_resource(&v.name) || loose_value_is_a_resource(data) {
             continue;
@@ -772,11 +991,14 @@ fn logs_of(info: &HiveInfo, recovery: Option<&super::hives::RecoveryReport>) -> 
 
 /// Drops the findings read from a transaction log that say nothing new: the
 /// same technique and the same value on the live system (the value moved to
-/// another cell), or already recovered from a free cell.
+/// another cell), or already recovered from a free cell. A value recovered
+/// from a free cell with the date its key was last written does not say the
+/// same as the log: that row is when the value was removed, the row of the log
+/// is the value as it was written, with the date of then. Both are kept.
 pub fn fold_past(findings: Vec<Persistence>) -> Vec<Persistence> {
     let from_log = |p: &Persistence| p.recovered_from.starts_with(PLACE_TXLOG);
     let id = |p: &Persistence| (p.technique.clone(), p.value.to_lowercase());
-    let mut seen: std::collections::HashSet<(String, String)> = findings.iter().filter(|p| !from_log(p)).map(id).collect();
+    let mut seen: std::collections::HashSet<(String, String)> = findings.iter().filter(|p| !from_log(p) && !p.path.contains(REMOVED_BY_NOTE)).map(id).collect();
     findings.into_iter().filter(|p| !from_log(p) || seen.insert(id(p))).collect()
 }
 

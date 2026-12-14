@@ -653,3 +653,231 @@ fn dump_fixture() {
         eprintln!("orphan value @{:#x} {} = {:?}", v.offset, v.name, v.data);
     }
 }
+
+// ─── a deleted value whose key still points to it ───────────────────────────
+
+/// Takes the value `name` out of its key as Windows does when it is the last of
+/// the list: the key counts one less, the cell of the value and the cell of
+/// its data are freed, and the list is left as it was.
+fn remove_last_value(b: &mut [u8], key: &str, name: &str, when: u64) {
+    let find = |b: &[u8], n: &[u8]| {
+        let hits: Vec<usize> = b.windows(n.len()).enumerate().filter(|(_, w)| *w == n).map(|(i, _)| i).collect();
+        assert_eq!(hits.len(), 1, "{:?} is in the hive {} times", String::from_utf8_lossy(n), hits.len());
+        hits[0]
+    };
+    let u32_at = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+    let free = |b: &mut [u8], cell: usize| {
+        let size = i32::from_le_bytes(b[cell..cell + 4].try_into().unwrap());
+        assert!(size < 0, "the cell at {cell:#x} is in use");
+        b[cell..cell + 4].copy_from_slice(&(-size).to_le_bytes());
+    };
+    // (the name of a key is 76 bytes into it, the name of a value 20)
+    let nk = key_called(b, key);
+    let vk = find(b, name.as_bytes()) - 20;
+    assert_eq!(&b[vk..vk + 2], b"vk");
+    let count = u32_at(b, nk + 36);
+    let list = 4096 + u32_at(b, nk + 40) as usize;
+    assert_eq!(4096 + u32_at(b, list + 4 + 4 * (count as usize - 1)) as usize, vk - 4, "{name} is the last value of {key}");
+    b[nk + 36..nk + 40].copy_from_slice(&(count - 1).to_le_bytes());
+    b[nk + 4..nk + 12].copy_from_slice(&when.to_le_bytes());
+    let data = 4096 + u32_at(b, vk + 8) as usize;
+    free(b, data);
+    free(b, vk - 4);
+}
+
+/// Where the signature of the key called exactly `name` is.
+fn key_called(b: &[u8], name: &str) -> usize {
+    let hits: Vec<usize> = (0..b.len().saturating_sub(76 + name.len()))
+        .filter(|&i| &b[i..i + 2] == b"nk" && u16::from_le_bytes([b[i + 72], b[i + 73]]) as usize == name.len() && &b[i + 76..i + 76 + name.len()] == name.as_bytes())
+        .collect();
+    assert_eq!(hits.len(), 1, "a key called {name} is in the hive {} times", hits.len());
+    hits[0]
+}
+
+/// 2026-12-13 21:39:27 UTC as a FILETIME.
+const REMOVED: u64 = 134_416_715_670_000_000;
+
+fn findings_of_bytes(d: &TempDir, name: &str, bytes: &[u8]) -> Vec<Persistence> {
+    let p = d.join(name);
+    std::fs::write(&p, bytes).unwrap();
+    let mut set = HiveSet::from_paths(&[p], &d.path);
+    diag::clear();
+    run_technique(TechniqueId::DeletedRegistry, &mut set, None)
+}
+
+#[test]
+fn a_deleted_value_its_key_still_points_to_has_its_key_and_when_it_was_removed() {
+    let d = TempDir::new("del_owner");
+    let mut b = HiveBuilder::software();
+    b.sz(RUN, "Stays", r"C:\Program Files\Vendor\stays.exe").sz(RUN, "PlantedEntry", r"C:\Windows\System32\cmd.exe /c echo planted");
+    let mut bytes = b.build();
+    remove_last_value(&mut bytes, "Run", "PlantedEntry", REMOVED);
+    let p = d.join("SOFTWARE");
+    std::fs::write(&p, &bytes).unwrap();
+    let scan = scan_path(&p).unwrap();
+    assert_eq!(scan.orphan_values.len(), 1);
+    let owners = &scan.orphan_values[0].owners;
+    assert_eq!(owners.len(), 1, "the list of Run still points to the cell: {owners:?}");
+    assert_eq!((owners[0].path.as_str(), owners[0].timestamp_filetime), (RUN, REMOVED));
+
+    let f = findings_of_bytes(&d, "SOFTWARE", &bytes);
+    assert_eq!(f.len(), 1, "{f:?}");
+    let row = &f[0];
+    assert_eq!(row.technique, TechniqueId::Run.label(), "an entry of the Run key, not a value of no key");
+    assert_eq!(row.value, r"C:\Windows\System32\cmd.exe /c echo planted");
+    assert!(row.timestamp.starts_with("2026-12-13 21:39:27"), "{}", row.timestamp);
+    assert_eq!(row.path, format!(r"deleted value {RUN}\PlantedEntry, removed by {} (the last write of its key)", row.timestamp));
+    assert!(!row.path.contains("key unknown"));
+    assert_eq!((row.source.as_str(), row.confidence.as_str()), ("deleted", "medium"));
+    assert!(row.recovered_from.starts_with("hive_cell:0x"));
+}
+
+#[test]
+fn a_value_of_a_key_that_is_no_location_is_named_with_its_key_when_it_runs_something() {
+    let d = TempDir::new("del_owner_other");
+    let mut b = HiveBuilder::software();
+    b.sz(r"Vendor\Agent", "Keep", "1").sz(r"Vendor\Agent", "Launcher", r"C:\Users\Public\agent.exe -s").sz(r"Vendor\Notes", "Keep", "1").sz(r"Vendor\Notes", "Remark", "hello world");
+    let mut bytes = b.build();
+    remove_last_value(&mut bytes, "Agent", "Launcher", REMOVED);
+    remove_last_value(&mut bytes, "Notes", "Remark", REMOVED);
+    let f = findings_of_bytes(&d, "SOFTWARE", &bytes);
+    assert_eq!(f.len(), 1, "what runs nothing is no row: {f:?}");
+    assert_eq!(f[0].technique, "Deleted Registry Persistence");
+    assert!(f[0].path.starts_with(r"deleted value Vendor\Agent\Launcher, removed by 2026-12-13 21:39:27"), "{}", f[0].path);
+    assert!(f[0].timestamp.starts_with("2026-12-13 21:39:27"));
+}
+
+#[test]
+fn a_deleted_value_no_list_points_to_stays_a_value_of_no_known_key() {
+    let d = TempDir::new("del_owner_none");
+    let mut b = HiveBuilder::software();
+    // (the builder leaves no entry for a value it deletes, as Windows does when
+    // the value was not the last of its list)
+    b.sz(RUN, "Stays", r"C:\Program Files\Vendor\stays.exe").deleted_sz(RUN, "Dropper", r"C:\Users\Public\d.exe -s");
+    let p = b.write(&d.join("SOFTWARE"));
+    let scan = scan_path(&p).unwrap();
+    assert_eq!(scan.orphan_values.len(), 1);
+    assert!(scan.orphan_values[0].owners.is_empty());
+    let mut set = HiveSet::from_paths(&[p], &d.path);
+    let f = run_technique(TechniqueId::DeletedRegistry, &mut set, None);
+    assert_eq!(f.len(), 1);
+    assert!(f[0].path.contains("key unknown") && f[0].timestamp.is_empty(), "{:?}", f[0]);
+}
+
+/// A cell is used again. The value of `Vendor\Agent` that was in it is deleted,
+/// the cell is given to a value of Run, and that one is deleted too: the lists
+/// of both keys point to the cell, and nothing says which the value was in.
+#[test]
+fn a_value_the_lists_of_two_keys_point_to_names_both_and_is_low() {
+    let d = TempDir::new("del_owner_two");
+    let mut b = HiveBuilder::software();
+    b.sz(RUN, "Stays", r"C:\Program Files\Vendor\stays.exe").sz(RUN, "PlantedEntry", r"C:\Users\Public\p.exe").sz(r"Vendor\Agent", "Keep", "1").sz(r"Vendor\Agent", "Other", "2");
+    let mut bytes = b.build();
+    remove_last_value(&mut bytes, "Run", "PlantedEntry", REMOVED);
+    let u32_at = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+    let at = |b: &[u8], n: &[u8]| b.windows(n.len()).position(|w| w == n).unwrap();
+    // the entry of Agent past the one it counts is made to point to the same cell
+    let planted = (at(&bytes, b"PlantedEntry") - 24 - 4096) as u32;
+    let agent = key_called(&bytes, "Agent");
+    bytes[agent + 36..agent + 40].copy_from_slice(&1u32.to_le_bytes());
+    let list = 4096 + u32_at(&bytes, agent + 40) as usize;
+    bytes[list + 8..list + 12].copy_from_slice(&planted.to_le_bytes());
+    // (Agent was written before Run was)
+    bytes[agent + 4..agent + 12].copy_from_slice(&(REMOVED - 36_000_000_000).to_le_bytes());
+    let owners = owners_of(&bytes, &std::collections::HashSet::from([planted]));
+    let paths: Vec<&str> = owners[&planted].iter().map(|o| o.path.as_str()).collect();
+    assert_eq!(paths, vec![RUN, r"Vendor\Agent"], "the one written last first");
+
+    let f = findings_of_bytes(&d, "SOFTWARE", &bytes);
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!((f[0].technique.as_str(), f[0].confidence.as_str()), (TechniqueId::Run.label(), "low"));
+    assert!(f[0].timestamp.starts_with("2026-12-13 21:39:27"), "the last write of Run: {}", f[0].timestamp);
+    assert!(f[0].path.starts_with(&format!(r"deleted value {RUN}\PlantedEntry, removed by 2026-12-13 21:39:27")), "{}", f[0].path);
+    assert!(f[0].path.ends_with(r"; or a value of Vendor\Agent (its list points to the same cell)"), "{}", f[0].path);
+}
+
+#[test]
+fn a_cell_the_lists_of_many_keys_point_to_says_nothing() {
+    let mut b = HiveBuilder::software();
+    b.sz(RUN, "Stays", r"C:\Program Files\Vendor\stays.exe").sz(RUN, "PlantedEntry", r"C:\Users\Public\p.exe");
+    for k in ["KeyA", "KeyB", "KeyC"] {
+        b.sz(&format!(r"Vendor\{k}"), "Keep", "1").sz(&format!(r"Vendor\{k}"), "Other", "2");
+    }
+    let mut bytes = b.build();
+    remove_last_value(&mut bytes, "Run", "PlantedEntry", REMOVED);
+    let u32_at = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+    let planted = (bytes.windows(12).position(|w| w == b"PlantedEntry").unwrap() - 24 - 4096) as u32;
+    for k in ["KeyA", "KeyB", "KeyC"] {
+        let key = key_called(&bytes, k);
+        bytes[key + 36..key + 40].copy_from_slice(&1u32.to_le_bytes());
+        let list = 4096 + u32_at(&bytes, key + 40) as usize;
+        bytes[list + 8..list + 12].copy_from_slice(&planted.to_le_bytes());
+    }
+    assert!(owners_of(&bytes, &std::collections::HashSet::from([planted])).is_empty(), "four keys is more than {MAX_OWNERS}");
+}
+
+/// The row from the free cell is when the value was removed; the row from the
+/// transaction log is the value as it was written. One does not stand for the other.
+#[test]
+fn the_row_of_the_removal_does_not_fold_the_row_of_the_log() {
+    let row = |path: &str, place: &str, when: &str| Persistence {
+        timestamp: when.into(),
+        technique: TechniqueId::Run.label().into(),
+        path: path.into(),
+        value: r"C:\Users\Public\p.exe".into(),
+        access_gained: "System".into(),
+        source: "deleted".into(),
+        origin: "SOFTWARE".into(),
+        confidence: "medium".into(),
+        recovered_from: place.into(),
+    };
+    let removed = row(&format!(r"deleted value {RUN}\Planted, removed by 2026-12-13 21:39:27.000 {REMOVED_BY_NOTE}"), "hive_cell:0x1000", "2026-12-13 21:39:27.000");
+    let written = row(&format!(r"deleted value {RUN}\Planted, transaction log entry 7"), "txlog:7", "2026-12-13 21:38:50.000");
+    let kept = fold_past(vec![removed.clone(), written.clone()]);
+    assert_eq!(kept.len(), 2, "when it was set and when it was removed: {kept:?}");
+    // (a deleted key recovered from a free cell says what the log says: the log's row goes)
+    let key = row(&format!(r"deleted key {RUN}\Planted"), "hive_cell:0x2000", "2026-12-13 21:38:50.000");
+    assert_eq!(fold_past(vec![key, written]).len(), 1);
+}
+
+/// Windows writes whole keys again (a task registered again, a service set
+/// again): the value of before is a free cell the list may still point to, and
+/// the key has a value of that name today. It was not removed.
+#[test]
+fn a_value_its_key_has_again_today_was_not_removed() {
+    let d = TempDir::new("del_owner_again");
+    let mut b = HiveBuilder::software();
+    b.sz(RUN, "Stays", r"C:\Program Files\Vendor\stays.exe").sz(RUN, "Updater", r"C:\Program Files\Vendor\updater.exe /old").sz(RUN, "Xupdater", r"C:\Program Files\Vendor\updater.exe /new");
+    let mut bytes = b.build();
+    // the last of the list is taken out, and the one before it is given its name:
+    // the key has an `Updater` today and the list points to the `Updater` of before
+    remove_last_value(&mut bytes, "Run", "Xupdater", REMOVED);
+    let (old, new) = (bytes.windows(8).position(|w| w == b"Xupdater").unwrap(), b"Updater\0");
+    bytes[old..old + 8].copy_from_slice(new);
+    bytes[old - 18..old - 16].copy_from_slice(&7u16.to_le_bytes());
+    let p = d.join("SOFTWARE");
+    std::fs::write(&p, &bytes).unwrap();
+    let scan = scan_path(&p).unwrap();
+    assert_eq!(scan.orphan_values.len(), 1);
+    assert_eq!(scan.orphan_values[0].owners.len(), 1);
+    assert!(scan.orphan_values[0].owners[0].has_today.contains(&"updater".to_string()), "{:?}", scan.orphan_values[0].owners);
+    // written again, not removed: no row says it was removed from Run, and what
+    // it held before is read as it was until now, as a value of no known key
+    let f = findings_of_bytes(&d, "SOFTWARE", &bytes);
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert!(f[0].path.contains("key unknown") && !f[0].path.contains("removed by") && f[0].timestamp.is_empty(), "{:?}", f[0]);
+    assert_eq!(f[0].value, r"C:\Program Files\Vendor\updater.exe /new", "what the cell holds");
+}
+
+/// Under a location, only what runs something is said: a task keeps its
+/// security descriptor beside what it runs.
+#[test]
+fn a_removed_value_of_a_location_that_runs_nothing_is_no_row() {
+    let d = TempDir::new("del_owner_sddl");
+    let task = r"Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tasks\{BC1748A3-8F8B-4112-A364-4E12DADD9813}";
+    let mut b = HiveBuilder::software();
+    b.sz(task, "Path", r"\Vendor\Task").sz(task, "SecurityDescriptor", "D:(A;;FA;;;SY)(A;;FRFX;;;LS)(A;;FA;;;BA)");
+    let mut bytes = b.build();
+    remove_last_value(&mut bytes, "{BC1748A3-8F8B-4112-A364-4E12DADD9813}", "SecurityDescriptor", REMOVED);
+    assert!(findings_of_bytes(&d, "SOFTWARE", &bytes).is_empty());
+}
