@@ -1,5 +1,11 @@
 # Changelog
 
+## Not released yet
+
+### Fixed
+
+- **The Windows binary starts on a Windows without the Visual C++ redistributable.** `faramir.exe` imported `VCRUNTIME140.dll` and the `api-ms-win-crt-*` libraries, and on a machine that never had the redistributable installed (a freshly built server, a domain controller) it did not start at all: exit code `0xC0000135`, no message on a console. The C runtime is now linked into the binary (`.cargo/config.toml`, `+crt-static` for the MSVC target only); it imports only libraries Windows itself ships. Linux and macOS builds are unchanged.
+
 ## 1.0.3 (2026-12-14)
 
 ### Removing an entry from this machine
