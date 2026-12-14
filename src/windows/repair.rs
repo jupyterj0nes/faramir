@@ -140,6 +140,17 @@ impl Seek for Shared {
         if new < 0 {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "seek before the start"));
         }
+        // The reader of the hive that is given back refuses to go past its last
+        // byte, and a key with a value there stops it: the reader passes over a
+        // value it cannot read, not over one it cannot go to. The buffer here is
+        // longer than what is given back (the room kept for what may be written),
+        // so going past what the reader is shown has to be refused here too: a
+        // hive that was cut short (carved, truncated) has cells that point there.
+        // (Only where the reader goes to a cell, which it does from the start:
+        // it also goes to the end once, to take the length of what it is given.)
+        if matches!(to, SeekFrom::Start(_)) && new as u64 >= self.end.get() as u64 {
+            return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "cannot seek beyond end of file"));
+        }
         self.pos = new as u64;
         Ok(self.pos)
     }

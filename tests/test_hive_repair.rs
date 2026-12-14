@@ -388,3 +388,54 @@ fn the_code_and_what_it_says() {
     assert_eq!(r.to_string(), "2 keys, 0 values and 1 lists left out; 40 keys read, 7 of them put back by the parent they name; 1 written in place of a key that could not be read");
     assert!(!Repaired::default().anything());
 }
+
+/// A hive that was cut short (carved out of a disk, truncated) has cells that
+/// point just past its end. The reader refuses to go there, and a key with a
+/// value there stopped every technique that met it even after the repair: the
+/// repair asked a reader that could go there, into the room it keeps for what
+/// it writes.
+#[test]
+fn a_value_just_past_the_end_of_the_file_leaves_the_others_of_its_key() {
+    let d = TempDir::new("rep_val_past_end");
+    let mut b = software();
+    let key = nk_of(&b, "alphaprog.exe");
+    let list = BASE + u32_at(&b, key + 40) as usize;
+    // its one value is where the file ends plus a few bins: not in the file, and
+    // inside what the repair holds in memory while it works
+    let past = (b.len() - BASE + 8 * 4096 + 0x20) as u32;
+    b[list + 4..list + 8].copy_from_slice(&past.to_le_bytes());
+    let (mut set, _) = set_of(&d, &b);
+    diag::clear();
+    let p = run_technique(TechniqueId::ImageFileExecutionOptions, &mut set, None);
+    assert_eq!(values(&p), vec![r"C:\dbg_b.exe", r"C:\dbg_c.exe"], "{p:?}");
+    assert!(!diag::has("ERR_WIN_TECH_PANIC"), "{:?}", diag::snapshot());
+    let said = diag::snapshot().iter().find(|e| e.code() == "ERR_WIN_HIVE_CELLS_LEFT_OUT").map(|e| e.to_string()).unwrap();
+    assert!(said.contains("0 keys, 1 values and 0 lists left out"), "{said}");
+    // and every other technique reads the hive that is given back
+    let run = run_technique(TechniqueId::Run, &mut set, None);
+    assert_eq!(values(&run).len(), 3, "{run:?}");
+    assert!(!diag::has("ERR_WIN_TECH_PANIC"), "{:?}", diag::snapshot());
+}
+
+/// The reader does not always stop on what it cannot read: walking to a key
+/// through a list of subkeys that is not in the file, it gives an error. That
+/// is said as a key that is not found, and it is also a hive to repair: the
+/// keys below that list are whole, and are read once they are put back.
+#[test]
+fn a_list_of_subkeys_just_past_the_end_of_the_file_is_repaired_too() {
+    let d = TempDir::new("rep_list_past_end");
+    let mut b = software();
+    // the list of what is under Microsoft: every key a technique asks for is below it
+    let parent = nk_of(&b, "Microsoft");
+    // (the offset of the list of subkeys is 28 bytes into the key)
+    let past = (b.len() - BASE + 8 * 4096 + 0x20) as u32;
+    b[parent + 28..parent + 32].copy_from_slice(&past.to_le_bytes());
+    let (mut set, _) = set_of(&d, &b);
+    diag::clear();
+    let p = run_technique(TechniqueId::ImageFileExecutionOptions, &mut set, None);
+    assert_eq!(values(&p), DEBUGGERS.to_vec(), "the three keys below the list are read: {:?}", diag::snapshot());
+    assert!(!diag::has("ERR_WIN_TECH_PANIC"), "{:?}", diag::snapshot());
+    assert!(diag::has("ERR_WIN_HIVE_CELLS_LEFT_OUT"), "{:?}", diag::snapshot());
+    assert!(!diag::has("ERR_WIN_KEY_NOT_FOUND"), "what is repaired is not said as a key that is not found: {:?}", diag::snapshot());
+    assert_eq!(values(&run_technique(TechniqueId::Run, &mut set, None)).len(), 3, "and the rest of the hive is read");
+}

@@ -955,7 +955,14 @@ where
             }));
             match result {
                 Ok(Ok(v)) => out.extend(v),
+                // (a key that is not there is `Ok(None)`: an error here is the
+                // reader not being able to walk to it, a list or a key that is
+                // not in the file. The same is done as when it stops: a hive cut
+                // short has most of its keys whole below a list that is gone)
                 Ok(Err(e)) => {
+                    if std::mem::take(&mut again) && set.repair(idx) {
+                        continue;
+                    }
                     diag::record(e);
                 }
                 // (the reader stopped on a cell: once for a hive, what it cannot
@@ -1056,6 +1063,9 @@ where
         match result {
             Ok(Ok(v)) => out.extend(v),
             Ok(Err(e)) => {
+                if std::mem::take(&mut again) && set.repair(idx) {
+                    continue;
+                }
                 diag::record(e);
             }
             Err(_) if std::mem::take(&mut again) && set.repair(idx) => continue,

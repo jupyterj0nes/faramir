@@ -1,5 +1,11 @@
 # Changelog
 
+## Not released yet
+
+### Fixed
+
+- **A hive that was cut short is read almost whole.** A registry hive carved out of a disk (`--carve`, `--carve-unallocated`), or one a collection truncated, has keys that point past its end. Two things went wrong on such a hive: the repair that leaves out what cannot be read did not see those cells as unreadable, so the techniques still stopped on them (`ERR_WIN_TECH_PANIC`, 3043, one for each technique and hive); and where the reader gave an error on the way to a key, and did not stop, the repair was not tried at all and the key was said not to be there (`ERR_WIN_KEY_NOT_FOUND`). Both are repaired now: what is past the end is left out and the keys below it are put back under their parent. Measured on a real SYSTEM hive cut at half its size: 8 rows before, 727 now, of the 777 the whole hive gives; on a real SOFTWARE cut at 95 %: 0 rows before, 343 now, of 346. A hive that is whole reads as it did.
+
 ## 1.0.2 (2026-12-13)
 
 ### The window
