@@ -1937,6 +1937,17 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    // a folder given with -f is read as a folder, and a file given with -d as a file: which
+    // option carried the path does not change what the path is (a folder given with -f was
+    // opened as one file and the run ended on "Access is denied")
+    {
+        let is_device = |p: &str| carve::is_device_path(Path::new(p));
+        let (folders, files): (Vec<String>, Vec<String>) = std::mem::take(&mut args.file).into_iter().partition(|p| !is_device(p) && Path::new(p).is_dir());
+        let (plain, dirs): (Vec<String>, Vec<String>) = std::mem::take(&mut args.directory).into_iter().partition(|p| !is_device(p) && Path::new(p).is_file());
+        args.file = files.into_iter().chain(plain).collect();
+        args.directory = dirs.into_iter().chain(folders).collect();
+    }
+
     // this machine: the window asks Windows for administrator rights and opens again with them;
     // from the command line what is read of it is copied here, and read as evidence
     if args.live {

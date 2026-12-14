@@ -1,5 +1,11 @@
 # Changelog
 
+## Not released yet
+
+### Fixed
+
+- **A folder given with `-f` is read as a folder.** `-f` is for files and `-d` for folders, and a folder given with `-f` was opened as one file: with `--carve` the run ended on `ERR_ING_CARVE_OPEN` (2019), "Access is denied", with no row and no word about `-d`. Which option carries a path no longer changes what the path is: a folder given with `-f` is read as `-d` reads it, and a file given with `-d` as `-f` reads it. In a case, the evidence is kept as what it is.
+
 ## 1.0.4 (2026-12-14)
 
 ### Fixed

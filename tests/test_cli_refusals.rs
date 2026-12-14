@@ -178,6 +178,38 @@ fn evidence_that_is_not_there_ends_the_run_before_any_is_read() {
     assert!(out.is_file());
 }
 
+/// Which option carries a path does not change what the path is: a folder
+/// given with `-f` is read as the folder it is (it was opened as one file and
+/// the run ended on "Access is denied"), and a file given with `-d` as a file.
+#[test]
+fn a_folder_given_as_a_file_and_a_file_given_as_a_folder_are_read_as_what_they_are() {
+    let d = TempDir::new("refuse_swapped");
+    let a = host(&d, "WS01", r"C:\Users\Public\agent.exe");
+    let (as_d, as_f) = (d.join("d.csv"), d.join("f.csv"));
+    assert_eq!(run(&["-d", &s(&a), "-o", &s(&as_d), "--silent", "--no-hunt"]).0, 0);
+    let (code, out, err) = run(&["-f", &s(&a), "-o", &s(&as_f), "--silent", "--no-hunt"]);
+    assert_eq!(code, 0, "{out} {err}");
+    assert!(!err.contains("Access is denied") && !err.contains("ERR_"), "{err}");
+    assert_eq!(rows(&as_d).len(), 2, "the two Run values");
+    assert_eq!(rows(&as_f), rows(&as_d), "the same rows by either option");
+
+    // the hive alone, by either option
+    let hive = a.join("SOFTWARE");
+    let (hive_f, hive_d) = (d.join("hf.csv"), d.join("hd.csv"));
+    assert_eq!(run(&["-f", &s(&hive), "-o", &s(&hive_f), "--silent", "--no-hunt"]).0, 0);
+    let (code, out, err) = run(&["-d", &s(&hive), "-o", &s(&hive_d), "--silent", "--no-hunt"]);
+    assert_eq!(code, 0, "{out} {err}");
+    assert_eq!(rows(&hive_f).len(), 2, "the two Run values of the hive");
+    assert_eq!(rows(&hive_d), rows(&hive_f), "the same rows by either option");
+
+    // and in a case: the folder given with -f is kept as a folder
+    let case = s(&d.join("swapped.faramir"));
+    let (code, out, err) = run(&["--case", &case, "-f", &s(&a), "--silent", "--no-hunt"]);
+    assert_eq!(code, 0, "{out} {err}");
+    assert_eq!(rows(&d.join("swapped.csv")).len(), 2);
+    assert!(Case::load(Path::new(&case)).unwrap().evidence.iter().all(|e| e.is_dir), "the case holds it as a folder");
+}
+
 /// A timeline that has nowhere to be written is said, with its code, before
 /// the evidence is read, and not when the reading is over.
 #[test]
