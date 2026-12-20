@@ -138,6 +138,123 @@ pub fn spiral(n: usize) -> Vec<(f32, f32)> {
         .collect()
 }
 
+/// Up to this many hosts are moved apart on the map (past that they have no
+/// names under them, and the spiral alone keeps them apart).
+const SETTLE_MOST: usize = 90;
+
+/// The room a host takes on the map: its circle, and under it its name and
+/// what was flagged on it (`half_wide` to each side of its middle,
+/// `under` below the circle).
+fn room_of(c: Pos2, r: f32, half_wide: f32, under: f32) -> Rect {
+    Rect::from_min_max(pos2(c.x - r.max(half_wide), c.y - r), pos2(c.x + r.max(half_wide), c.y + r + under))
+}
+
+/// Moves the hosts of the map apart until the room of none ([`room_of`])
+/// is over the room of another, and all are inside `field`. True when it
+/// could be done.
+///
+/// Two that are over each other are pushed apart by half of what they share
+/// each, along the side they share least of (along the other when the edge
+/// of the map does not let them); the pass is made again until nothing
+/// moves, at most 120 times. When that does not part them all (many hosts
+/// in a low map), they are put in rows and columns, the first at the
+/// middle. When the map has no room for that either, false: the window
+/// then writes the names of the first hosts only. The same places give the
+/// same result: a host is where it was the last time the map was drawn.
+pub(super) fn settle(places: &mut [(Pos2, f32)], field: Rect, half_wide: f32, under: f32) -> bool {
+    const GAP: f32 = 6.0;
+    let inside = |c: Pos2, r: f32| {
+        let hw = r.max(half_wide);
+        // (a field narrower than a host: its middle)
+        let x = if field.width() > 2.0 * hw { c.x.clamp(field.left() + hw, field.right() - hw) } else { field.center().x };
+        let y = if field.height() > 2.0 * r + under { c.y.clamp(field.top() + r, field.bottom() - r - under) } else { field.center().y - under / 2.0 };
+        pos2(x, y)
+    };
+    let shared = |a: (Pos2, f32), b: (Pos2, f32)| {
+        let (ra, rb) = (room_of(a.0, a.1, half_wide, under).expand(GAP / 2.0), room_of(b.0, b.1, half_wide, under).expand(GAP / 2.0));
+        (ra.right().min(rb.right()) - ra.left().max(rb.left()), ra.bottom().min(rb.bottom()) - ra.top().max(rb.top()))
+    };
+    for place in places.iter_mut() {
+        place.0 = inside(place.0, place.1);
+    }
+    let mut apart = false;
+    for _ in 0..120 {
+        let mut moved = false;
+        for a in 0..places.len() {
+            for b in a + 1..places.len() {
+                let (over_x, over_y) = shared(places[a], places[b]);
+                if over_x <= 0.0 || over_y <= 0.0 {
+                    continue;
+                }
+                moved = true;
+                let before = (places[a].0, places[b].0);
+                // (two in the same place: the later one goes right, or down)
+                for along_x in [over_x < over_y, over_x >= over_y] {
+                    (places[a].0, places[b].0) = before;
+                    if along_x {
+                        let way = if before.0.x <= before.1.x { 1.0 } else { -1.0 };
+                        places[a].0.x -= way * over_x / 2.0;
+                        places[b].0.x += way * over_x / 2.0;
+                    } else {
+                        let way = if before.0.y <= before.1.y { 1.0 } else { -1.0 };
+                        places[a].0.y -= way * over_y / 2.0;
+                        places[b].0.y += way * over_y / 2.0;
+                    }
+                    places[a].0 = inside(places[a].0, places[a].1);
+                    places[b].0 = inside(places[b].0, places[b].1);
+                    // (one of them at the edge of the map takes its half from the other)
+                    let (left_x, left_y) = shared(places[a], places[b]);
+                    if left_x > 0.0 && left_y > 0.0 {
+                        if along_x {
+                            let way = if before.0.x <= before.1.x { 1.0 } else { -1.0 };
+                            places[a].0.x -= way * left_x;
+                            places[a].0 = inside(places[a].0, places[a].1);
+                            let (left_x, _) = shared(places[a], places[b]);
+                            places[b].0.x += way * left_x.max(0.0);
+                        } else {
+                            let way = if before.0.y <= before.1.y { 1.0 } else { -1.0 };
+                            places[a].0.y -= way * left_y;
+                            places[a].0 = inside(places[a].0, places[a].1);
+                            let (_, left_y) = shared(places[a], places[b]);
+                            places[b].0.y += way * left_y.max(0.0);
+                        }
+                        places[b].0 = inside(places[b].0, places[b].1);
+                    }
+                    let (left_x, left_y) = shared(places[a], places[b]);
+                    if left_x <= 0.0 || left_y <= 0.0 {
+                        break;
+                    }
+                }
+            }
+        }
+        if !moved {
+            apart = true;
+            break;
+        }
+    }
+    if apart {
+        return true;
+    }
+    // rows and columns: every host a cell of the size of the largest, the first hosts in the cells nearest the middle
+    let largest = places.iter().map(|p| p.1).fold(0.0f32, f32::max);
+    let (cell_w, cell_h) = (2.0 * largest.max(half_wide) + GAP, 2.0 * largest + under + GAP);
+    let (cols, rows) = ((field.width() / cell_w).floor() as usize, (field.height() / cell_h).floor() as usize);
+    if cols * rows < places.len() || places.is_empty() {
+        return false;
+    }
+    // (as few rows as hold them all, so that the map is filled across before it is filled down)
+    let rows = rows.min(places.len().div_ceil(cols)).max(1);
+    let cols = cols.min(places.len().div_ceil(rows)).max(1);
+    let (left, top) = (field.center().x - cols as f32 * cell_w / 2.0, field.center().y - rows as f32 * cell_h / 2.0);
+    let mut cells: Vec<Pos2> = (0..rows).flat_map(|row| (0..cols).map(move |col| pos2(left + (col as f32 + 0.5) * cell_w, top + row as f32 * cell_h + GAP / 2.0 + largest))).collect();
+    let middle = pos2(field.center().x, field.center().y - under / 2.0);
+    cells.sort_by(|a, b| (*a - middle).length().total_cmp(&(*b - middle).length()).then(a.x.total_cmp(&b.x)).then(a.y.total_cmp(&b.y)));
+    for (place, cell) in places.iter_mut().zip(cells) {
+        place.0 = cell;
+    }
+    true
+}
+
 /// What the view remembers.
 #[derive(Debug, Default)]
 pub struct State {
@@ -324,18 +441,25 @@ fn map(app: &mut App, p: &Painter, rect: Rect, resp: &egui::Response, actions: &
     let big = (room * 0.23).clamp(6.0, 64.0);
     // every host has its name while there is room for it; past that, the first ones
     let named = room > 96.0;
-    let first = if room > 44.0 { 10 } else { 0 };
     // two or three hosts stand in a row across the middle; more go round the spiral
     let spots: Vec<(f32, f32)> = if (2..=3).contains(&n) { (0..n).map(|i| ((i as f32 - (n as f32 - 1.0) / 2.0) * 0.6, 0.0)).collect() } else { spiral(n) };
-    let places: Vec<(Pos2, f32)> = spots
+    let mut places: Vec<(Pos2, f32)> = spots
         .into_iter()
         .enumerate()
         .map(|(i, (x, y))| {
             // (a host stays where it is: what is to be clicked does not move)
-            let c = field.center() + vec2(x * field.width() * 0.5, y * field.height() * 0.5) * grow;
+            let c = field.center() + vec2(x * field.width() * 0.5, y * field.height() * 0.5);
             (c, big * (0.45 + 0.55 * (cards[i].total() as f32 / most).sqrt()))
         })
         .collect();
+    // every host has its name and what was flagged on it written under it: no host is
+    // drawn over the name of another, nor over the legend at the bottom
+    let named = named && n <= SETTLE_MOST && settle(&mut places, field, 74.0, 40.0);
+    for place in places.iter_mut() {
+        place.0 = field.center() + (place.0 - field.center()) * grow;
+    }
+    let places = places;
+    let first = if named || room <= 44.0 { 0 } else { 10 };
     // a host is pointed at on its circle and, where its name is written, on its name
     let over = pointer.and_then(|q| {
         places
@@ -933,6 +1057,60 @@ mod tests {
         assert_eq!((b[0].technique.as_str(), b[0].counts[4], b[0].rows.as_slice(), b[0].more), (t.rows[0].technique.as_str(), 1, &[0u32][..], 1));
         assert_eq!((b[1].counts[3], b[1].rows.as_slice(), b[1].more), (1, &[2u32][..], 0));
         assert!(branches(&t, &all(&t), "nobody", 9).is_empty());
+    }
+
+    /// The hosts of the map as the window places them, in a field of this size.
+    fn placed(n: usize, field: Rect) -> (Vec<(Pos2, f32)>, bool) {
+        let room = (field.width() * field.height() / n as f32).sqrt();
+        let big = (room * 0.23).clamp(6.0, 64.0);
+        let mut places: Vec<(Pos2, f32)> = spiral(n).into_iter().enumerate().map(|(i, (x, y))| (field.center() + vec2(x * field.width() * 0.5, y * field.height() * 0.5), big * (0.45 + 0.55 * (1.0 - i as f32 / n as f32).sqrt()))).collect();
+        let apart = settle(&mut places, field, 74.0, 40.0);
+        (places, apart)
+    }
+
+    #[test]
+    fn no_host_of_the_map_is_drawn_over_the_name_of_another() {
+        // the map of a window 1280x720, of one 1500x940 and of a 4K screen, with the hosts a case has
+        for (w, h) in [(796.0f32, 436.0f32), (1016.0, 656.0), (3300.0, 1800.0)] {
+            let field = Rect::from_min_size(pos2(392.0, 190.0), vec2(w, h));
+            for n in [2usize, 4, 7, 8, 12, 20] {
+                // (as many as have room for their names: the window writes them only then)
+                if (w * h / n as f32).sqrt() <= 96.0 {
+                    continue;
+                }
+                let (places, apart) = placed(n, field);
+                // (up to twelve hosts have room for their names in the map of the smallest window, and all of these in the others)
+                assert!(apart || (n > 12 && w < 800.0), "{n} hosts in {w}x{h} were not parted");
+                if !apart {
+                    continue;
+                }
+                for (a, (ca, ra)) in places.iter().enumerate() {
+                    let room_a = room_of(*ca, *ra, 74.0, 40.0);
+                    assert!(field.expand(0.5).contains_rect(room_a), "{n} hosts in {w}x{h}: host {a} is outside the map ({room_a:?})");
+                    for (b, (cb, rb)) in places.iter().enumerate().skip(a + 1) {
+                        let room_b = room_of(*cb, *rb, 74.0, 40.0);
+                        assert!(!room_a.intersects(room_b), "{n} hosts in {w}x{h}: hosts {a} and {b} are over each other ({room_a:?}, {room_b:?})");
+                    }
+                }
+                // the same hosts are in the same places the next time
+                assert_eq!(placed(n, field).0, places);
+            }
+        }
+        // what was unsettled before: seven hosts in the map of a window 1280x720 were over each other
+        let field = Rect::from_min_size(pos2(392.0, 190.0), vec2(796.0, 436.0));
+        let raw: Vec<Rect> = spiral(7).into_iter().map(|(x, y)| room_of(field.center() + vec2(x * field.width() * 0.5, y * field.height() * 0.5), 51.0, 74.0, 40.0)).collect();
+        assert!((0..7).any(|a| (a + 1..7).any(|b| raw[a].intersects(raw[b]))), "the spiral alone already keeps seven hosts apart: the test proves nothing");
+        // two hosts in the very same place are parted; a field too small for one keeps it in its middle
+        let mut same = vec![(pos2(500.0, 400.0), 30.0), (pos2(500.0, 400.0), 30.0)];
+        assert!(settle(&mut same, field, 74.0, 40.0));
+        assert!(!room_of(same[0].0, 30.0, 74.0, 40.0).intersects(room_of(same[1].0, 30.0, 74.0, 40.0)), "{same:?}");
+        let mut one = vec![(pos2(0.0, 0.0), 30.0)];
+        let small = Rect::from_min_size(pos2(100.0, 100.0), vec2(60.0, 50.0));
+        assert!(settle(&mut one, small, 74.0, 40.0));
+        assert_eq!(one[0].0.x, small.center().x);
+        // no room for the names of forty hosts in the smallest map: said, so that the window writes only the first
+        let mut many: Vec<(Pos2, f32)> = spiral(40).into_iter().map(|(x, y)| (field.center() + vec2(x * 300.0, y * 200.0), 20.0)).collect();
+        assert!(!settle(&mut many, field, 74.0, 40.0));
     }
 
     #[test]

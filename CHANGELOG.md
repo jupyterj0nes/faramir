@@ -23,6 +23,15 @@
 - **Nothing moves for nobody.** What moves on its own stops in a window that is not in front and after a minute with no input, and the window then asks for no frame at all.
 - **`--ui-size WIDTHxHEIGHT[@SCALE]`** gives the picture of `--ui-renderer picture` its size (`1280x720`, `3840x2160@2`).
 
+### The window: nothing drawn over anything, at any size
+
+Looked at in pictures of every view at 1280x720, 1500x940 and 3840x2160 (`--ui-renderer picture --ui-size`), and held by tests that read where each text of a frame is drawn.
+
+- **The command line is read in a small window.** The columns of the table had fixed widths, and at 1280 wide the command was left 70 points. The command now keeps the larger of 340 points and 36 % of the table: the other columns narrow to their least first, then `USER` goes, then `STATE` (a deleted or carved row keeps a violet dot before its technique). Wider, every column is back.
+- **The bars fold what does not fit.** At 1280 the buttons of the header were drawn over the count of what was flagged, and the chips of the filter under `Views`, `Order` and `Clear`. The buttons that do not fit go into **More**, a menu with the same buttons; the chips that do not fit are counted (`+2`) and are in **Filter**; in a window narrower still the search box narrows, then `in agentc00pr` and the order leave the bar (the menu of a row and the heads of the table have them).
+- **The hosts of the map keep apart.** Two hosts, or the name of one and the circle of another, could be drawn over each other. They are moved apart until none is over another, and put in rows when that is not enough; when the map has no room for every name, only the first hosts are named, as before.
+- **The options fit in a low window.** In a window 720 high their title and their buttons were outside it. What is between them now scrolls.
+
 ### The window: a row that is open stays open
 
 - **The detail of a row no longer closes under the hand.** It closed, or lost what was typed in it, in more ways than it should: a second click on the row that was open closed it (so a double click opened the row and closed it again); a click on a row in the lower part of the table opened its detail over the row itself; a filter or a search that left the row out closed it; a verdict given under **Filter, On how many hosts** took the row out of the table and closed it (the mark forgot on how many hosts the entry is); the end of a run closed it; and `Esc` pressed to leave the box of notes closed the row with it. Now a row stays open until `Esc`, **Close**, another row or another timeline: a click on it leaves it open; the table moves just enough to keep it in sight, and no more (the arrows walk the rows without the table jumping); a row a filter hides keeps its detail, which says `hidden by the filters`, and the arrows go on from where it would be; after a run the row is found again in the timeline the run wrote. The detail says where the row is (`row 3 of 30`) and its top edge is dragged to make it taller.

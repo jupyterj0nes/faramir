@@ -123,6 +123,31 @@ pub(super) fn primary_r(ui: &mut Ui, text: &str, time: f64, alive: bool) -> egui
     resp
 }
 
+/// How wide a button with this text is: its text and the padding of a button on both sides.
+pub(super) fn button_width(ui: &Ui, text: &str) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    ui.painter().layout_no_wrap(text.to_string(), font, theme::SILVER).size().x + ui.spacing().button_padding.x * 2.0
+}
+
+/// How many of the things of these widths, in their order, fit in `room`.
+/// When not all do, the ones that fit leave room for one more thing `more`
+/// wide (the count of those left out, or the button that opens them).
+pub(super) fn chips_that_fit(widths: &[f32], room: f32, more: f32) -> usize {
+    let all: f32 = widths.iter().sum();
+    if all <= room {
+        return widths.len();
+    }
+    let (mut used, mut fit) = (more, 0);
+    for w in widths {
+        if used + w > room {
+            break;
+        }
+        used += w;
+        fit += 1;
+    }
+    fit
+}
+
 pub(super) fn ghost(ui: &mut Ui, text: &str) -> egui::Response {
     ui.add(egui::Button::new(RichText::new(text).color(theme::SILVER)).fill(tint(theme::CARD_HI, 0.85)).stroke(Stroke::new(1.0, theme::BORDER)).corner_radius(8))
 }
@@ -247,44 +272,65 @@ pub(super) fn header(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                         Some(why) => ui.label(RichText::new(why).color(theme::AMBER)).on_hover_text("The run goes on by itself when the machine has room again. Nothing is lost by waiting."),
                         None => ui.label(RichText::new(&app.run_phase).color(theme::DIM)).on_hover_text("What the run is doing now."),
                     };
-                } else if app.case_path.is_some() {
-                    if !app.queued.is_empty() && primary_r(ui, &format!("Analyse {} new", app.waiting()), app.time, app.effects).on_hover_text(ANALYSE_HINT).clicked() {
-                        actions.push(if app.case.is_none() { Action::OpenOptions } else { Action::Analyse });
+                } else if app.case_path.is_some() || !app.loose.is_empty() {
+                    // What can be asked of the case, the most used first. The ones the bar has no
+                    // room for (a window 1280 wide, a long name of a view) go into "More", in the
+                    // same order: nothing is drawn over the tabs or over what was flagged.
+                    let case = app.case_path.is_some();
+                    let rows = !app.timeline.rows.is_empty();
+                    let mut items: Vec<(String, Action, &str)> = Vec::new();
+                    if case && !app.queued.is_empty() {
+                        items.push((format!("Analyse {} new", app.waiting()), if app.case.is_none() { Action::OpenOptions } else { Action::Analyse }, ANALYSE_HINT));
                     }
-                    if app.queued.is_empty() && app.case.is_some() && !app.timeline.rows.is_empty() && primary_r(ui, "Hunt", app.time, app.effects).on_hover_text(HUNT_HINT).clicked() {
-                        actions.push(Action::Hunt);
+                    if case && app.queued.is_empty() && app.case.is_some() && rows {
+                        items.push(("Hunt".to_string(), Action::Hunt, HUNT_HINT));
                     }
-                    if !app.timeline.rows.is_empty() && ghost(ui, "Present").on_hover_text(PRESENT_HINT).clicked() {
-                        actions.push(Action::Present);
+                    let primary = items.len();
+                    if rows {
+                        items.push(("Present".to_string(), Action::Present, PRESENT_HINT));
                     }
-                    if ghost(ui, "Options").on_hover_text("How the case is hunted: the baseline date, carving, clean hosts to compare with, the rate of false alarms and the rules.").clicked() {
-                        actions.push(Action::OpenOptions);
+                    if case {
+                        items.push(("Options".to_string(), Action::OpenOptions, "How the case is hunted: the baseline date, carving, clean hosts to compare with, the rate of false alarms and the rules."));
                     }
-                    if app.keeps() {
-                        let has = !app.case_notes.is_empty();
-                        let b = ui.add(egui::Button::new(RichText::new("Notes").color(if has { theme::ACCENT } else { theme::SILVER })).fill(tint(theme::CARD_HI, 0.85)).stroke(Stroke::new(1.0, if has { tint(theme::ACCENT, 0.6) } else { theme::BORDER })).corner_radius(8));
-                        if b.on_hover_text("What you know of the case, or of these timelines: kept in the file of the case, or in the one file next to the first timeline.").clicked() {
-                            actions.push(Action::OpenNotes);
+                    if case && app.keeps() {
+                        items.push(("Notes".to_string(), Action::OpenNotes, "What you know of the case, or of these timelines: kept in the file of the case, or in the one file next to the first timeline."));
+                    }
+                    if !case || (app.case.is_some() && rows) {
+                        items.push(("agentc00pr".to_string(), Action::OpenAgent, AGENT_HINT));
+                    }
+                    items.push(("Open a case…".to_string(), Action::OpenCaseDialog, OPEN_CASE_HINT));
+                    if case && app.case.is_some() {
+                        items.push(("Show timeline file".to_string(), Action::Reveal, "The CSV of the case, in its folder. It is the file agentc00pr and the other tools open."));
+                    }
+                    let gap = ui.spacing().item_spacing.x;
+                    let widths: Vec<f32> = items.iter().enumerate().map(|(i, item)| if i < primary { ui.painter().layout_no_wrap(item.0.clone(), theme::font(13.5), theme::BG_DEEP).size().x + 34.0 + gap } else { button_width(ui, &item.0) + gap }).collect();
+                    let fit = chips_that_fit(&widths, ui.available_width() - 6.0, button_width(ui, "More") + gap);
+                    let folded = items.split_off(fit);
+                    for (i, (text, action, hint)) in items.into_iter().enumerate() {
+                        let clicked = if i < primary {
+                            primary_r(ui, &text, app.time, app.effects).on_hover_text(hint).clicked()
+                        } else if text == "Notes" {
+                            let has = !app.case_notes.is_empty();
+                            ui.add(egui::Button::new(RichText::new("Notes").color(if has { theme::ACCENT } else { theme::SILVER })).fill(tint(theme::CARD_HI, 0.85)).stroke(Stroke::new(1.0, if has { tint(theme::ACCENT, 0.6) } else { theme::BORDER })).corner_radius(8)).on_hover_text(hint).clicked()
+                        } else {
+                            ghost(ui, &text).on_hover_text(hint).clicked()
+                        };
+                        if clicked {
+                            actions.push(action);
                         }
                     }
-                    if app.case.is_some() && ghost(ui, "Show timeline file").on_hover_text("The CSV of the case, in its folder. It is the file agentc00pr and the other tools open.").clicked() {
-                        actions.push(Action::Reveal);
-                    }
-                    if app.case.is_some() && !app.timeline.rows.is_empty() && ghost(ui, "agentc00pr").on_hover_text(AGENT_HINT).clicked() {
-                        actions.push(Action::OpenAgent);
-                    }
-                    if ghost(ui, "Open a case…").on_hover_text(OPEN_CASE_HINT).clicked() {
-                        actions.push(Action::OpenCaseDialog);
-                    }
-                } else if !app.loose.is_empty() {
-                    if !app.timeline.rows.is_empty() && ghost(ui, "Present").on_hover_text(PRESENT_HINT).clicked() {
-                        actions.push(Action::Present);
-                    }
-                    if ghost(ui, "agentc00pr").on_hover_text(AGENT_HINT).clicked() {
-                        actions.push(Action::OpenAgent);
-                    }
-                    if ghost(ui, "Open a case…").on_hover_text(OPEN_CASE_HINT).clicked() {
-                        actions.push(Action::OpenCaseDialog);
+                    if !folded.is_empty() {
+                        ui.menu_button(RichText::new("More").color(theme::SILVER), |ui| {
+                            ui.set_min_width(190.0);
+                            for (text, action, hint) in folded {
+                                if ui.button(text).on_hover_text(hint).clicked() {
+                                    actions.push(action);
+                                    ui.close();
+                                }
+                            }
+                        })
+                        .response
+                        .on_hover_text("What the bar has no room for at this width of the window.");
                     }
                 }
             });
@@ -704,8 +750,22 @@ pub(super) fn filter_bar(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 7.0;
         let before = app.filter.text.clone();
+        // What is at the right of the bar (Clear, in agentc00pr, the order, the views) is
+        // drawn after the chips and must not be drawn over them, nor over the search box:
+        // its room is kept. In a window too narrow for all of it the search box narrows,
+        // then "in agentc00pr" goes (the menu of a row has it), then the order (the heads
+        // of the table have it).
+        let some = !app.shown.is_empty() && app.shown.len() < app.timeline.rows.len() && app.shown.len() <= super::agent::MOST_ROWS;
+        let clear = !app.filter.is_empty() || !app.named.is_empty();
+        let least = 110.0 + button_width(ui, "Filter") + 30.0 + button_width(ui, "Views") + 7.0 + if clear { button_width(ui, "Clear") + 7.0 } else { 0.0 };
+        let order_w = button_width(ui, "Order: score") + 7.0;
+        let agent_w = button_width(ui, "in agentc00pr") + 7.0;
+        let show_order = app.view == View::Timeline && ui.available_width() >= least + order_w;
+        let show_agent = some && ui.available_width() >= least + if show_order { order_w } else { 0.0 } + agent_w;
+        let mut kept = button_width(ui, "Views") + 7.0 + if clear { button_width(ui, "Clear") + 7.0 } else { 0.0 } + if show_order { order_w } else { 0.0 } + if show_agent { agent_w } else { 0.0 };
+        let search_w = (ui.available_width() - kept - button_width(ui, "Filter") - 30.0).clamp(110.0, 230.0);
         let search = ui
-            .add(egui::TextEdit::singleline(&mut app.filter.text).hint_text(RichText::new("Search host, user, command…  (Ctrl+F)").color(theme::FAINT)).desired_width(230.0))
+            .add(egui::TextEdit::singleline(&mut app.filter.text).hint_text(RichText::new("Search host, user, command…  (Ctrl+F)").color(theme::FAINT)).desired_width(search_w))
             .on_hover_text("Keeps only the rows that hold the words typed. Looks in host, artifact (the technique), user, process, command, source, why, verdict and notes. Time and state are not searched: use their column headers. Ctrl+F puts the cursor here.");
         if std::mem::take(&mut app.focus_search) {
             search.request_focus();
@@ -722,32 +782,41 @@ pub(super) fn filter_bar(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) 
         let mut typed = std::mem::take(&mut app.hold_text);
         filter_menu(app, &mut typed, ui, actions);
         app.hold_text = typed;
-        for slot in [4usize, 3, 0, 1, 2] {
+        // the chips that fit in what is left are drawn, and the others are counted in a last one
+        kept += 4.0;
+        let chip_width = |ui: &Ui, text: &str| ui.painter().layout_no_wrap(text.to_string(), theme::font(12.0), theme::TEXT).size().x + 28.0 + 7.0;
+        let marked = app.timeline.marked;
+        let mut chips: Vec<(String, Option<usize>)> = [4usize, 3, 0, 1, 2].into_iter().filter(|slot| app.timeline.states[*slot] > 0).map(|slot| (format!("{} {}", theme::state_label(slot), thousands(app.timeline.states[slot] as u64)), Some(slot))).collect();
+        if marked > 0 {
+            chips.push((format!("marked {marked}"), None));
+        }
+        let fit = chips_that_fit(&chips.iter().map(|c| chip_width(ui, &c.0)).collect::<Vec<_>>(), ui.available_width() - kept, chip_width(ui, "+9"));
+        let folded: Vec<String> = chips.drain(fit..).map(|c| c.0).collect();
+        for slot in chips.iter().filter_map(|c| c.1) {
             let n = app.timeline.states[slot];
-            if n == 0 {
-                continue;
-            }
             let name = theme::state_label(slot);
             let tip = format!("{}\n\n{} in the timeline. Click: show only these. Click again to undo.", state_tip(name), plural(n as u64, "row"));
             if chip_r(ui, &format!("{} {}", name, thousands(n as u64)), app.filter.states[slot], theme::STATE[slot]).on_hover_text(tip).clicked() {
                 actions.push(Action::Pick(Pick::State(slot)));
             }
         }
-        let marked = app.timeline.marked;
-        if marked > 0 && chip_r(ui, &format!("marked {marked}"), app.filter.marked, theme::VIOLET).on_hover_text(format!("Rows you gave a verdict or notes: {marked}. Click: show only these. Click again to undo.")).clicked() {
+        let marked_fits = chips.iter().any(|c| c.1.is_none());
+        if !folded.is_empty() {
+            ui.label(RichText::new(format!("+{}", folded.len())).font(theme::font(12.0)).color(theme::DIM)).on_hover_text(format!("No room in the bar for: {}.\nThey are in the Filter menu, and in the HUNT header of the table. A wider window shows them here.", folded.join(", ")));
+        }
+        if marked_fits && chip_r(ui, &format!("marked {marked}"), app.filter.marked, theme::VIOLET).on_hover_text(format!("Rows you gave a verdict or notes: {marked}. Click: show only these. Click again to undo.")).clicked() {
             actions.push(Action::Pick(Pick::Marked));
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if (!app.filter.is_empty() || !app.named.is_empty()) && ghost(ui, "Clear").on_hover_text("Remove every filter and the search text, and show all the rows. Same as Esc with no row open.").clicked() {
+            if clear && ghost(ui, "Clear").on_hover_text("Remove every filter and the search text, and show all the rows. Same as Esc with no row open.").clicked() {
                 actions.push(Action::ClearFilter);
             }
             // the rows shown, when they are a choice and not the whole timeline
-            let some = !app.shown.is_empty() && app.shown.len() < app.timeline.rows.len() && app.shown.len() <= super::agent::MOST_ROWS;
-            if some && ghost(ui, "in agentc00pr").on_hover_text(format!("The {} shown, in agentc00pr's window: the case this timeline is in, on them alone, next to what the other tools say of the same hosts. Offered for up to {} rows.", plural(app.shown.len() as u64, "row"), super::agent::MOST_ROWS)).clicked() {
+            if show_agent && ghost(ui, "in agentc00pr").on_hover_text(format!("The {} shown, in agentc00pr's window: the case this timeline is in, on them alone, next to what the other tools say of the same hosts. Offered for up to {} rows.", plural(app.shown.len() as u64, "row"), super::agent::MOST_ROWS)).clicked() {
                 actions.push(Action::ToAgent(app.shown.clone()));
             }
             // (the order is not a filter: it is a plain button that says the order the rows are in)
-            if app.view == View::Timeline && ghost(ui, if app.by_score { "Order: score" } else { "Order: time" }).on_hover_text("The order of the rows: by score, the highest first, or by time. Click to switch. A click on the TIME or the SCORE header does the same.").clicked() {
+            if show_order && ghost(ui, if app.by_score { "Order: score" } else { "Order: time" }).on_hover_text("The order of the rows: by score, the highest first, or by time. Click to switch. A click on the TIME or the SCORE header does the same.").clicked() {
                 actions.push(Action::ToggleOrder);
             }
             // (the name of the view takes the room the chips leave, and no more)
@@ -891,6 +960,41 @@ fn values_menu(ui: &mut Ui, items: &[(String, usize)], kept: Option<&str>, pick:
             }
         }
     });
+}
+
+/// The widths of the seven columns before the command line (time, host,
+/// hunt, score, technique, state, user) in a table `table` wide.
+///
+/// The command line is what an entry runs: it is what is read. It keeps at
+/// least 340 points, or 36 % of the table when that is more. The other
+/// columns have their full width when there is room (150, 118, 112, 64,
+/// 190, 96, 110), and narrow together towards the least each can be read at
+/// (142, 76, 96, 56, 128, 58, 64) when there is not. When even that leaves
+/// the command line short, the user goes (width 0: not drawn), then the
+/// state; an entry that is not live keeps a dot of its colour. A window
+/// 1280 wide with the list of evidence open gives the table 940: the
+/// command line has 340 of them, where it had 70.
+pub(super) fn column_widths(table: f32) -> [f32; 7] {
+    const FULL: [f32; 7] = [150.0, 118.0, 112.0, 64.0, 190.0, 96.0, 110.0];
+    const LEAST: [f32; 7] = [142.0, 76.0, 96.0, 56.0, 128.0, 58.0, 64.0];
+    // (what the row has on both sides of its columns)
+    let room = table - 22.0 - (table * 0.36).max(340.0);
+    // the columns that stay: all, without the user, without the user and the state
+    for gone in [&[][..], &[6][..], &[6, 5][..]] {
+        let stays = |i: usize| !gone.contains(&i);
+        let least: f32 = (0..7).filter(|i| stays(*i)).map(|i| LEAST[i]).sum();
+        let full: f32 = (0..7).filter(|i| stays(*i)).map(|i| FULL[i]).sum();
+        if room >= least || gone.len() == 2 {
+            // (once a column is gone the others stay at their least: its room is the command line's)
+            let t = if gone.is_empty() { ((room - least) / (full - least)).clamp(0.0, 1.0) } else { 0.0 };
+            let mut out = [0.0; 7];
+            for i in (0..7).filter(|i| stays(*i)) {
+                out[i] = (LEAST[i] + (FULL[i] - LEAST[i]) * t).round();
+            }
+            return out;
+        }
+    }
+    FULL
 }
 
 /// The column of the table that is `x` to the right of where the first one
@@ -1330,14 +1434,19 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
     }
     let pace = pace(app);
     let w = ui.available_width();
-    // the columns: what is fixed, and the command line takes the rest
-    let fixed = [("TIME (UTC)", 150.0f32), ("HOST", 118.0), ("HUNT", 112.0), ("SCORE", 64.0), ("TECHNIQUE", 190.0), ("STATE", 96.0), ("USER", 110.0)];
+    // the columns: as wide as the table lets them be, and the command line takes the rest
+    let widths = column_widths(w);
+    let fixed = [("TIME (UTC)", widths[0]), ("HOST", widths[1]), ("HUNT", widths[2]), ("SCORE", widths[3]), ("TECHNIQUE", widths[4]), ("STATE", widths[5]), ("USER", widths[6])];
     let fixed_w: f32 = fixed.iter().map(|c| c.1).sum();
     let (head, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
     ui.painter().rect_filled(head, 7, theme::CARD);
     let mut x = head.left() + 14.0;
     let mut typed = std::mem::take(&mut app.hold_text);
     for (name, cw) in fixed {
+        // (a column the table has no room for is not drawn: the command line comes first)
+        if cw < 1.0 {
+            continue;
+        }
         // the time and the score put the rows in order
         let sorts = match name {
             "TIME (UTC)" => Some(false),
@@ -1493,14 +1602,21 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
             clipped(ui, cell(x, fixed[4].1), pos2(x, y), Align2::LEFT_CENTER, &r.technique, theme::font(12.5), if quiet { theme::DIM } else { theme::SILVER });
             x += fixed[4].1;
             let state = r.cols[col::STATE].as_str();
-            clipped(ui, cell(x, fixed[5].1), pos2(x, y), Align2::LEFT_CENTER, state, theme::font(11.5), theme::recovered_color(state).unwrap_or(if is_selected { theme::SILVER } else { theme::FAINT }));
+            if fixed[5].1 >= 1.0 {
+                clipped(ui, cell(x, fixed[5].1), pos2(x, y), Align2::LEFT_CENTER, state, theme::font(11.5), theme::recovered_color(state).unwrap_or(if is_selected { theme::SILVER } else { theme::FAINT }));
+            } else if let Some(ink) = theme::recovered_color(state) {
+                // (no room for the column: an entry that is not live any more keeps a mark of its colour before the technique)
+                p.circle_filled(pos2(x - fixed[4].1 - 7.0, y), 2.5, ink);
+            }
             if theme::is_carved(state) {
                 // what was carved is known at once: a line of frost down its right edge
                 p.rect_filled(Rect::from_min_max(rect.right_top() + vec2(-3.0, 4.0), rect.right_bottom() + vec2(0.0, -4.0)), 2, theme::FROST);
                 fx::diamond(p, pos2(x - 12.0, y), 3.0, theme::FROST);
             }
             x += fixed[5].1;
-            clipped(ui, cell(x, fixed[6].1), pos2(x, y), Align2::LEFT_CENTER, r.user(), theme::font(12.0), if is_selected { theme::SILVER } else { theme::DIM });
+            if fixed[6].1 >= 1.0 {
+                clipped(ui, cell(x, fixed[6].1), pos2(x, y), Align2::LEFT_CENTER, r.user(), theme::font(12.0), if is_selected { theme::SILVER } else { theme::DIM });
+            }
             x += fixed[6].1;
             let mut right = rect.right() - 8.0;
             if r.is_marked() {
@@ -1830,6 +1946,9 @@ pub(super) fn options(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Acti
         ui.set_width(660.0);
         ui.label(RichText::new(if new_case { "A new case: how it is hunted" } else { "How the case is hunted" }).font(theme::font(20.0)).color(theme::TEXT).strong());
         ui.label(RichText::new("Each of these can be changed later; the hunt then runs again over the rows already read, without reading any evidence twice.").font(theme::font(12.0)).color(theme::DIM));
+        // (in a window lower than the options are tall, they scroll between their title and their buttons, which stay in sight)
+        let most = (ctx.content_rect().height() - 230.0).max(140.0);
+        egui::ScrollArea::vertical().id_salt("case_options_scroll").max_height(most).auto_shrink([false, true]).show(ui, |ui| {
         // what is under the evidence given, said before the case is created
         if !app.queued.is_empty() {
             ui.add_space(8.0);
@@ -1905,6 +2024,7 @@ pub(super) fn options(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Acti
             }
         });
 
+        });
         if !app.opt_error.is_empty() {
             ui.add_space(8.0);
             ui.label(RichText::new(&app.opt_error).color(theme::EMBER));
@@ -2600,6 +2720,57 @@ mod tests {
         for x in [10.0, 151.0, 270.0, 450.0, 640.0, 735.0, 2000.0] {
             assert!(data::TEXT_COLUMNS.iter().any(|c| c.0 == at(x).0), "{}", at(x).0);
         }
+    }
+
+    #[test]
+    fn the_command_line_keeps_its_room_and_the_other_columns_narrow_for_it() {
+        let command = |table: f32| table - 22.0 - column_widths(table).iter().sum::<f32>();
+        // a wide table: every column at its full width
+        assert_eq!(column_widths(1600.0), [150.0, 118.0, 112.0, 64.0, 190.0, 96.0, 110.0]);
+        assert!(command(1600.0) > 700.0);
+        // the window 1500 wide (the table has 1160): the columns narrow a little, none is gone
+        let w = column_widths(1160.0);
+        assert!(w.iter().all(|c| *c >= 56.0), "{w:?}");
+        assert!(command(1160.0) >= 0.36 * 1160.0 - 4.0, "{}", command(1160.0));
+        // the window 1280 wide with the evidence open (the table has 940): the user goes, the
+        // state stays, and the command line has 340 points where it had 70
+        let w = column_widths(940.0);
+        assert_eq!(w[6], 0.0, "{w:?}");
+        assert!(w[5] >= 58.0 && w[0] >= 142.0 && w[4] >= 128.0, "{w:?}");
+        assert!(command(940.0) >= 336.0, "{}", command(940.0));
+        assert!(940.0 - 22.0 - [150.0f32, 118.0, 112.0, 64.0, 190.0, 96.0, 110.0].iter().sum::<f32>() < 80.0);
+        // narrower still: the state goes too, and the time is never cut
+        let w = column_widths(800.0);
+        assert_eq!((w[5], w[6]), (0.0, 0.0));
+        assert!(w[0] >= 142.0 && command(800.0) >= 250.0, "{w:?} {}", command(800.0));
+        // the widths never grow as the table narrows, and never jump past their full width
+        let mut before = column_widths(2000.0);
+        for table in (300..2000).rev().step_by(7) {
+            let now = column_widths(table as f32);
+            assert!(now.iter().zip(&before).all(|(n, b)| n <= b), "at {table}: {now:?} after {before:?}");
+            before = now;
+        }
+        // a column that is gone is no column to a click: the click is on the next one
+        let r = data::Row::from_fields("2026-10-28 12:00:00.000", "WS01", "windows:persistence:registry_run_key", r"C:\Users\Public\a.exe /run", "significant", "33");
+        let w = column_widths(940.0);
+        let before_command: f32 = w.iter().sum();
+        assert_eq!(cell_at(before_command - 1.0, &w, &r).0, "state");
+        assert_eq!(cell_at(before_command + 1.0, &w, &r).0, "command");
+    }
+
+    #[test]
+    fn what_does_not_fit_in_a_bar_is_counted_and_never_drawn_over_what_follows() {
+        // all fit: all are drawn, and no room is kept for a count
+        assert_eq!(chips_that_fit(&[100.0, 100.0, 100.0], 300.0, 40.0), 3);
+        // not all: the ones that fit beside the count of the others
+        assert_eq!(chips_that_fit(&[100.0, 100.0, 100.0], 299.0, 40.0), 2);
+        assert_eq!(chips_that_fit(&[100.0, 100.0, 100.0], 239.0, 40.0), 1);
+        assert_eq!(chips_that_fit(&[100.0, 100.0, 100.0], 100.0, 40.0), 0);
+        // (the order is kept: a small one after a large one that does not fit is not drawn before it)
+        assert_eq!(chips_that_fit(&[100.0, 300.0, 20.0], 200.0, 40.0), 1);
+        // no room at all, or less: nothing, and nothing breaks
+        assert_eq!(chips_that_fit(&[100.0], -50.0, 40.0), 0);
+        assert_eq!(chips_that_fit(&[], 10.0, 40.0), 0);
     }
 
     #[test]

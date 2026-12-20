@@ -1451,3 +1451,177 @@ fn a_timeline_that_does_not_fit_in_memory_is_said_and_not_opened() {
     // the threads of the work behind the window: the cores but one, never none
     assert_eq!([threads_for(0), threads_for(1), threads_for(2), threads_for(8), threads_for(18)], [1, 1, 1, 7, 17]);
 }
+
+/// The texts of the last frame that are drawn over each other, among those `keep` takes.
+fn over_each_other(w: &Win, keep: impl Fn(&(String, Rect, Rect)) -> bool) -> Vec<(String, String)> {
+    let seen: Vec<(&String, Rect)> = w.texts.iter().filter(|t| !t.0.trim().is_empty() && keep(t)).map(|t| (&t.0, t.1.intersect(t.2))).filter(|t| t.1.width() > 1.0 && t.1.height() > 1.0).collect();
+    let mut out = Vec::new();
+    for (i, a) in seen.iter().enumerate() {
+        for b in &seen[i + 1..] {
+            if a.1.shrink(1.5).intersects(b.1.shrink(1.5)) {
+                out.push((a.0.clone(), b.0.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// The bar at the top and the bar of the filter, at the widths a window has:
+/// no text is drawn over another, whatever does not fit is folded away
+/// ("More", "+2"), and what was folded is still there to be asked for.
+#[test]
+fn the_bars_never_draw_one_thing_over_another_at_any_width() {
+    for case in [true, false] {
+        for width in [900.0f32, 1040.0, 1280.0, 1500.0, 2200.0] {
+            let name = format!("bars_{case}_{width}");
+            let mut w = if case { Win::on_case(&name, rows(40)) } else { Win::on_rows(&name, rows(40)) };
+            w.size = vec2(width, 720.0);
+            let ctx = w.ctx.clone();
+            for (view, flagged) in [(View::Timeline, false), (View::Overview, false), (View::Timeline, true)] {
+                w.app.do_action(Action::Show(view), &ctx);
+                if flagged {
+                    // (a view with a long name, the order, "in agentc00pr" and Clear: the fullest the bar gets)
+                    w.app.do_action(Action::ApplyView(Box::new(crate::ui::data::builtin_views().remove(1))), &ctx);
+                }
+                w.frames(4);
+                let over = over_each_other(&w, |t| t.1.top() < 104.0);
+                assert!(over.is_empty(), "case {case}, {width} wide, {view:?}, flagged {flagged}: drawn over each other: {over:?}");
+                // the tabs and what was flagged are always there
+                for text in ["Overview", "Chronicle", "Explorer", "8 flagged"] {
+                    assert!(w.text_at(text).is_some_and(|r| r.right() < width), "case {case}, {width} wide: no {text:?}");
+                }
+            }
+            // at the narrow widths of a case, what does not fit is under More, and works from there
+            if case && width <= 1280.0 {
+                w.click_text("More");
+                w.frames(2);
+                assert!(w.text_at("Show timeline file").is_some(), "{width}: More does not hold what was folded");
+                // (not clicked: "Open a case…" asks the system for a file dialog, which no test opens)
+                assert!(w.text_at("Open a case…").is_some(), "{width}: More does not hold Open a case");
+                w.key(egui::Key::Escape);
+                w.frames(2);
+            }
+            if width >= 2200.0 {
+                assert!(w.text_at("More").is_none(), "everything fits at {width} and More is drawn");
+            }
+        }
+    }
+}
+
+/// The tabs of the header go to their view, and each view draws what it is for.
+#[test]
+fn each_tab_opens_its_view_and_the_view_says_what_it_shows() {
+    let mut w = Win::on_rows("tabs", rows(40));
+    w.click_text("Overview");
+    w.frames(3);
+    assert_eq!(w.app.view, View::Overview);
+    for said in ["READ THESE FIRST", "PERSISTENCE OVER TIME", "SIGNIFICANT", "ROWS", "HOSTS"] {
+        assert!(w.says(said), "the overview does not say {said:?}");
+    }
+    // the tile of the rows says how many there are; the one of the hosts, how many hosts
+    assert!(w.text_at("40").is_some() && w.text_at("2").is_some());
+    w.click_text("Chronicle");
+    w.frames(3);
+    assert_eq!(w.app.view, View::Chronicle);
+    // one lane a host, with its name
+    assert!(w.says("CHRONICLE") && w.text_at("WS01").is_some() && w.text_at("SRV01").is_some());
+    w.click_text("Explorer");
+    w.frames(3);
+    assert_eq!(w.app.view, View::Explorer);
+    assert!(w.says("T H E   L A N D") && w.says("2 hosts"));
+    // a click on a host of the map opens it: its techniques, each with how many entries
+    w.click_text("SRV01");
+    w.frames(3);
+    assert_eq!(w.app.explorer.host.as_deref(), Some("SRV01"));
+    assert!(w.says("All hosts") && w.says("REGISTRY RUN KEY") && w.says("WINDOWS SERVICE"), "{:?}", w.texts.iter().map(|t| &t.0).collect::<Vec<_>>());
+    // Esc goes back to the map
+    w.key(egui::Key::Escape);
+    w.frames(2);
+    assert_eq!(w.app.explorer.host, None);
+    // the count of the Timeline tab is the rows the filter shows
+    assert!(w.text_at("Timeline  40").is_some());
+    w.click_text("Timeline  40");
+    w.frames(3);
+    assert_eq!(w.app.view, View::Timeline);
+    for head in ["TIME (UTC)", "HOST", "HUNT", "SCORE", "TECHNIQUE", "COMMAND"] {
+        assert!(w.text_at(head).is_some(), "the table has no head {head:?}");
+    }
+}
+
+/// The chips of the filter bar narrow the rows and say so; with nothing left
+/// the table says what to do, and Clear brings every row back.
+#[test]
+fn a_chip_narrows_the_rows_and_an_empty_table_says_how_to_get_them_back() {
+    let mut w = Win::on_rows("chips", rows(40));
+    w.click_text("significant 8");
+    w.frames(3);
+    assert_eq!(w.app.shown.len(), 8);
+    assert!(w.text_at("Timeline  8").is_some() && w.says("8 of 40 rows") && w.text_at("Clear").is_some());
+    // every row drawn is a significant one
+    assert!(w.text_at("habitual").is_none(), "a habitual row is drawn under the filter");
+    // a search that nothing answers: the empty table says what it is and what to do
+    w.app.filter.text = "nothing has this".into();
+    w.app.refilter();
+    w.frames(3);
+    assert!(w.says("No row passes the current filters") && w.says("Esc, or Clear"));
+    assert!(w.text_at("Timeline  0").is_some());
+    w.click_text("Clear");
+    w.frames(3);
+    assert_eq!(w.app.shown.len(), 40);
+    assert!(w.app.filter.is_empty());
+}
+
+/// The table in a window 1280 wide, with the detail of a row open: the
+/// command line is read (it has most of the room), no text of a row is drawn
+/// over the next column, and the dialogs fit in the window with their
+/// buttons in sight.
+#[test]
+fn at_1280_wide_the_command_is_read_and_the_dialogs_fit() {
+    let mut w = Win::on_case("narrow", rows(40));
+    w.size = vec2(1280.0, 720.0);
+    w.frames(4);
+    w.click(w.row_spot(2));
+    w.frames(4);
+    assert!(w.app.selected.is_some());
+    let head = |w: &Win, name: &str| w.text_at(name).unwrap_or_else(|| panic!("no head {name}"));
+    let command = head(&w, "COMMAND");
+    assert!(1280.0 - command.left() >= 330.0, "the command line has {} points", 1280.0 - command.left());
+    // the user is the column that goes at this width; the state stays
+    assert!(w.text_at("USER").is_none() && w.text_at("STATE").is_some());
+    // nothing of a row is drawn into the column after it, nor over another text
+    let table = w.app.table;
+    let over = over_each_other(&w, |t| t.1.top() > table.top - 30.0 && t.1.bottom() < table.top + table.height);
+    assert!(over.is_empty(), "{over:?}");
+    // wider, every column is back
+    w.size = vec2(1700.0, 900.0);
+    w.frames(3);
+    assert!(w.text_at("USER").is_some());
+    w.size = vec2(1280.0, 720.0);
+    let ctx = w.ctx.clone();
+    // the options are taller than the window: their title and their buttons stay in sight, and Esc closes them
+    w.app.do_action(Action::OpenOptions, &ctx);
+    w.frames(4);
+    for text in ["How the case is hunted", "Save and hunt again", "Cancel"] {
+        let at = w.text_at(text).unwrap_or_else(|| panic!("the options do not show {text:?}"));
+        assert!(at.top() >= 0.0 && at.bottom() <= 720.0, "{text:?} is outside the window: {at:?}");
+    }
+    w.key(egui::Key::Escape);
+    w.key(egui::Key::Escape);
+    assert!(!w.app.options_open);
+    // the rules over the options: Esc closes the rules and leaves the options, and again closes those
+    w.app.do_action(Action::OpenRules, &ctx);
+    w.frames(4);
+    assert!(w.says("The rules of the hunt") && w.text_at("Done").is_some_and(|r| r.bottom() <= 720.0));
+    w.key(egui::Key::Escape);
+    assert!(!w.app.rules_open && w.app.options_open, "Esc in the rules closed the options with them");
+    w.frames(2);
+    assert!(w.says("How the case is hunted"));
+    w.key(egui::Key::Escape);
+    assert!(!w.app.options_open);
+    // About says what draws the window, and fits
+    w.app.do_action(Action::OpenAbout, &ctx);
+    w.frames(4);
+    assert!(w.says("drawn by") && w.says("KEYS") && w.text_at("Close").is_some_and(|r| r.bottom() <= 720.0));
+    w.key(egui::Key::Escape);
+    assert!(!w.app.about_open);
+}
