@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use egui::Color32;
 
-use crate::case::{Case, Change, Kept, Settings};
+use crate::case::{Case, Change, Settings};
 use data::{Filter, SavedView, Timeline};
 
 /// The keys of the case file the window keeps: the analyst's views, the notes
@@ -57,6 +57,9 @@ pub struct StartOptions {
     pub tour: bool,
     /// Write a picture of the window to this PNG and close (documentation, tests).
     pub shot: Option<PathBuf>,
+    /// The size of the picture of `--ui-renderer picture`: width and height
+    /// in pixels, and how many pixels a point is (`--ui-size`).
+    pub size: Option<(u32, u32, f32)>,
     /// Draw without anything moving.
     pub still: bool,
     /// `glow`, `software`, `wgpu` or `wgpu-cpu`; none: chosen by what the machine has.
@@ -386,7 +389,21 @@ pub struct App {
     pub(crate) named: Vec<agent::Named>,
     /// The dialog "On to agentc00pr", when open.
     pub(crate) agent: Option<agent::Dialog>,
-    pub(crate) timeline: Timeline,
+    /// The rows. Shared with the thread that narrows them behind the window; changed
+    /// only through [`App::rows_mut`].
+    pub(crate) timeline: Arc<Timeline>,
+    /// Wakes the window from a thread that worked behind it.
+    wake: egui::Context,
+    /// Timelines being read behind the window.
+    pub(crate) reading_job: Option<ReadJob>,
+    /// The rows being narrowed and counted behind the window, and which asking it answers.
+    narrowing: Option<Narrowing>,
+    narrow_asked: u64,
+    /// The timeline being written again behind the window, after a mark.
+    saving: Option<SaveJob>,
+    /// What the window was started to do with the rows, once the first ones are read.
+    start_agent: bool,
+    start_named: bool,
     pub(crate) filter: Filter,
     pub(crate) shown: Vec<u32>,
     /// Counts the times the rows shown changed: what a view worked out of them is good until it moves.
@@ -445,6 +462,8 @@ pub struct App {
     pub(crate) run_waiting: Option<String>,
     /// The frames lately, to notice a window that has become slow to draw.
     slow_since: Option<f64>,
+    /// When a key, a click or a move of the pointer last came.
+    last_touch: f64,
     last_frame: Option<std::time::Instant>,
     /// The window stopped what moves on its own, because drawing was slow.
     pub(crate) calmed: bool,
@@ -533,6 +552,166 @@ pub struct App {
     start_score: bool,
 }
 
+/// Timelines being read by a thread behind the window.
+pub(crate) struct ReadJob {
+    rx: std::sync::mpsc::Receiver<Result<Timeline, String>>,
+    /// How far it is, and the switch that stops it.
+    pub(crate) reading: Arc<data::Reading>,
+    pub(crate) paths: Vec<PathBuf>,
+    loose: bool,
+    pub(crate) since: std::time::Instant,
+}
+
+/// The timeline being written again by a thread behind the window, and what
+/// is said when it has been.
+struct SaveJob {
+    rx: std::sync::mpsc::Receiver<std::io::Result<()>>,
+    said: (String, Color32),
+}
+
+/// The rows being narrowed and counted by a thread behind the window.
+struct Narrowing {
+    rx: std::sync::mpsc::Receiver<(u64, Vec<u32>, Figures, f64)>,
+    cancel: Arc<AtomicBool>,
+}
+
+/// From this size on a timeline is read behind the window (bytes of its files).
+const READ_BEHIND_FROM: u64 = 24 * 1024 * 1024;
+/// From this many rows on they are narrowed and counted behind the window.
+const NARROW_BEHIND_FROM: usize = 150_000;
+
+#[cfg(test)]
+thread_local! {
+    /// A test has a small timeline read and narrowed behind the window.
+    pub(crate) static BEHIND_FROM: std::cell::Cell<Option<(u64, usize)>> = const { std::cell::Cell::new(None) };
+}
+
+fn read_behind_from() -> u64 {
+    #[cfg(test)]
+    if let Some((bytes, _)) = BEHIND_FROM.get() {
+        return bytes;
+    }
+    READ_BEHIND_FROM
+}
+
+fn narrow_behind_from() -> usize {
+    #[cfg(test)]
+    if let Some((_, rows)) = BEHIND_FROM.get() {
+        return rows;
+    }
+    NARROW_BEHIND_FROM
+}
+
+/// The memory a timeline takes once read, for each byte of its file:
+/// measured on a timeline of two million rows (583 MB), which takes 2.1 GB
+/// at its highest while it is read (3.6 times its file), rounded up.
+pub(crate) const MEMORY_A_BYTE: f64 = 4.0;
+
+/// Whether a timeline of `bytes` fits in the memory that is free
+/// (`available`, None when the system does not say: then it is tried).
+/// What is said when it does not: how much it needs, how much there is, and
+/// what to do. Opening it all the same would have the system stop faramir,
+/// or the machine swap until it cannot be used.
+pub(crate) fn timeline_fits(bytes: u64, available: Option<u64>) -> Result<(), String> {
+    let Some(available) = available else { return Ok(()) };
+    let needs = (bytes as f64 * MEMORY_A_BYTE) as u64;
+    if needs <= available {
+        return Ok(());
+    }
+    Err(format!(
+        "the timeline is {} and takes about {} of memory once read; {} are free. It was not opened. Close other programs, or open fewer rows of it: `faramir --timeline <CSV> --filter hunt=significant --export <FILE>` writes the rows of a filter to a smaller file",
+        crate::resources::human(bytes),
+        crate::resources::human(needs),
+        crate::resources::human(available)
+    ))
+}
+
+/// The measure of the safeguard. `took`: the seconds between the last frame
+/// and this one; `time`: the clock of the window; `slow_since`: since when
+/// the frames have been late. True when they have been late for more than
+/// four seconds: what moves is to be turned off.
+///
+/// With motion on a frame is asked for every 33 ms: one that comes more than
+/// 120 ms after the last is late. One that comes within 60 ms ends the
+/// count. A gap of two seconds or more is not a slow frame: the window was
+/// asleep (hidden, not looked at, the machine suspended).
+pub(crate) fn slow_for_long(took: Option<f64>, time: f64, slow_since: &mut Option<f64>) -> bool {
+    match took {
+        Some(t) if t > 0.12 && t < 2.0 => {
+            let since = *slow_since.get_or_insert(time);
+            if time - since > 4.0 {
+                *slow_since = None;
+                return true;
+            }
+        }
+        Some(t) if t < 0.06 => *slow_since = None,
+        _ => {}
+    }
+    false
+}
+
+/// After this long with no key, no click and no move of the pointer, what
+/// moves on its own stops until the next one: a window left open on a
+/// second screen does not keep a core and the GPU busy for nobody.
+pub(crate) const IDLE_AFTER: f64 = 60.0;
+
+/// How many threads the work behind the window is given: the cores of the
+/// machine but one, which is left to the thread that draws; never fewer
+/// than one.
+pub(crate) fn threads_for(cores: usize) -> usize {
+    cores.saturating_sub(1).max(1)
+}
+
+/// The pool of threads of the work behind the window is sized to the
+/// machine ([`threads_for`]), once, before anything uses it.
+fn size_threads() {
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    // (already made, by a run in this process: it stays as it is)
+    let _ = rayon::ThreadPoolBuilder::new().num_threads(threads_for(cores)).thread_name(|i| format!("faramir-work-{i}")).build_global();
+}
+
+/// The rows a filter leaves, in the order asked for, and the figures of the
+/// charts over them. None when `cancel` was set meanwhile: it is looked at
+/// between one count and the next.
+fn narrow(t: &Timeline, filter: &Filter, named: &[agent::Named], by_score: bool, cancel: &AtomicBool) -> Option<(Vec<u32>, Figures)> {
+    use rayon::prelude::*;
+    let stopped = || cancel.load(Ordering::Relaxed);
+    let mut shown = filter.apply(t);
+    if !named.is_empty() {
+        let rows = &t.rows;
+        shown.retain(|&i| named.iter().any(|n| n.answers(&rows[i as usize])));
+    }
+    if stopped() {
+        return None;
+    }
+    if by_score {
+        let rows = &t.rows;
+        shown.par_sort_by(|&a, &b| {
+            let (ra, rb) = (&rows[a as usize], &rows[b as usize]);
+            (rb.hunt, rb.score).cmp(&(ra.hunt, ra.score)).then(a.cmp(&b))
+        });
+    }
+    let s = &shown;
+    let mut figures = Figures::default();
+    macro_rules! count {
+        ($field:ident, $value:expr) => {
+            if stopped() {
+                return None;
+            }
+            figures.$field = $value;
+        };
+    }
+    count!(histogram, data::histogram(t, s, 72));
+    count!(states, data::by_state(t, s));
+    count!(hosts, data::by_host(t, s));
+    count!(techniques, data::by_technique(t, s));
+    count!(matrix, data::matrix(t, s, 12, 14));
+    count!(scores, data::scores(t, s));
+    count!(week, data::week_hours(t, s));
+    count!(top, data::top(t, s, 40));
+    Some((shown, figures))
+}
+
 impl App {
     pub fn new(ctx: &egui::Context, renderer: String, start: StartOptions) -> App {
         theme::apply(ctx);
@@ -545,7 +724,14 @@ impl App {
             loose_rows: Vec::new(),
             named: start.events,
             agent: None,
-            timeline: Timeline::default(),
+            timeline: Arc::new(Timeline::default()),
+            wake: ctx.clone(),
+            reading_job: None,
+            narrowing: None,
+            narrow_asked: 0,
+            saving: None,
+            start_agent: start.agent,
+            start_named: named,
             filter: {
                 let mut f = start.filter.clone().unwrap_or_default();
                 if start.flagged {
@@ -592,6 +778,7 @@ impl App {
             run_waiting: None,
             reading: Default::default(),
             slow_since: None,
+            last_touch: 0.0,
             last_frame: None,
             calmed: false,
             options_open: start.options || start.rules,
@@ -659,20 +846,10 @@ impl App {
         } else if !start.timelines.is_empty() {
             app.open_timelines(start.timelines);
         }
-        if start.agent && !app.timeline.rows.is_empty() {
-            app.open_agent(Vec::new());
-        }
-        // rows named from outside that are in none of the timelines: said, not an empty table left to be guessed
-        if named && !app.timeline.rows.is_empty() {
-            if let Some(said) = named_not_found(&app.named, &app.timeline) {
-                // (after what was said of the reading of the timeline, not in its place)
-                let before = app.toast.take().map(|(text, _, _)| format!("{text}\n")).unwrap_or_default();
-                app.say(format!("{before}{}", crate::errors::FaramirError::UiEventNotFound(said)), theme::AMBER);
-            }
-        }
-        // one row named and found: its detail open
-        if named && app.shown.len() == 1 && app.start_select.is_none() && app.view == View::Timeline {
-            app.start_select = Some(0);
+        // (what was asked of the rows is done when they are read: now, or when a large
+        // timeline that is read behind the window has come)
+        if app.reading_job.is_none() {
+            app.after_first_rows();
         }
         if app.case.is_none() {
             if let Some(s) = start.settings {
@@ -766,6 +943,8 @@ impl App {
     /// they are put on the one of the run before.
     pub(crate) fn closing(&mut self) {
         self.keep_note();
+        // (a mark being written behind the window is on the disk before the window goes)
+        self.mark_saved(true);
         // (notes of the case typed and not saved are kept with how the window was left, in one writing)
         let notes = self.case_notes_unsaved().then(|| self.case_notes_edit.trim_end().to_string());
         if !self.owed.is_empty() {
@@ -788,6 +967,11 @@ impl App {
     /// Whether the box of the notes of the case holds a text that is not the one saved.
     pub(crate) fn case_notes_unsaved(&self) -> bool {
         !self.case_notes_edit.trim_end().is_empty() && self.case_notes_edit.trim_end() != self.case_notes.trim_end()
+    }
+
+    /// Whether rows are being read, narrowed or counted behind the window.
+    pub(crate) fn working(&self) -> bool {
+        self.reading_job.is_some() || self.narrowing.is_some() || self.saving.is_some()
     }
 
     pub(crate) fn busy(&self) -> bool {
@@ -987,14 +1171,14 @@ impl App {
                 Err(e) => {
                     self.case = None;
                     self.case_path = None;
-                    self.timeline = Timeline::default();
+                    self.set_timeline(Timeline::default());
                     self.refilter();
                     self.say(e.to_string(), theme::EMBER);
                 }
             }
         } else {
             self.case = None;
-            self.timeline = Timeline::default();
+            self.set_timeline(Timeline::default());
             self.options_from_case();
             self.refilter();
         }
@@ -1035,36 +1219,230 @@ impl App {
         self.score_row = None;
         self.removal = None;
         self.present = None;
+        self.set_timeline(Timeline::default());
+        self.read_timelines(paths, true);
+    }
+
+    /// Starts the reading of the files of the timeline: `loose` when they
+    /// were opened without a case. A small file is read here and now. A
+    /// large one (24 MB and up: tens of thousands of rows) is read by a
+    /// thread behind the window, which goes on drawing, says how far the
+    /// reading is and can stop it; before that, the memory that is free is
+    /// looked at, and a timeline that would not fit is not opened
+    /// (`ERR_CASE_UI_TIMELINE_MEMORY`).
+    fn read_timelines(&mut self, paths: Vec<PathBuf>, loose: bool) {
+        // (a reading that was going on is of a timeline nobody waits for any more)
+        if let Some(old) = self.reading_job.take() {
+            old.reading.cancel.store(true, Ordering::Relaxed);
+        }
         let clock = std::time::Instant::now();
-        match Timeline::load_many(&paths) {
+        let bytes: u64 = paths.iter().map(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)).sum();
+        if bytes < read_behind_from() {
+            let read = Timeline::load_many(&paths);
+            self.timeline_read(read, paths, loose, clock.elapsed().as_secs_f64() * 1000.0);
+            return;
+        }
+        if let Err(why) = timeline_fits(bytes, crate::resources::available_memory()) {
+            self.timeline_read(Err(crate::errors::FaramirError::UiTimelineMemory(why).to_string()), paths, loose, 0.0);
+            return;
+        }
+        let reading = Arc::new(data::Reading::default());
+        reading.total.store(bytes, Ordering::Relaxed);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (wake, of, files) = (self.wake.clone(), reading.clone(), paths.clone());
+        let spawned = std::thread::Builder::new().name("faramir-reads".into()).spawn(move || {
+            let read = Timeline::load_many_with(&files, &of);
+            let _ = tx.send(read);
+            wake.request_repaint();
+        });
+        match spawned {
+            Ok(_) => self.reading_job = Some(ReadJob { rx, reading, paths, loose, since: clock }),
+            // (no thread to be had: read here, as a small one is)
+            Err(_) => {
+                let read = Timeline::load_many(&paths);
+                self.timeline_read(read, paths, loose, clock.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
+    }
+
+    /// The reading of the files of the timeline ended: with the rows, or with why not.
+    fn timeline_read(&mut self, read: Result<Timeline, String>, paths: Vec<PathBuf>, loose: bool, took_ms: f64) {
+        match read {
             Ok(t) => {
-                self.loose_rows = (0..paths.len()).map(|n| t.rows.iter().filter(|r| r.file as usize == n).count()).collect();
+                if loose {
+                    self.loose_rows = (0..paths.len()).map(|n| t.rows.iter().filter(|r| r.file as usize == n).count()).collect();
+                }
                 if let Some(said) = data::odd_rows_said(t.odd_rows) {
                     self.say(crate::errors::FaramirError::CaseTimelineRowsOdd(said).to_string(), theme::AMBER);
                 }
-                self.timeline = t;
-                self.loose = paths;
-                self.remember_stamps();
-                // what is kept of the first of them: its views, its notes, how the window was left
-                match self.loose.first().map(|t| crate::casework::Subject::of_timeline(t)) {
-                    Some(Ok(kept)) => {
-                        // (a timeline inside an agentc00pr case is of that case, said or not)
-                        let inside = crate::statefile::case_folder_of(&kept.timeline_path).map(|folder| serde_json::json!({ "case": folder.to_string_lossy() }));
-                        self.loose_link = kept.case.other.get(agent::LINK_KEY).cloned().or(inside);
-                        self.window_from(&kept.case.other);
+                self.set_timeline(t);
+                if loose {
+                    self.loose = paths;
+                    self.remember_stamps();
+                    // what is kept of the first of them: its views, its notes, how the window was left
+                    match self.loose.first().map(|t| crate::casework::Subject::of_timeline(t)) {
+                        Some(Ok(kept)) => {
+                            // (a timeline inside an agentc00pr case is of that case, said or not)
+                            let inside = crate::statefile::case_folder_of(&kept.timeline_path).map(|folder| serde_json::json!({ "case": folder.to_string_lossy() }));
+                            self.loose_link = kept.case.other.get(agent::LINK_KEY).cloned().or(inside);
+                            self.window_from(&kept.case.other);
+                        }
+                        Some(Err(e)) => self.say(e.to_string(), theme::AMBER),
+                        None => {}
                     }
-                    Some(Err(e)) => self.say(e.to_string(), theme::AMBER),
-                    None => {}
                 }
             }
             Err(e) => {
-                self.timeline = Timeline::default();
-                self.loose.clear();
-                self.say(crate::errors::FaramirError::UiTimelineUnreadable(e).to_string(), theme::EMBER);
+                self.set_timeline(Timeline::default());
+                if loose {
+                    self.loose.clear();
+                }
+                if e == data::CANCELLED {
+                    self.say("the reading of the timeline was stopped: nothing of it is open", theme::AMBER);
+                } else if e.starts_with("[ERR_") {
+                    self.say(e, theme::EMBER);
+                } else {
+                    self.say(crate::errors::FaramirError::UiTimelineUnreadable(e).to_string(), theme::EMBER);
+                }
             }
         }
-        self.took_load_ms = clock.elapsed().as_secs_f64() * 1000.0;
+        if !loose {
+            self.remember_stamps();
+        }
+        self.took_load_ms = took_ms;
         self.refilter();
+    }
+
+    /// What the window was started to do with the rows (`--ui-agent`, rows
+    /// named with `--ui-event`), done once the first rows are read.
+    fn after_first_rows(&mut self) {
+        if std::mem::take(&mut self.start_agent) && !self.timeline.rows.is_empty() {
+            self.open_agent(Vec::new());
+        }
+        let named = std::mem::take(&mut self.start_named);
+        // rows named from outside that are in none of the timelines: said, not an empty table left to be guessed
+        if named && !self.timeline.rows.is_empty() {
+            if let Some(said) = named_not_found(&self.named, &self.timeline) {
+                // (after what was said of the reading of the timeline, not in its place)
+                let before = self.toast.take().map(|(text, _, _)| format!("{text}\n")).unwrap_or_default();
+                self.say(format!("{before}{}", crate::errors::FaramirError::UiEventNotFound(said)), theme::AMBER);
+            }
+        }
+        // one row named and found: its detail open
+        if named && self.narrowing.is_none() && self.shown.len() == 1 && self.start_select.is_none() && self.view == View::Timeline {
+            self.start_select = Some(0);
+        }
+    }
+
+    /// The rows of the window are these from now on. The rows shown were
+    /// places in the ones before: they are emptied until they are worked
+    /// out again ([`App::refilter`]).
+    fn set_timeline(&mut self, t: Timeline) {
+        self.stop_narrowing();
+        self.timeline = Arc::new(t);
+        self.shown.clear();
+        self.figures = Figures::default();
+    }
+
+    /// The rows, to change them (a mark, a note). The thread that narrows
+    /// them behind the window reads the same rows: it is told to stop and
+    /// waited for (it looks at the switch between one count and the next),
+    /// so that the rows are changed where they are and not in a copy.
+    fn rows_mut(&mut self) -> &mut Timeline {
+        self.stop_narrowing();
+        self.mark_saved(true);
+        let since = std::time::Instant::now();
+        while Arc::strong_count(&self.timeline) > 1 && since.elapsed() < std::time::Duration::from_secs(2) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        // (still read by a thread after two seconds: the rows are copied, which is slow and right)
+        Arc::make_mut(&mut self.timeline)
+    }
+
+    /// What became of the writing of a mark: said, and the file is known as written now.
+    fn mark_written(&mut self, written: std::io::Result<()>, said: (String, Color32)) {
+        match written {
+            Ok(()) => {
+                self.remember_stamps();
+                self.say(said.0, said.1);
+            }
+            Err(e) => self.say(crate::errors::FaramirError::UiMarkNotWritten(format!("{e}. The mark is shown in the window but is not in the file: free the file (another program has it open, or the folder is read-only) and mark the row again")).to_string(), theme::EMBER),
+        }
+    }
+
+    /// The writing of a mark behind the window, when it has ended (`wait`:
+    /// waited for until it has).
+    fn mark_saved(&mut self, wait: bool) {
+        let Some(job) = &self.saving else { return };
+        let written = if wait { job.rx.recv().map_err(|_| std::sync::mpsc::TryRecvError::Disconnected) } else { job.rx.try_recv() };
+        match written {
+            Ok(written) => {
+                if let Some(job) = self.saving.take() {
+                    self.mark_written(written, job.said);
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                if let Some(job) = self.saving.take() {
+                    self.mark_written(Err(std::io::Error::other("the thread that wrote the timeline ended without an answer")), job.said);
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+    }
+
+    /// What is being narrowed behind the window is not waited for any more.
+    fn stop_narrowing(&mut self) {
+        if let Some(job) = self.narrowing.take() {
+            job.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// What the threads behind the window have ended is taken: the rows of
+    /// a timeline read, the rows narrowed and counted.
+    fn take_work(&mut self, ctx: &egui::Context) {
+        let read = self.reading_job.as_ref().map(|job| job.rx.try_recv());
+        match read {
+            Some(Ok(read)) => {
+                if let Some(job) = self.reading_job.take() {
+                    self.timeline_read(read, job.paths, job.loose, job.since.elapsed().as_secs_f64() * 1000.0);
+                    if self.narrowing.is_none() {
+                        self.after_first_rows();
+                    }
+                }
+            }
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                if let Some(job) = self.reading_job.take() {
+                    self.timeline_read(Err("the thread that read the timeline ended without an answer".to_string()), job.paths, job.loose, 0.0);
+                }
+            }
+            // (how far it is, ten times a second)
+            Some(Err(std::sync::mpsc::TryRecvError::Empty)) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
+            None => {}
+        }
+        self.mark_saved(false);
+        if self.saving.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        let narrowed = self.narrowing.as_ref().map(|job| job.rx.try_recv());
+        match narrowed {
+            Some(Ok((asked, shown, figures, ms))) => {
+                self.narrowing = None;
+                if asked == self.narrow_asked {
+                    self.narrowed(shown, figures, ms);
+                    self.after_first_rows();
+                }
+            }
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => self.narrowing = None,
+            Some(Err(std::sync::mpsc::TryRecvError::Empty)) => ctx.request_repaint_after(std::time::Duration::from_millis(50)),
+            None => {}
+        }
+    }
+
+    /// The reading of a large timeline is stopped (Cancel, Esc).
+    pub(crate) fn stop_reading(&mut self) {
+        if let Some(job) = &self.reading_job {
+            job.reading.cancel.store(true, Ordering::Relaxed);
+        }
     }
 
     fn options_from_case(&mut self) {
@@ -1126,13 +1504,14 @@ impl App {
         }
         // the row that was open is still the one open, wherever it is now
         let open = self.selected.and_then(|s| self.timeline.rows.get(s as usize)).map(|r| r.cols[..data::BASE_COLUMNS].to_vec());
-        self.timeline = fresh;
+        self.set_timeline(fresh);
         self.reloads += 1;
         self.remember_stamps();
         // the rows are others now: what was asked of one of them is over
         self.score_row = None;
         self.present = None;
         self.selected = open.and_then(|what| place_of(&self.timeline, &what));
+        // (the rows shown are of the timeline that was: worked out again by whoever asked)
         self.selected_at = None;
         if self.selected.is_none() {
             self.notes.clear();
@@ -1141,53 +1520,66 @@ impl App {
     }
 
     fn load_timeline(&mut self) {
-        self.timeline = Timeline::default();
-        let clock = std::time::Instant::now();
-        if let Some(path) = self.timeline_path().filter(|p| p.is_file()) {
-            match Timeline::load(&path) {
-                Ok(t) => {
-                    if let Some(said) = data::odd_rows_said(t.odd_rows) {
-                        self.say(crate::errors::FaramirError::CaseTimelineRowsOdd(said).to_string(), theme::AMBER);
-                    }
-                    self.timeline = t;
-                }
-                Err(e) => self.say(crate::errors::FaramirError::UiTimelineUnreadable(e).to_string(), theme::EMBER),
+        self.set_timeline(Timeline::default());
+        match self.timeline_path().filter(|p| p.is_file()) {
+            Some(path) => self.read_timelines(vec![path], false),
+            None => {
+                self.remember_stamps();
+                self.took_load_ms = 0.0;
+                self.refilter();
             }
         }
-        self.remember_stamps();
-        self.took_load_ms = clock.elapsed().as_secs_f64() * 1000.0;
-        self.refilter();
     }
 
     /// The rows shown and the figures of the charts, after the filter or the timeline changed.
+    ///
+    /// Up to 150,000 rows it is done here: a few milliseconds. Above that
+    /// it is done by a thread behind the window, which goes on drawing the
+    /// rows it had until the new ones come ([`App::take_work`]); asking
+    /// again before they have come (a letter more in the search box) stops
+    /// the thread that was at it.
     pub(crate) fn refilter(&mut self) {
-        let clock = std::time::Instant::now();
-        self.shown = self.filter.apply(&self.timeline);
-        if !self.named.is_empty() {
-            let (rows, named) = (&self.timeline.rows, &self.named);
-            self.shown.retain(|&i| named.iter().any(|n| n.answers(&rows[i as usize])));
+        self.stop_narrowing();
+        self.narrow_asked += 1;
+        let never = AtomicBool::new(false);
+        if self.timeline.rows.len() < narrow_behind_from() {
+            let clock = std::time::Instant::now();
+            if let Some((shown, figures)) = narrow(&self.timeline, &self.filter, &self.named, self.by_score, &never) {
+                self.narrowed(shown, figures, clock.elapsed().as_secs_f64() * 1000.0);
+            }
+            self.grown_from = self.time;
+            return;
         }
-        if self.by_score {
-            let rows = &self.timeline.rows;
-            self.shown.sort_by(|&a, &b| {
-                let (ra, rb) = (&rows[a as usize], &rows[b as usize]);
-                (rb.hunt, rb.score).cmp(&(ra.hunt, ra.score)).then(a.cmp(&b))
-            });
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (t, filter, named, by_score, asked, stop, wake) = (self.timeline.clone(), self.filter.clone(), self.named.clone(), self.by_score, self.narrow_asked, cancel.clone(), self.wake.clone());
+        let spawned = std::thread::Builder::new().name("faramir-narrows".into()).spawn(move || {
+            let clock = std::time::Instant::now();
+            let done = narrow(&t, &filter, &named, by_score, &stop);
+            // (the rows are let go of before the answer: whoever takes it may change them)
+            drop(t);
+            if let Some((shown, figures)) = done {
+                let _ = tx.send((asked, shown, figures, clock.elapsed().as_secs_f64() * 1000.0));
+            }
+            wake.request_repaint();
+        });
+        match spawned {
+            Ok(_) => self.narrowing = Some(Narrowing { rx, cancel }),
+            Err(_) => {
+                if let Some((shown, figures)) = narrow(&self.timeline, &self.filter, &self.named, self.by_score, &never) {
+                    self.narrowed(shown, figures, 0.0);
+                }
+            }
         }
-        let (t, s) = (&self.timeline, &self.shown);
-        self.figures = Figures {
-            histogram: data::histogram(t, s, 72),
-            states: data::by_state(t, s),
-            hosts: data::by_host(t, s),
-            techniques: data::by_technique(t, s),
-            matrix: data::matrix(t, s, 12, 14),
-            scores: data::scores(t, s),
-            week: data::week_hours(t, s),
-            top: data::top(t, s, 40),
-        };
-        self.took_filter_ms = clock.elapsed().as_secs_f64() * 1000.0;
-        self.generation += 1;
         self.grown_from = self.time;
+    }
+
+    /// The rows narrowed and counted are the ones shown from now on.
+    fn narrowed(&mut self, shown: Vec<u32>, figures: Figures, took_ms: f64) {
+        self.shown = shown;
+        self.figures = figures;
+        self.took_filter_ms = took_ms;
+        self.generation += 1;
         // the row being read stays open when a filter hides it: only Esc, Close, another
         // row or another timeline end its reading
         if self.selected.is_some_and(|s| s as usize >= self.timeline.rows.len()) {
@@ -1714,7 +2106,7 @@ impl App {
         for (o, at) in owed.iter().zip(found) {
             match at {
                 Some(at) => {
-                    self.timeline.mark(at as usize, &o.verdict, &o.notes);
+                    self.rows_mut().mark(at as usize, &o.verdict, &o.notes);
                     paid += 1;
                 }
                 None => gone.push(format!("{} · {}", o.what[data::col::HOST], o.what[data::col::COMMAND].chars().take(60).collect::<String>())),
@@ -2092,13 +2484,15 @@ impl App {
     /// run is writing the timeline the mark is shown at once and kept, and put
     /// on its row when the run ends (`pay_owed`).
     pub(crate) fn mark_row(&mut self, row: u32, verdict: String, notes: String) {
+        // (one writing of the timeline at a time: the one before ends first)
+        self.mark_saved(true);
         {
             if self.busy() {
                 let Some(what) = self.timeline.rows.get(row as usize).map(|r| r.cols[..data::BASE_COLUMNS].to_vec()) else { return };
                 let nth = self.timeline.rows[..row as usize].iter().filter(|r| r.cols[..data::BASE_COLUMNS] == what[..]).count();
                 self.owed.retain(|o| !(o.what == what && o.nth == nth));
                 self.owed.push(Owed { what, nth, verdict: verdict.clone(), notes: notes.clone() });
-                self.timeline.mark(row as usize, &verdict, &notes);
+                self.rows_mut().mark(row as usize, &verdict, &notes);
                 self.say("a run is writing the timeline: the mark is kept, and written when the run ends", theme::AMBER);
                 let grown = self.grown_from;
                 self.refilter();
@@ -2129,20 +2523,38 @@ impl App {
                         }
                     }
                 }
-                self.timeline.mark(row as usize, &verdict, &notes);
+                self.rows_mut().mark(row as usize, &verdict, &notes);
                 let file = self.timeline.rows.get(row as usize).map(|r| r.file).unwrap_or(0);
-                let written = match self.loose.get(file as usize) {
-                    Some(p) => Some(self.timeline.save_file(p, Some(file))),
-                    None => self.timeline_path().map(|p| self.timeline.save(&p)),
+                let (path, only) = match self.loose.get(file as usize) {
+                    Some(p) => (Some(p.clone()), Some(file)),
+                    None => (self.timeline_path(), None),
                 };
-                if matches!(written, Some(Ok(()))) {
-                    self.remember_stamps();
-                }
-                match written {
-                    Some(Ok(())) if read_again => self.say("another program had changed the timeline: it was read again, and the mark put on its row", theme::AMBER),
-                    Some(Ok(())) => self.say(if verdict.is_empty() && notes.is_empty() { "mark cleared".to_string() } else { format!("marked {verdict}").trim().to_string() }, theme::ACCENT),
-                    Some(Err(e)) => self.say(crate::errors::FaramirError::UiMarkNotWritten(format!("{e}. The mark is shown in the window but is not in the file: free the file (another program has it open, or the folder is read-only) and mark the row again")).to_string(), theme::EMBER),
-                    None => {}
+                let said = match (read_again, verdict.is_empty() && notes.is_empty()) {
+                    (true, _) => ("another program had changed the timeline: it was read again, and the mark put on its row".to_string(), theme::AMBER),
+                    (false, true) => ("mark cleared".to_string(), theme::ACCENT),
+                    (false, false) => (format!("marked {verdict}").trim().to_string(), theme::ACCENT),
+                };
+                if let Some(path) = path {
+                    if self.timeline.rows.len() < narrow_behind_from() {
+                        let written = self.timeline.save_file(&path, only);
+                        self.mark_written(written, said);
+                    } else {
+                        // A large timeline is written again by a thread behind the window (its
+                        // file is hundreds of megabytes): the mark shows at once, and what
+                        // became of the writing is said when it ends.
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        let (t, wake) = (self.timeline.clone(), self.wake.clone());
+                        let spawned = std::thread::Builder::new().name("faramir-saves".into()).spawn(move || {
+                            let written = t.save_file(&path, only);
+                            drop(t);
+                            let _ = tx.send(written);
+                            wake.request_repaint();
+                        });
+                        match spawned {
+                            Ok(_) => self.saving = Some(SaveJob { rx, said }),
+                            Err(e) => self.mark_written(Err(e), said),
+                        }
+                    }
                 }
                 let grown = self.grown_from;
                 self.refilter();
@@ -2210,19 +2622,10 @@ impl App {
             self.slow_since = None;
             return;
         }
-        // with motion on a frame is asked for every 33 ms: one that comes after 120 is late
-        match took {
-            Some(t) if t > 0.12 && t < 2.0 => {
-                let since = *self.slow_since.get_or_insert(self.time);
-                if self.time - since > 4.0 {
-                    self.effects = false;
-                    self.calmed = true;
-                    self.slow_since = None;
-                    self.say("the window was slow to draw: what moves is off. \"motion off\", bottom right, brings it back", theme::AMBER);
-                }
-            }
-            Some(t) if t < 0.06 => self.slow_since = None,
-            _ => {}
+        if slow_for_long(took, self.time, &mut self.slow_since) {
+            self.effects = false;
+            self.calmed = true;
+            self.say("the window was slow to draw: what moves is off. \"motion off\", bottom right, brings it back", theme::AMBER);
         }
     }
 
@@ -2231,7 +2634,7 @@ impl App {
     fn measure(&mut self, ctx: &egui::Context, ui_ms: f32) -> bool {
         let Some(b) = self.bench.as_mut() else { return false };
         // not before what opens has opened, nor while a run is going on
-        if self.time < 2.5 || self.run.is_some() {
+        if self.time < 2.5 || self.run.is_some() || self.reading_job.is_some() || self.narrowing.is_some() {
             ctx.request_repaint();
             return false;
         }
@@ -2284,12 +2687,18 @@ impl App {
         let ctx = ui.ctx().clone();
         self.time = ctx.input(|i| i.time);
         self.poll_run();
+        self.take_work(&ctx);
         self.look_inside_what_waits(&ctx);
         self.tour_step(&ctx);
         self.safeguard();
         let building = std::time::Instant::now();
         let mut actions: Vec<Action> = Vec::new();
         self.esc = ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !egui::Popup::is_any_open(&ctx);
+        // Esc stops the reading of a large timeline before it closes anything else
+        if self.esc && self.reading_job.is_some() && !self.modal_open() {
+            self.stop_reading();
+            self.esc = false;
+        }
         self.keys(&ctx, &mut actions);
 
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
@@ -2302,7 +2711,8 @@ impl App {
         if std::mem::take(&mut self.start_this_machine) {
             actions.push(Action::ThisMachine);
         }
-        if let Some(n) = self.start_select.take() {
+        // (the rows it names are not there before a large timeline is read and narrowed)
+        if let Some(n) = self.start_select.take_if(|_| !self.reading_job.is_some() && self.narrowing.is_none()) {
             if let Some(&row) = self.shown.get(n) {
                 actions.push(Action::Select(Some(row)));
                 if std::mem::take(&mut self.start_removal) {
@@ -2401,7 +2811,7 @@ impl App {
         if let Some(path) = self.shot.clone() {
             let ready = match self.shot_after {
                 Some(after) => self.time > after,
-                None => !self.busy() && self.time - self.grown_from > 1.6 && self.time > 1.8,
+                None => !self.busy() && !self.working() && self.time - self.grown_from > 1.6 && self.time > 1.8,
             };
             if !self.shot_asked && ready {
                 self.shot_asked = true;
@@ -2422,8 +2832,17 @@ impl App {
             ctx.request_repaint();
         }
 
-        // things move thirty times a second; nothing moving, the window sleeps
-        if self.effects || self.time - self.grown_from < 1.5 {
+        // Things move thirty times a second; nothing moving, the window sleeps. What
+        // moves on its own moves for somebody: not in a window that is not the one
+        // in front, nor in one nobody has touched for a minute. (A window that shows
+        // itself, is being measured or has its picture taken is watched by definition.)
+        let watched = self.shot.is_some() || self.bench.is_some() || self.tour.is_some() || self.present.is_some() || self.demo.is_some();
+        let (focused, touched) = ctx.input(|i| (i.focused, !i.events.is_empty() || i.pointer.is_moving()));
+        if touched || self.last_touch > self.time {
+            self.last_touch = self.time;
+        }
+        let for_somebody = watched || self.busy() || (focused && self.time - self.last_touch < IDLE_AFTER);
+        if (self.effects || self.time - self.grown_from < 1.5) && for_somebody {
             // a GPU draws every frame the screen shows; the CPU, thirty a second
             if matches!(self.renderer.as_str(), "OpenGL" | "wgpu") {
                 ctx.request_repaint();
@@ -2553,40 +2972,175 @@ fn window_options(renderer: eframe::Renderer, cpu: bool, shot: bool) -> eframe::
 /// without a GPU driver). There OpenGL and Direct3D are the CPU emulating a GPU,
 /// and the window is drawn by the CPU outright (`softwin`), which is several
 /// times quicker over a remote desktop. The same when OpenGL cannot open it.
-pub fn run(start: StartOptions) -> Result<(), String> {
+/// Read by a faramir started again by [`on_cpu_again`]: the renderer to
+/// use when `--ui-renderer` is not given. Anyone can set it too.
+pub const RENDERER_ENV: &str = "FARAMIR_UI_RENDERER";
+/// Set for the process [`on_cpu_again`] starts: it says why the CPU draws,
+/// and that this process must not start itself again.
+pub const FELL_BACK_ENV: &str = "FARAMIR_UI_FELL_BACK";
+
+/// OpenGL did not open the window: what happens next.
+///
+/// - `asked_for_opengl`: `--ui-renderer glow` was given, so nothing else is
+///   tried.
+/// - `window_made`: the window was already there when it failed (the failure
+///   is not that OpenGL is missing; starting again would open a second
+///   window after the analyst saw the first).
+/// - `fell_back`: this process is itself the one started again on the CPU.
+///
+/// Ok: the one line said before faramir starts again drawn by the CPU.
+/// Err: what the command ends with.
+pub(crate) fn after_opengl_failed(error: &str, asked_for_opengl: bool, window_made: bool, fell_back: bool) -> Result<String, String> {
+    if asked_for_opengl {
+        return Err(format!("OpenGL could not open the window ({error}), and `--ui-renderer glow` asks for OpenGL alone. Leave the option out, or give `--ui-renderer software`, and the CPU draws it"));
+    }
+    if window_made {
+        return Err(format!("the window drawn by OpenGL ended with an error: {error}. `--ui-renderer software` draws it with the CPU"));
+    }
+    if fell_back {
+        return Err(format!("OpenGL could not open the window ({error}) in a faramir that was already started again to draw with the CPU: it is not started a third time. `--ui-renderer software` asks for the CPU by name"));
+    }
+    Ok(format!("OpenGL could not open the window ({error}): faramir starts again drawn by the CPU (its own rasteriser; `--ui-renderer software` asks for it from the start)"))
+}
+
+/// The same command once more, drawn by the CPU. A process has one window
+/// system loop for its whole life (winit refuses a second one), and
+/// OpenGL's attempt made it: the CPU's window cannot open in this process
+/// after that, so it opens in a new one of the same command, with the
+/// renderer said through the environment. That one cannot fall back again.
+pub(crate) fn on_cpu_again(exe: &std::path::Path, args: &[std::ffi::OsString]) -> std::process::Command {
+    let mut c = std::process::Command::new(exe);
+    c.args(args).env(RENDERER_ENV, "software").env(FELL_BACK_ENV, "1");
+    c
+}
+
+/// The renderer asked for: `--ui-renderer`, or else what the environment
+/// says ([`RENDERER_ENV`]), lower case; empty when nothing is asked.
+pub(crate) fn renderer_asked(option: Option<&str>, env: Option<&str>) -> String {
+    option.or(env).unwrap_or("").trim().to_ascii_lowercase()
+}
+
+/// Opens the window and stays until it closes. Ok: the code the command
+/// ends with (0, or the code of the faramir started again on the CPU when
+/// OpenGL could not open the window).
+pub fn run(start: StartOptions) -> Result<i32, String> {
     let shot = start.shot.is_some();
+    size_threads();
+    let fell_back = std::env::var_os(FELL_BACK_ENV).is_some();
     let software = |why: &str, mut start: StartOptions| {
         start.on_cpu = true;
         let ctx = egui::Context::default();
         let name = format!("the CPU ({}, {why})", softwin::simd_name());
         let app = App::new(&ctx, name, start);
-        softwin::run(window_options(eframe::Renderer::Glow, false, shot).viewport, ctx, app)
+        softwin::run(window_options(eframe::Renderer::Glow, false, shot).viewport, ctx, app).map(|()| 0)
     };
+    // (whether the window was made before a failure: the app is built when it is)
+    let made = std::rc::Rc::new(std::cell::Cell::new(false));
     let gpu = |renderer: eframe::Renderer, cpu: bool, name: String, start: StartOptions| {
-        eframe::run_native("Faramir", window_options(renderer, cpu, shot), Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, name, start))))).map_err(|e| e.to_string())
+        let made = made.clone();
+        eframe::run_native(
+            "Faramir",
+            window_options(renderer, cpu, shot),
+            Box::new(move |cc| {
+                made.set(true);
+                Ok(Box::new(App::new(&cc.egui_ctx, name, start)))
+            }),
+        )
+        .map(|()| 0)
+        .map_err(|e| e.to_string())
     };
-    match start.renderer.as_deref().unwrap_or("") {
-        "glow" | "opengl" => gpu(eframe::Renderer::Glow, false, "OpenGL".to_string(), start),
+    let asked = renderer_asked(start.renderer.as_deref(), std::env::var(RENDERER_ENV).ok().as_deref());
+    // OpenGL failed: the same command again on the CPU, and its exit code is this one's
+    let again = |error: String, asked_for_opengl: bool| -> Result<i32, String> {
+        let line = after_opengl_failed(&error, asked_for_opengl, made.get(), fell_back)?;
+        eprintln!("{line}");
+        let restart = |why: String| crate::errors::FaramirError::UiRestartFailed(why).to_string();
+        let exe = std::env::current_exe().map_err(|e| restart(format!("faramir could not find its own program to start again on the CPU ({e}). `--ui-renderer software` draws the window with the CPU from the start")))?;
+        let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+        let ended = on_cpu_again(&exe, &args).status().map_err(|e| restart(format!("{} could not be started again on the CPU ({e}). `--ui-renderer software` draws the window with the CPU from the start", exe.display())))?;
+        // (ended by a signal: no code to pass on)
+        Ok(ended.code().unwrap_or(1))
+    };
+    match asked.as_str() {
+        "glow" | "opengl" => gpu(eframe::Renderer::Glow, false, "OpenGL".to_string(), start).or_else(|e| again(e, true)),
         "wgpu" => gpu(eframe::Renderer::Wgpu, false, "wgpu".to_string(), start),
         "wgpu-cpu" => gpu(eframe::Renderer::Wgpu, true, "wgpu on the CPU".to_string(), start),
-        "software" | "soft" | "cpu" => software("asked for", start),
-        "picture" => picture(start),
+        "software" | "soft" | "cpu" => software(if fell_back { "OpenGL could not open the window" } else { "asked for" }, start),
+        "picture" => picture(start).map(|()| 0),
         "" => {
             let (on_cpu, why) = softwin::should_draw_on_cpu();
             if on_cpu {
                 return software(&why, start);
             }
-            match gpu(eframe::Renderer::Glow, false, "OpenGL".to_string(), start.clone()) {
-                Ok(()) => Ok(()),
-                // OpenGL could not open the window (a server, a VM without a GPU): the CPU can
-                Err(e) => {
-                    eprintln!("OpenGL could not open the window ({e}); drawn by the CPU instead");
-                    software("OpenGL could not open the window", start)
-                }
-            }
+            gpu(eframe::Renderer::Glow, false, "OpenGL".to_string(), start).or_else(|e| again(e, false))
         }
         other => Err(format!("--ui-renderer '{other}': glow, software, wgpu, wgpu-cpu or picture")),
     }
+}
+
+#[cfg(test)]
+mod renderer_tests {
+    use super::*;
+
+    #[test]
+    fn when_opengl_cannot_open_the_window_faramir_starts_again_on_the_cpu() {
+        // nothing asked, no window yet: one line, and the CPU
+        let line = after_opengl_failed("no suitable GL config", false, false, false).unwrap();
+        assert!(line.starts_with("OpenGL could not open the window (no suitable GL config): faramir starts again drawn by the CPU"), "{line}");
+        assert!(!line.contains('\n'), "one line");
+        // OpenGL asked for by name: nothing else is tried
+        let e = after_opengl_failed("no suitable GL config", true, false, false).unwrap_err();
+        assert!(e.contains("asks for OpenGL alone") && e.contains("--ui-renderer software"), "{e}");
+        // the window was there when it failed: not a missing OpenGL, no second window
+        let e = after_opengl_failed("context lost", false, true, false).unwrap_err();
+        assert!(e.starts_with("the window drawn by OpenGL ended with an error: context lost"), "{e}");
+        // a faramir that was itself started again does not start a third
+        let e = after_opengl_failed("no suitable GL config", false, false, true).unwrap_err();
+        assert!(e.contains("not started a third time"), "{e}");
+    }
+
+    #[test]
+    fn the_command_started_again_is_the_same_with_the_cpu_asked_for_and_cannot_loop() {
+        let args: Vec<std::ffi::OsString> = ["--ui", "--case", "lab one.faramir", "--ui-view", "timeline"].iter().map(Into::into).collect();
+        let c = on_cpu_again(std::path::Path::new("/opt/faramir"), &args);
+        assert_eq!(c.get_program(), "/opt/faramir");
+        assert_eq!(c.get_args().collect::<Vec<_>>(), args.iter().map(|a| a.as_os_str()).collect::<Vec<_>>(), "the same arguments, each one whole");
+        let envs: Vec<(String, Option<String>)> = c.get_envs().map(|(k, v)| (k.to_string_lossy().to_string(), v.map(|v| v.to_string_lossy().to_string()))).collect();
+        assert_eq!(envs, [("FARAMIR_UI_FELL_BACK".to_string(), Some("1".to_string())), ("FARAMIR_UI_RENDERER".to_string(), Some("software".to_string()))]);
+        // what the new process reads: the CPU, so OpenGL is not tried again in it
+        assert_eq!(renderer_asked(None, Some("software")), "software");
+        // the option, when given, is what counts; nothing asked is nothing
+        assert_eq!(renderer_asked(Some(" Glow "), Some("software")), "glow");
+        assert_eq!(renderer_asked(None, None), "");
+    }
+
+    #[test]
+    fn the_size_of_a_picture_is_pixels_and_a_scale() {
+        assert_eq!(picture_size("1280x720"), Ok((1280, 720, 1.0)));
+        assert_eq!(picture_size(" 3840X2160@2 "), Ok((3840, 2160, 2.0)));
+        assert_eq!(picture_size("1500x940@1.5"), Ok((1500, 940, 1.5)));
+        for wrong in ["", "1280", "1280x", "x720", "1280x720@", "1280x720@0", "1280x720@9", "100x100", "99999x720", "wide x tall", "1280x720x2"] {
+            let e = picture_size(wrong).unwrap_err();
+            assert!(e.contains("--ui-size") && e.contains("3840x2160@2"), "{wrong}: {e}");
+        }
+    }
+}
+
+/// What `--ui-size` asks for: `WIDTHxHEIGHT` in pixels, and `@SCALE` after
+/// it for how many pixels a point is (1 when not given). `1280x720`,
+/// `3840x2160@2`.
+pub fn picture_size(asked: &str) -> Result<(u32, u32, f32), String> {
+    let wrong = || format!("--ui-size '{asked}': WIDTHxHEIGHT in pixels, with @SCALE after it if wanted: `1280x720`, `3840x2160@2`. Width 320 to 16384, height 240 to 16384, scale 0.5 to 4");
+    let (size, scale) = match asked.trim().split_once('@') {
+        Some((size, scale)) => (size, scale.trim().parse::<f32>().map_err(|_| wrong())?),
+        None => (asked.trim(), 1.0),
+    };
+    let (w, h) = size.split_once(['x', 'X']).ok_or_else(wrong)?;
+    let (w, h) = (w.trim().parse::<u32>().map_err(|_| wrong())?, h.trim().parse::<u32>().map_err(|_| wrong())?);
+    if !(320..=16384).contains(&w) || !(240..=16384).contains(&h) || !(0.5..=4.0).contains(&scale) {
+        return Err(wrong());
+    }
+    Ok((w, h, scale))
 }
 
 /// The window with no screen at all (`--ui-renderer picture`): the same frames,
@@ -2601,8 +3155,11 @@ pub(crate) fn picture(mut start: StartOptions) -> Result<(), String> {
         return Err("--ui-renderer picture opens no window: it needs --ui-shot <PNG> to have something to do".to_string());
     }
     start.on_cpu = true;
-    let size = egui::vec2(1500.0, 940.0);
-    let (w, h) = (size.x as usize, size.y as usize);
+    size_threads();
+    let (w, h, scale) = start.size.unwrap_or((1500, 940, 1.0));
+    let (w, h) = (w as usize, h as usize);
+    // (the window is laid out in points: the pixels divided by the scale)
+    let size = egui::vec2(w as f32 / scale, h as f32 / scale);
     let ctx = egui::Context::default();
     let mut app = App::new(&ctx, format!("the CPU, no screen ({})", softwin::simd_name()), start);
     let mut render = EguiSoftwareRender::new(ColorFieldOrder::Rgba);
@@ -2613,7 +3170,7 @@ pub(crate) fn picture(mut start: StartOptions) -> Result<(), String> {
         let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), size);
         let mut raw = egui::RawInput { screen_rect: Some(area), time: Some(began.elapsed().as_secs_f64()), focused: true, ..Default::default() };
         let info = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
-        info.native_pixels_per_point = Some(1.0);
+        info.native_pixels_per_point = Some(scale);
         info.inner_rect = Some(area);
         info.focused = Some(true);
         let mut out = ctx.run_ui(raw, |ui| app.frame(ui));

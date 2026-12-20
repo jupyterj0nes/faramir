@@ -23,6 +23,12 @@ struct Win {
     copied: Vec<String>,
     /// Whether the last frame asked for another one.
     asked_again: bool,
+    /// In how long the last frame asked to be drawn again (`Duration::MAX`: it did not).
+    repaint_in: std::time::Duration,
+    /// Whether the window is the one in front.
+    focused: bool,
+    /// Every text the last frame drew, with where it is and what it is clipped to.
+    texts: Vec<(String, Rect, Rect)>,
     dir: PathBuf,
 }
 
@@ -71,7 +77,7 @@ impl Win {
     fn open(dir: PathBuf, start: StartOptions) -> Win {
         let ctx = egui::Context::default();
         let app = App::new(&ctx, "nothing".to_string(), StartOptions { still: true, ..start });
-        let mut w = Win { ctx, app, time: 1.0, events: Vec::new(), modifiers: egui::Modifiers::default(), size: vec2(1500.0, 940.0), copied: Vec::new(), asked_again: false, dir };
+        let mut w = Win { ctx, app, time: 1.0, events: Vec::new(), modifiers: egui::Modifiers::default(), size: vec2(1500.0, 940.0), copied: Vec::new(), asked_again: false, repaint_in: std::time::Duration::MAX, focused: true, texts: Vec::new(), dir };
         // (the first frames lay everything out)
         w.frames(3);
         w
@@ -83,17 +89,47 @@ impl Win {
 
     /// One frame, a twentieth of a second after the last.
     fn frame(&mut self) {
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), self.size)), time: Some(self.time), events: std::mem::take(&mut self.events), ..Default::default() };
+        let area = Rect::from_min_size(pos2(0.0, 0.0), self.size);
+        let mut input = egui::RawInput { screen_rect: Some(area), time: Some(self.time), events: std::mem::take(&mut self.events), focused: self.focused, ..Default::default() };
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().focused = Some(self.focused);
         self.time += 0.05;
         let app = &mut self.app;
         let mut out = self.ctx.run_ui(input, |ui| app.frame(ui));
         out.textures_delta.clear();
-        self.asked_again = out.viewport_output.values().any(|v| v.repaint_delay < std::time::Duration::from_millis(100));
+        self.repaint_in = out.viewport_output.values().map(|v| v.repaint_delay).min().unwrap_or(std::time::Duration::MAX);
+        self.asked_again = self.repaint_in < std::time::Duration::from_millis(100);
+        fn texts_of(shape: &egui::Shape, clip: Rect, into: &mut Vec<(String, Rect, Rect)>) {
+            match shape {
+                egui::Shape::Text(t) => into.push((t.galley.text().to_string(), t.visual_bounding_rect(), clip)),
+                egui::Shape::Vec(all) => all.iter().for_each(|s| texts_of(s, clip, into)),
+                _ => {}
+            }
+        }
+        self.texts.clear();
+        for clipped in &out.shapes {
+            texts_of(&clipped.shape, clipped.clip_rect, &mut self.texts);
+        }
         for c in out.platform_output.commands {
             if let egui::OutputCommand::CopyText(text) = c {
                 self.copied.push(text);
             }
         }
+    }
+
+    /// Where a text that is exactly `text` was drawn by the last frame (the first of them).
+    fn text_at(&self, text: &str) -> Option<Rect> {
+        self.texts.iter().find(|t| t.0 == text).map(|t| t.1)
+    }
+
+    /// Whether the last frame drew a text that holds `part`.
+    fn says(&self, part: &str) -> bool {
+        self.texts.iter().any(|t| t.0.contains(part))
+    }
+
+    /// Clicks in the middle of the text that is exactly `text`.
+    fn click_text(&mut self, text: &str) {
+        let at = self.text_at(text).unwrap_or_else(|| panic!("no text {text:?} on screen: {:?}", self.texts.iter().map(|t| t.0.as_str()).collect::<Vec<_>>()));
+        self.click(at.center());
     }
 
     fn frames(&mut self, n: usize) {
@@ -1053,4 +1089,365 @@ fn marks_made_during_a_run_on_rows_that_are_alike_go_each_to_its_row() {
     w.frames(3);
     assert_eq!(on_disk(&csv).rows[4].cols[col::VERDICT], "benign");
     assert!(w.app.owed.is_empty());
+}
+
+/// The figures of a large timeline (not a check: run by hand, release build).
+/// `FARAMIR_MEASURE_CSV=big.csv cargo test --release --features ui --lib -- --ignored --nocapture measure_a_large_timeline`
+#[test]
+#[ignore]
+fn measure_a_large_timeline() {
+    let Ok(csv) = std::env::var("FARAMIR_MEASURE_CSV") else { return };
+    let ms = |c: std::time::Instant| c.elapsed().as_secs_f64() * 1000.0;
+    {
+        let c = std::time::Instant::now();
+        let t = Timeline::load(Path::new(&csv)).unwrap();
+        let read = ms(c);
+        let c = std::time::Instant::now();
+        let t = Timeline::from_rows(t.rows);
+        eprintln!("the timeline read in {read:.0} ms, of which putting its rows together (hosts, techniques, on how many hosts) {:.0} ms", ms(c));
+        let c = std::time::Instant::now();
+        drop(t);
+        eprintln!("(its rows let go of in {:.0} ms)", ms(c));
+    }
+    let clock = std::time::Instant::now();
+    let ctx = egui::Context::default();
+    let app = App::new(&ctx, "nothing".to_string(), StartOptions { timelines: vec![PathBuf::from(&csv)], view: Some("timeline".into()), still: true, ..Default::default() });
+    let made = ms(clock);
+    let mut w = Win { ctx, app, time: 1.0, events: Vec::new(), modifiers: egui::Modifiers::default(), size: vec2(1500.0, 940.0), copied: Vec::new(), asked_again: false, repaint_in: std::time::Duration::MAX, focused: true, texts: Vec::new(), dir: scratch("measure") };
+    // the first frame with the rows in it: the window may read them behind
+    let mut frames = 0;
+    let first = std::time::Instant::now();
+    let mut worst_while_opening = 0.0f64;
+    loop {
+        let c = std::time::Instant::now();
+        w.frame();
+        worst_while_opening = worst_while_opening.max(ms(c));
+        frames += 1;
+        if !w.app.timeline.rows.is_empty() && !w.app.working() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    eprintln!("{} rows · the window made in {made:.0} ms (the call that the thread that draws waits for) · the rows on screen {:.0} ms after the start ({frames} frames, the longest {worst_while_opening:.0} ms)", w.app.timeline.rows.len(), ms(clock));
+    let _ = first;
+    let frame = |w: &mut Win, n: usize| {
+        let mut all: Vec<f64> = (0..n)
+            .map(|_| {
+                let c = std::time::Instant::now();
+                w.frame();
+                ms(c)
+            })
+            .collect();
+        all.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        (all[n / 2], all[n - 1])
+    };
+    let (half, worst) = frame(&mut w, 60);
+    eprintln!("a frame of the table at rest: half under {half:.2} ms, the worst {worst:.2} ms");
+    // a filter typed: how long the thread that draws is held, and when the rows are narrowed
+    for text in ["app4711", "Vendor77", ""] {
+        let c = std::time::Instant::now();
+        w.app.filter.text = text.to_string();
+        w.app.refilter();
+        let held = ms(c);
+        let mut worst = 0.0f64;
+        while w.app.working() {
+            let f = std::time::Instant::now();
+            w.frame();
+            worst = worst.max(ms(f));
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        eprintln!("filter {text:?}: the thread that draws held {held:.0} ms, the rows narrowed {:.0} ms after it was asked ({} shown, the longest frame meanwhile {worst:.0} ms)", ms(c), w.app.shown.len());
+    }
+    let c = std::time::Instant::now();
+    w.app.by_score = true;
+    w.app.refilter();
+    let held = ms(c);
+    while w.app.working() {
+        w.frame();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    eprintln!("ordered by score: held {held:.0} ms, done {:.0} ms after", ms(c));
+    // a mark: the row is changed and its file written again
+    if std::env::var("FARAMIR_MEASURE_MARK").is_ok() {
+        let c = std::time::Instant::now();
+        w.app.mark_row(5, "benign".into(), "measured".into());
+        let held = ms(c);
+        while w.app.working() {
+            w.frame();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        eprintln!("a mark on a row: the thread that draws held {held:.0} ms; the file of the timeline written again {:.0} ms after", ms(c));
+    }
+}
+
+/// A window nobody touches asks for no frame: with nothing moving (the CPU
+/// draws, or motion is off) it sleeps as soon as what opened has opened; with
+/// motion on it moves only in front of somebody.
+#[test]
+fn an_idle_window_asks_for_no_frame() {
+    let never = std::time::Duration::MAX;
+    for case in [false, true] {
+        let mut w = if case { Win::on_case("idle_case", rows(40)) } else { Win::on_rows("idle", rows(40)) };
+        let ctx = w.ctx.clone();
+        for view in [View::Timeline, View::Overview, View::Chronicle, View::Explorer] {
+            w.app.do_action(Action::Show(view), &ctx);
+            // (what opens takes a second and a half to open)
+            w.frames(40);
+            for n in 0..20 {
+                w.frame();
+                assert_eq!(w.repaint_in, never, "{view:?}, case {case}: frame {n} of an idle window asked to be drawn again");
+            }
+        }
+        // a click wakes it for what the click changed, and it sleeps again
+        w.app.do_action(Action::Show(View::Timeline), &ctx);
+        w.frames(40);
+        w.click(w.row_spot(2));
+        w.frames(40);
+        w.frame();
+        assert_eq!(w.repaint_in, never, "after a click");
+        // not in front: the same
+        w.focused = false;
+        w.frames(3);
+        assert_eq!(w.repaint_in, never);
+    }
+    // motion on (a GPU, or --ui-motion): it moves in front of somebody
+    let mut w = Win::on_rows("idle_motion", rows(40));
+    w.app.effects = true;
+    w.events.push(egui::Event::PointerMoved(pos2(300.0, 300.0)));
+    w.frames(5);
+    assert!(w.asked_again, "motion on, in front, just touched: nothing moves");
+    // the window is not the one in front: nothing moves on its own
+    w.focused = false;
+    w.frames(40);
+    for n in 0..10 {
+        w.frame();
+        assert_eq!(w.repaint_in, never, "frame {n} of a window that is not in front asked to be drawn again");
+    }
+    // in front again, it moves
+    w.focused = true;
+    w.events.push(egui::Event::PointerMoved(pos2(310.0, 300.0)));
+    w.frames(3);
+    assert!(w.asked_again);
+    // a minute with no key, no click, no move: it stops, until the next one
+    w.time += IDLE_AFTER + 1.0;
+    w.frames(3);
+    assert_eq!(w.repaint_in, never, "nobody touched it for a minute and it still moves");
+    w.events.push(egui::Event::PointerMoved(pos2(320.0, 300.0)));
+    w.frames(2);
+    assert!(w.asked_again, "touched again, it does not move");
+    // a window that shows itself is watched: it goes on
+    w.app.demo = Some("hunt".into());
+    w.time += IDLE_AFTER + 1.0;
+    w.focused = false;
+    w.frames(3);
+    assert!(w.asked_again);
+}
+
+/// Drawn by the CPU nothing moves on its own; `--ui-motion` keeps it moving;
+/// `--ui-still` stops it whatever draws.
+#[test]
+fn drawn_by_the_cpu_nothing_moves_unless_motion_is_asked_for() {
+    let open = |on_cpu: bool, motion: bool, still: bool| {
+        let ctx = egui::Context::default();
+        App::new(&ctx, "nothing".to_string(), StartOptions { on_cpu, motion, still, ..Default::default() }).effects
+    };
+    assert!(!open(true, false, false), "drawn by the CPU, things move");
+    assert!(open(true, true, false), "--ui-motion did not keep the motion");
+    assert!(open(false, false, false), "a GPU draws and nothing moves");
+    assert!(!open(false, false, true) && !open(true, false, true));
+}
+
+/// The safeguard: frames that come late for more than four seconds turn off
+/// what moves; one late frame, or a window that slept, does not.
+#[test]
+fn frames_that_are_slow_for_long_turn_motion_off() {
+    let mut since = None;
+    // frames on time: nothing
+    for n in 0..200 {
+        assert!(!slow_for_long(Some(0.033), n as f64 * 0.033, &mut since));
+    }
+    assert_eq!(since, None);
+    // one late frame among good ones: counted, then forgotten
+    assert!(!slow_for_long(Some(0.3), 10.0, &mut since));
+    assert_eq!(since, Some(10.0));
+    assert!(!slow_for_long(Some(0.02), 10.1, &mut since));
+    assert_eq!(since, None);
+    // late for four seconds: not yet; a little more: off, and the count starts again
+    let mut time = 20.0;
+    let mut off_at = None;
+    for _ in 0..40 {
+        time += 0.2;
+        if slow_for_long(Some(0.2), time, &mut since) {
+            off_at = Some(time);
+            break;
+        }
+    }
+    let off_at = off_at.expect("slow frames for eight seconds did not turn motion off");
+    assert!(off_at - 20.2 > 4.0 && off_at - 20.2 < 4.5, "{off_at}");
+    assert_eq!(since, None);
+    // frames between 60 and 120 ms neither start nor end the count
+    assert!(!slow_for_long(Some(0.3), 30.0, &mut since));
+    assert!(!slow_for_long(Some(0.09), 30.1, &mut since));
+    assert_eq!(since, Some(30.0));
+    // the window slept (two seconds and more between frames): not a slow frame
+    since = None;
+    for n in 0..10 {
+        assert!(!slow_for_long(Some(5.0), 40.0 + n as f64 * 5.0, &mut since));
+    }
+    assert_eq!(since, None);
+    assert!(!slow_for_long(None, 0.0, &mut since));
+    // in the window: motion goes off, it says so once, and the switch brings it back
+    let mut w = Win::on_rows("slow", rows(10));
+    w.app.effects = true;
+    w.app.toast = None;
+    for _ in 0..4 {
+        w.frame();
+    }
+    assert!(w.app.effects && !w.app.calmed);
+}
+
+/// A frame over a very large table costs what a frame over a small one
+/// costs: only the rows in sight are laid out. The same texts are drawn
+/// (counted), and the time of a frame does not grow with the rows.
+#[test]
+fn a_frame_over_a_very_large_table_costs_what_one_over_a_small_one_costs() {
+    let measure = |name: &str, n: usize| {
+        let mut w = Win::on_rows(name, rows(n));
+        assert_eq!(w.app.shown.len(), n);
+        w.frames(40);
+        let mut took: Vec<f64> = Vec::new();
+        for i in 0..40 {
+            // (the pointer moves over the table, as a hand does: nothing is skipped for want of input)
+            w.events.push(egui::Event::PointerMoved(pos2(700.0 + i as f32, 400.0)));
+            let clock = std::time::Instant::now();
+            w.frame();
+            took.push(clock.elapsed().as_secs_f64() * 1000.0);
+        }
+        took.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let in_table = w.texts.iter().filter(|t| t.1.top() > w.app.table.top).count();
+        (took[took.len() / 2], w.texts.len(), in_table)
+    };
+    let (small_ms, small_texts, small_rows) = measure("cost_small", 300);
+    let (large_ms, large_texts, large_rows) = measure("cost_large", 120_000);
+    // the rows drawn are the ones in sight: as many texts under the heads of the table
+    assert_eq!(small_rows, large_rows, "the texts of the table: {small_rows} over 300 rows, {large_rows} over 120,000");
+    assert!((small_texts as i64 - large_texts as i64).abs() <= 2, "{small_texts} texts over 300 rows, {large_texts} over 120,000");
+    // and the time is the same: four hundred times the rows, not twice the time (and a millisecond for the clock)
+    assert!(large_ms < small_ms * 2.0 + 1.0, "a frame over 300 rows: {small_ms:.2} ms; over 120,000: {large_ms:.2} ms");
+}
+
+/// A large timeline is read and narrowed by threads behind the window: the
+/// window is there at once, draws while they work, and has the rows, what
+/// was kept of the timeline and what it was started for when they are done.
+#[test]
+fn a_large_timeline_is_read_and_narrowed_behind_the_window() {
+    // (a timeline of 400 rows taken for a large one)
+    BEHIND_FROM.set(Some((1, 1)));
+    let dir = scratch("behind");
+    let csv = dir.join("t.csv");
+    Timeline::from_rows(rows(400)).save(&csv).unwrap();
+    crate::case::keep(crate::case::Kept::Timeline(&csv), &[crate::case::Change::Set("notes", serde_json::json!("kept of it"))]).unwrap();
+    let ctx = egui::Context::default();
+    let app = App::new(&ctx, "nothing".to_string(), StartOptions { timelines: vec![csv.clone()], view: Some("timeline".into()), select: Some(3), still: true, ..Default::default() });
+    // the window is made before a row is read
+    assert!(app.reading_job.is_some() && app.timeline.rows.is_empty() && app.working());
+    let mut w = Win { ctx, app, time: 1.0, events: Vec::new(), modifiers: egui::Modifiers::default(), size: vec2(1500.0, 940.0), copied: Vec::new(), asked_again: false, repaint_in: std::time::Duration::MAX, focused: true, texts: Vec::new(), dir };
+    let wait = |w: &mut Win| {
+        let since = std::time::Instant::now();
+        while w.app.working() {
+            assert!(since.elapsed() < std::time::Duration::from_secs(20), "the work behind the window did not end");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            w.frame();
+        }
+        w.frames(3);
+    };
+    wait(&mut w);
+    assert_eq!((w.app.timeline.rows.len(), w.app.shown.len()), (400, 400));
+    assert!(!w.says("Reading the timeline"));
+    // what was kept of the timeline, and what the window was started for
+    assert_eq!(w.app.case_notes, "kept of it");
+    assert_eq!(w.app.selected, Some(3), "--ui-select was lost while the timeline was read");
+    // a filter: the rows shown stay until the new ones come, and the thread that draws does not wait
+    w.app.filter.text = "SRV01".into();
+    w.app.refilter();
+    assert!(w.app.working());
+    assert_eq!(w.app.shown.len(), 400, "the rows shown were taken away before the new ones came");
+    wait(&mut w);
+    assert_eq!(w.app.shown.len(), 200);
+    // asked twice before the first is done: the answer of the last asking is the one taken
+    w.app.filter.text = "WS01".into();
+    w.app.refilter();
+    w.app.filter.text = String::new();
+    w.app.by_score = true;
+    w.app.refilter();
+    wait(&mut w);
+    assert_eq!(w.app.shown.len(), 400);
+    let rows_now = &w.app.timeline.rows;
+    assert!(w.app.shown.windows(2).all(|p| (rows_now[p[0] as usize].hunt, rows_now[p[0] as usize].score) >= (rows_now[p[1] as usize].hunt, rows_now[p[1] as usize].score)), "not in the order of the score");
+    // a mark while the rows are being narrowed: put on its row, written, and the rows narrowed again
+    w.app.refilter();
+    assert!(w.app.working());
+    w.app.mark_row(7, "malicious".into(), "seen".into());
+    wait(&mut w);
+    assert_eq!(on_disk(&csv).rows[7].cols[col::VERDICT], "malicious");
+    assert_eq!(w.app.timeline.rows[7].cols[col::NOTES], "seen");
+    assert_eq!(w.app.shown.len(), 400);
+    // a reading that is stopped: nothing of the timeline is open, and it is said
+    w.app.open_timelines(vec![csv.clone()]);
+    assert!(w.app.reading_job.is_some());
+    w.app.stop_reading();
+    wait(&mut w);
+    // (the reading may have ended before it was told to stop: then the rows are there)
+    if w.app.timeline.rows.is_empty() {
+        assert!(w.app.loose.is_empty());
+        assert!(w.app.toast.as_ref().is_some_and(|t| t.0.contains("was stopped")), "{:?}", w.app.toast);
+    }
+    // while a timeline is read the window says which and how far, has a button that stops it, and
+    // asks to be drawn again to say more (a reading that never answers, to look at it)
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reading = std::sync::Arc::new(crate::ui::data::Reading::default());
+    reading.done.store(239 * 1024 * 1024, std::sync::atomic::Ordering::Relaxed);
+    reading.total.store(583 * 1024 * 1024, std::sync::atomic::Ordering::Relaxed);
+    w.app.reading_job = Some(ReadJob { rx, reading: reading.clone(), paths: vec![csv.clone()], loose: true, since: std::time::Instant::now() });
+    w.frames(3);
+    assert!(w.says("Reading the timeline") && w.says("t.csv") && w.says("41 %  ·  239 MB of 583 MB"), "{:?}", w.texts.iter().map(|t| &t.0).collect::<Vec<_>>());
+    assert!(w.repaint_in <= std::time::Duration::from_millis(100), "the window does not ask to be drawn again to say how far the reading is");
+    // Stop sets the switch the thread looks at; so does Esc
+    w.click_text("Stop");
+    assert!(reading.cancel.load(std::sync::atomic::Ordering::Relaxed), "Stop did not stop the reading");
+    w.frames(2);
+    assert!(w.says("stopping"));
+    reading.cancel.store(false, std::sync::atomic::Ordering::Relaxed);
+    w.key(egui::Key::Escape);
+    assert!(reading.cancel.load(std::sync::atomic::Ordering::Relaxed), "Esc did not stop the reading");
+    // the thread answers that it was stopped
+    tx.send(Err(crate::ui::data::CANCELLED.to_string())).unwrap();
+    w.frames(2);
+    assert!(w.app.reading_job.is_none() && w.app.timeline.rows.is_empty() && w.app.loose.is_empty());
+    assert!(w.app.toast.as_ref().is_some_and(|t| t.0.contains("was stopped")), "{:?}", w.app.toast);
+    // a timeline that is not one: said with its code when the thread answers
+    std::fs::write(w.dir.join("other.csv"), "a,b,c\n1,2,3\n").unwrap();
+    w.app.open_timelines(vec![w.dir.join("other.csv")]);
+    wait(&mut w);
+    assert!(w.app.toast.as_ref().is_some_and(|t| t.0.contains("ERR_CASE_UI_TIMELINE") && t.0.contains("not a faramir timeline")), "{:?}", w.app.toast);
+    assert!(w.app.timeline.rows.is_empty() && w.app.shown.is_empty());
+    BEHIND_FROM.set(None);
+}
+
+/// A timeline that would not fit in the memory that is free is not opened:
+/// the window says how much it needs and how much there is, with the code.
+#[test]
+fn a_timeline_that_does_not_fit_in_memory_is_said_and_not_opened() {
+    const GB: u64 = 1024 * 1024 * 1024;
+    assert!(timeline_fits(GB, Some(8 * GB)).is_ok());
+    // (four bytes of memory for each byte of the file: 1 GB needs 4)
+    assert!(timeline_fits(GB, Some(4 * GB)).is_ok());
+    let e = timeline_fits(GB, Some(3 * GB)).unwrap_err();
+    assert!(e.contains("1.0 GB") && e.contains("4.0 GB") && e.contains("3.0 GB") && e.contains("It was not opened") && e.contains("--export"), "{e}");
+    // the system does not say how much is free: it is tried
+    assert!(timeline_fits(500 * GB, None).is_ok());
+    let said = crate::errors::FaramirError::UiTimelineMemory(e).to_string();
+    assert!(said.starts_with("[ERR_CASE_UI_TIMELINE_MEMORY - 8024]"), "{said}");
+    // the threads of the work behind the window: the cores but one, never none
+    assert_eq!([threads_for(0), threads_for(1), threads_for(2), threads_for(8), threads_for(18)], [1, 1, 1, 7, 17]);
 }

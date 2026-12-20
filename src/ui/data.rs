@@ -359,6 +359,88 @@ pub struct Timeline {
     pub odd_rows: usize,
 }
 
+/// How a reading that was stopped ends ([`Reading::cancel`]).
+pub const CANCELLED: &str = "the reading was stopped";
+
+/// How much of a timeline is read at a time.
+const BLOCK: usize = 64 * 1024 * 1024;
+
+/// A reading of timelines as whoever waits for it sees it: how far it is,
+/// and the switch that stops it.
+#[derive(Debug, Default)]
+pub struct Reading {
+    /// Bytes read so far, of how many.
+    pub done: std::sync::atomic::AtomicU64,
+    pub total: std::sync::atomic::AtomicU64,
+    /// Set to stop the reading at the next block.
+    pub cancel: std::sync::atomic::AtomicBool,
+    /// Bytes read at a time; 0 is [`BLOCK`]. (A test reads a few bytes at a
+    /// time, so that every line is at the edge of a block once.)
+    pub block: usize,
+}
+
+/// Where the reader of a CSV is, as far as the ends of lines go: a line
+/// break inside a quoted field is part of the field, not the end of a row.
+/// The same rules as the `csv` crate reads by: a quote opens a quoted field
+/// only at the start of a field; inside one, two quotes are one quote and a
+/// single quote closes it; a quote in the middle of a field that was not
+/// opened by one is a character like any other.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Cut {
+    FieldStart,
+    Unquoted,
+    Quoted,
+    /// A quote was read inside a quoted field: the next byte says whether it
+    /// closed the field or was the first of two.
+    QuoteInQuoted,
+}
+
+/// The places in `buf`, from `from` on, right after the line break that
+/// ends a row. `state` is where the reader was at `from`, and is left where
+/// it is at the end of `buf`.
+fn cut_at_lines(buf: &[u8], from: usize, state: &mut Cut) -> Vec<usize> {
+    let mut cuts = Vec::new();
+    let mut i = from;
+    while i < buf.len() {
+        match *state {
+            // inside quotes nothing matters until the next quote
+            Cut::Quoted => match memchr::memchr(b'"', &buf[i..]) {
+                Some(at) => {
+                    i += at + 1;
+                    *state = Cut::QuoteInQuoted;
+                }
+                None => i = buf.len(),
+            },
+            // outside quotes, until the next comma or line break
+            Cut::Unquoted => match memchr::memchr3(b',', b'\n', b'\r', &buf[i..]) {
+                Some(at) => {
+                    i += at;
+                    *state = Cut::FieldStart;
+                    if buf[i] == b'\n' {
+                        cuts.push(i + 1);
+                    }
+                    i += 1;
+                }
+                None => i = buf.len(),
+            },
+            Cut::FieldStart | Cut::QuoteInQuoted => {
+                let b = buf[i];
+                *state = match (b, *state) {
+                    (b'"', Cut::FieldStart) | (b'"', Cut::QuoteInQuoted) => Cut::Quoted,
+                    (b',', _) | (b'\r', _) => Cut::FieldStart,
+                    (b'\n', _) => {
+                        cuts.push(i + 1);
+                        Cut::FieldStart
+                    }
+                    _ => Cut::Unquoted,
+                };
+                i += 1;
+            }
+        }
+    }
+    cuts
+}
+
 fn counted<'a>(values: impl Iterator<Item = &'a str>) -> Vec<(String, usize)> {
     let mut m: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     for v in values {
@@ -370,49 +452,119 @@ fn counted<'a>(values: impl Iterator<Item = &'a str>) -> Vec<(String, usize)> {
 }
 
 impl Timeline {
+    /// The timeline of these rows: who its hosts, techniques and users are
+    /// and how many rows each has, its span, and for each row on how many
+    /// hosts its entry is. One pass over the rows for all the counts, by as
+    /// many threads as the machine gives; on a timeline of two million rows
+    /// it takes a fifth of what counting each thing in turn took.
     pub fn from_rows(mut rows: Vec<Row>) -> Timeline {
-        let hosts = counted(rows.iter().map(|r| r.cols[col::HOST].as_str()));
-        let techniques = counted(rows.iter().map(|r| r.technique.as_str()));
+        use rayon::prelude::*;
+        use std::collections::HashMap;
+        #[derive(Default)]
+        struct Tally<'a> {
+            hosts: HashMap<&'a str, usize>,
+            techniques: HashMap<&'a str, usize>,
+            users: HashMap<&'a str, usize>,
+            found: HashMap<&'a str, usize>,
+            systems: HashMap<&'a str, usize>,
+            states: [usize; 5],
+            marked: usize,
+            span: Option<(i64, i64)>,
+        }
+        fn add<'a>(into: &mut HashMap<&'a str, usize>, from: HashMap<&'a str, usize>) {
+            for (k, n) in from {
+                *into.entry(k).or_default() += n;
+            }
+        }
+        fn listed(m: HashMap<&str, usize>) -> Vec<(String, usize)> {
+            let mut out: Vec<(String, usize)> = m.into_iter().map(|(k, n)| (k.to_string(), n)).collect();
+            out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            out
+        }
+        let tally = rows
+            .par_iter()
+            .fold(Tally::default, |mut t, r| {
+                *t.hosts.entry(r.cols[col::HOST].as_str()).or_default() += 1;
+                *t.techniques.entry(r.technique.as_str()).or_default() += 1;
+                *t.users.entry(r.user()).or_default() += 1;
+                *t.found.entry(r.cols[col::STATE].as_str()).or_default() += 1;
+                *t.systems.entry(r.os).or_default() += 1;
+                t.states[state_slot(r.hunt)] += 1;
+                t.marked += r.is_marked() as usize;
+                if let Some(time) = r.time {
+                    t.span = Some(t.span.map_or((time, time), |(lo, hi)| (lo.min(time), hi.max(time))));
+                }
+                t
+            })
+            .reduce(Tally::default, |mut a, b| {
+                add(&mut a.hosts, b.hosts);
+                add(&mut a.techniques, b.techniques);
+                add(&mut a.users, b.users);
+                add(&mut a.found, b.found);
+                add(&mut a.systems, b.systems);
+                for (x, y) in a.states.iter_mut().zip(b.states) {
+                    *x += y;
+                }
+                a.marked += b.marked;
+                a.span = match (a.span, b.span) {
+                    (Some((a0, a1)), Some((b0, b1))) => Some((a0.min(b0), a1.max(b1))),
+                    (one, other) => one.or(other),
+                };
+                a
+            });
+        let Tally { hosts, techniques, users, found, systems, states, marked, span } = tally;
+        let (hosts, techniques, users, found, systems) = (listed(hosts), listed(techniques), listed(users), listed(found), listed(systems));
         {
-            let host_ids: std::collections::HashMap<&str, u32> = hosts.iter().enumerate().map(|(i, h)| (h.0.as_str(), i as u32)).collect();
-            let technique_ids: std::collections::HashMap<&str, u32> = techniques.iter().enumerate().map(|(i, t)| (t.0.as_str(), i as u32)).collect();
-            for r in rows.iter_mut() {
+            let host_ids: HashMap<&str, u32> = hosts.iter().enumerate().map(|(i, h)| (h.0.as_str(), i as u32)).collect();
+            let technique_ids: HashMap<&str, u32> = techniques.iter().enumerate().map(|(i, t)| (t.0.as_str(), i as u32)).collect();
+            rows.par_iter_mut().for_each(|r| {
                 r.host_id = host_ids.get(r.cols[col::HOST].as_str()).copied().unwrap_or(0);
                 r.technique_id = technique_ids.get(r.technique.as_str()).copied().unwrap_or(0);
-            }
+            });
         }
-        // on how many hosts each entry is
+        // On how many hosts each entry is. The key of an entry is a long text: what is
+        // kept of each is 128 bits of it (two hashes with different keys), 16 bytes a
+        // row where the texts were several hundred. The rows are put in the order of
+        // their key, and the hosts of each run of the same key are counted.
         {
-            use rayon::prelude::*;
-            let keys: Vec<String> = rows.par_iter().map(entry_key).collect();
-            let mut on: std::collections::HashMap<&str, Vec<u32>> = std::collections::HashMap::new();
-            for (r, key) in rows.iter().zip(&keys) {
-                let hosts = on.entry(key.as_str()).or_default();
-                if !hosts.contains(&r.host_id) {
-                    hosts.push(r.host_id);
+            use std::hash::{BuildHasher, Hasher};
+            let (one, two) = (std::collections::hash_map::RandomState::new(), std::collections::hash_map::RandomState::new());
+            let mut keys: Vec<((u64, u64), u32, u32)> = rows
+                .par_iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    let key = entry_key(r);
+                    let (mut a, mut b) = (one.build_hasher(), two.build_hasher());
+                    a.write(key.as_bytes());
+                    b.write(key.as_bytes());
+                    ((a.finish(), b.finish()), r.host_id, i as u32)
+                })
+                .collect();
+            keys.par_sort_unstable();
+            // (each run of the same key: its hosts are in order, so the different ones are counted in passing)
+            let mut on = vec![1u16; rows.len()];
+            let mut start = 0;
+            while start < keys.len() {
+                let mut end = start + 1;
+                let mut hosts_of = 1usize;
+                while end < keys.len() && keys[end].0 == keys[start].0 {
+                    hosts_of += (keys[end].1 != keys[end - 1].1) as usize;
+                    end += 1;
                 }
+                let n = hosts_of.min(u16::MAX as usize) as u16;
+                for k in &keys[start..end] {
+                    on[k.2 as usize] = n;
+                }
+                start = end;
             }
-            for (r, key) in rows.iter_mut().zip(&keys) {
-                r.on_hosts = on.get(key.as_str()).map(|h| h.len()).unwrap_or(1).min(u16::MAX as usize) as u16;
-            }
+            rows.par_iter_mut().zip(on).for_each(|(r, n)| r.on_hosts = n);
         }
-        let times: Vec<i64> = rows.iter().filter_map(|r| r.time).collect();
-        let span = times.iter().min().copied().zip(times.iter().max().copied());
-        let mut states = [0usize; 5];
-        for r in &rows {
-            states[state_slot(r.hunt)] += 1;
-        }
-        let marked = rows.iter().filter(|r| r.is_marked()).count();
-        let users = counted(rows.iter().map(|r| r.user()));
-        let found = counted(rows.iter().map(|r| r.cols[col::STATE].as_str()));
-        let systems = counted(rows.iter().map(|r| r.os));
         Timeline { rows, hosts, techniques, span, states, marked, users, found, systems, odd_rows: 0 }
     }
 
     /// Reads a faramir CSV. A file that is not one (another header) is refused.
     pub fn load(path: &Path) -> Result<Timeline, String> {
-        let (rows, odd_rows) = Timeline::read_rows(path)?;
-        Ok(Timeline { odd_rows, ..Timeline::from_rows(rows) })
+        Timeline::load_many_with(&[path.to_path_buf()], &Reading::default())
     }
 
     /// Whether the file is there and starts as a timeline faramir wrote: its
@@ -428,6 +580,11 @@ impl Timeline {
     /// is not part of the first name.
     fn header_of(reader: &mut csv::Reader<std::fs::File>, path: &Path) -> Result<(), String> {
         let header = reader.byte_headers().map_err(|e| format!("{}: {e}", path.display()))?.iter().map(|f| String::from_utf8_lossy(f).into_owned()).collect::<Vec<_>>().join(",");
+        Timeline::header_said(&header, path)
+    }
+
+    /// Whether the first line of a file is the header of a timeline.
+    fn header_said(header: &str, path: &Path) -> Result<(), String> {
         let header = header.trim_start_matches('\u{feff}');
         if header.trim().is_empty() {
             return Err(format!("{}: the file is empty: not a faramir timeline (its first line is faramir's 19 columns)", path.display()));
@@ -442,50 +599,154 @@ impl Timeline {
     /// agentc00pr, one a host): the rows in the order of time, the ones
     /// without a date first, each knowing the file it came from.
     pub fn load_many(paths: &[std::path::PathBuf]) -> Result<Timeline, String> {
+        Timeline::load_many_with(paths, &Reading::default())
+    }
+
+    /// [`Timeline::load_many`], told how far it is (`reading.done` of
+    /// `reading.total` bytes) and stopped when `reading.cancel` is set
+    /// (`Err` with [`CANCELLED`]). This is what a thread behind the window
+    /// runs: nothing of it is done by the thread that draws.
+    pub fn load_many_with(paths: &[std::path::PathBuf], reading: &Reading) -> Result<Timeline, String> {
+        use std::sync::atomic::Ordering;
+        let total: u64 = paths.iter().map(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)).sum();
+        reading.total.store(total, Ordering::Relaxed);
+        reading.done.store(0, Ordering::Relaxed);
         let mut rows = Vec::new();
         let mut odd_rows = 0;
         for (i, p) in paths.iter().enumerate() {
-            let (mut of_file, odd) = Timeline::read_rows(p)?;
-            for r in of_file.iter_mut() {
-                r.file = i as u16;
+            let before = rows.len();
+            odd_rows += Timeline::read_rows(p, &mut rows, reading)?;
+            if i > 0 {
+                for r in rows[before..].iter_mut() {
+                    r.file = i as u16;
+                }
             }
-            rows.append(&mut of_file);
-            odd_rows += odd;
         }
+        // (the estimate of how many rows there would be was above the count: the rest is given back)
+        rows.shrink_to_fit();
         if paths.len() > 1 {
             rows.sort_by_key(|r| r.time.unwrap_or(0));
+        }
+        if reading.cancel.load(Ordering::Relaxed) {
+            return Err(CANCELLED.to_string());
         }
         Ok(Timeline { odd_rows, ..Timeline::from_rows(rows) })
     }
 
-    /// The rows of the file, and how many of its lines did not have the 19
-    /// columns. Nothing in a line stops the reading: bytes that are not UTF-8
-    /// (a file saved in another encoding) are read as the replacement
-    /// character, a line cut short has its missing columns empty, and what a
-    /// line has past the 19th is not read.
-    fn read_rows(path: &Path) -> Result<(Vec<Row>, usize), String> {
-        let mut reader = csv::ReaderBuilder::new().has_headers(true).flexible(true).from_path(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        Timeline::header_of(&mut reader, path)?;
-        let (mut rows, mut odd) = (Vec::new(), 0);
-        let mut rec = csv::ByteRecord::new();
-        loop {
-            match reader.read_byte_record(&mut rec) {
-                Ok(true) => {}
-                Ok(false) => break,
-                Err(e) => return Err(format!("{}: {e}", path.display())),
+    /// The rows of the file added to `rows`, and how many of its lines did
+    /// not have the 19 columns. Nothing in a line stops the reading: bytes
+    /// that are not UTF-8 (a file saved in another encoding) are read as the
+    /// replacement character, a line cut short has its missing columns empty,
+    /// and what a line has past the 19th is not read.
+    ///
+    /// The file is read a block at a time (64 MB), each block cut into
+    /// pieces at the end of a line ([`cut_at_lines`]) and the pieces read by
+    /// as many threads as the machine gives: a 580 MB timeline of two
+    /// million rows is read in a fraction of the time one thread takes. The
+    /// room for the rows is asked for once, from how many the first block
+    /// held, so that the list does not grow by copying itself.
+    fn read_rows(path: &Path, rows: &mut Vec<Row>, reading: &Reading) -> Result<usize, String> {
+        use rayon::prelude::*;
+        use std::io::Read;
+        use std::sync::atomic::Ordering;
+        let said = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+        let mut file = std::fs::File::open(path).map_err(|e| said(&e))?;
+        let size = file.metadata().map(|m| m.len()).unwrap_or(0);
+        let block = if reading.block == 0 { BLOCK } else { reading.block };
+        let pieces = rayon::current_num_threads().max(1) * 2;
+        let (mut buf, mut state, mut scanned, mut header, mut odd) = (Vec::<u8>::new(), Cut::FieldStart, 0usize, false, 0usize);
+        let mut ends = false;
+        while !ends {
+            if reading.cancel.load(Ordering::Relaxed) {
+                return Err(CANCELLED.to_string());
             }
-            if rec.len() != COLUMNS {
-                odd += 1;
+            let got = file.by_ref().take(block as u64).read_to_end(&mut buf).map_err(|e| said(&e))?;
+            ends = got < block;
+            // where lines end in what was just read (the state of the reading carries over)
+            let mut cuts = cut_at_lines(&buf, scanned, &mut state);
+            scanned = buf.len();
+            if ends && cuts.last().copied() != Some(buf.len()) {
+                cuts.push(buf.len());
             }
-            let mut cols: [String; COLUMNS] = Default::default();
-            for (i, f) in rec.iter().take(COLUMNS).enumerate() {
-                let f = String::from_utf8_lossy(f);
-                // (save() escapes again: reading the escaped value would add a `'` on every save)
-                cols[i] = csv_out::undefuse(&f).to_string();
+            let Some(&last) = cuts.last() else {
+                reading.done.fetch_add(got as u64, Ordering::Relaxed);
+                continue;
+            };
+            let mut from = 0;
+            if !header {
+                // the first line: faramir's 19 columns, or the file is not a timeline
+                let first = cuts[0];
+                let line = String::from_utf8_lossy(&buf[..first]);
+                let mut reader = csv::ReaderBuilder::new().has_headers(false).flexible(true).from_reader(line.as_bytes());
+                let mut rec = csv::ByteRecord::new();
+                let line = match reader.read_byte_record(&mut rec) {
+                    Ok(true) => rec.iter().map(|f| String::from_utf8_lossy(f).into_owned()).collect::<Vec<_>>().join(","),
+                    Ok(false) => String::new(),
+                    Err(e) => return Err(said(&e)),
+                };
+                Timeline::header_said(&line, path)?;
+                header = true;
+                from = first;
             }
-            rows.push(Row::new(cols));
+            // the block in pieces of about the same size, each ending where a line ends
+            let want = ((last - from) / pieces).max(1);
+            let mut bounds = vec![from];
+            for &c in &cuts {
+                if c > from && (c - bounds[bounds.len() - 1] >= want || c == last) {
+                    bounds.push(c);
+                }
+            }
+            let cancel = &reading.cancel;
+            let parsed: Vec<Result<(Vec<Row>, usize), String>> = bounds
+                .par_windows(2)
+                .map(|w| {
+                    let piece = &buf[w[0]..w[1]];
+                    let mut reader = csv::ReaderBuilder::new().has_headers(false).flexible(true).from_reader(piece);
+                    let (mut rows, mut odd) = (Vec::with_capacity(piece.len() / 200), 0);
+                    let mut rec = csv::ByteRecord::new();
+                    loop {
+                        match reader.read_byte_record(&mut rec) {
+                            Ok(true) => {}
+                            Ok(false) => break,
+                            Err(e) => return Err(e.to_string()),
+                        }
+                        if rec.len() != COLUMNS {
+                            odd += 1;
+                        }
+                        let mut cols: [String; COLUMNS] = Default::default();
+                        for (i, f) in rec.iter().take(COLUMNS).enumerate() {
+                            let f = String::from_utf8_lossy(f);
+                            // (save() escapes again: reading the escaped value would add a `'` on every save)
+                            cols[i] = csv_out::undefuse(&f).to_string();
+                        }
+                        rows.push(Row::new(cols));
+                        if rows.len() % 4096 == 0 && cancel.load(Ordering::Relaxed) {
+                            break;
+                        }
+                    }
+                    Ok((rows, odd))
+                })
+                .collect();
+            let first_block = rows.is_empty();
+            for piece in parsed {
+                let (mut of_piece, odd_of_piece) = piece.map_err(|e| said(&e))?;
+                rows.append(&mut of_piece);
+                odd += odd_of_piece;
+            }
+            if first_block && !ends && last > 0 {
+                // as many rows a byte as so far, and a little more, for the whole of the file
+                let expected = (rows.len() as f64 * (size as f64 / last as f64) * 1.03) as usize;
+                rows.reserve_exact(expected.saturating_sub(rows.len()));
+            }
+            // what is after the last whole line waits for the next block
+            buf.drain(..last);
+            scanned -= last;
+            reading.done.fetch_add(got as u64, Ordering::Relaxed);
         }
-        Ok((rows, odd))
+        if !header {
+            Timeline::header_said("", path)?;
+        }
+        Ok(odd)
     }
 
     /// Writes the timeline back, as faramir writes it (the analyst's marks changed).
@@ -502,10 +763,31 @@ impl Timeline {
         let write = || -> std::io::Result<()> {
             let mut w = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
             writeln!(w, "{}", csv_out::HEADER)?;
-            for r in self.rows.iter().filter(|r| only.is_none_or(|f| r.file == f)) {
-                let base: Vec<String> = r.cols[..14].iter().map(|f| csv_out::q(f)).collect();
-                let c = &r.cols;
-                writeln!(w, "{}{}", base.join(","), csv_out::tail(&c[col::HUNT], &c[col::SCORE], &c[col::WHY], &c[col::VERDICT], &c[col::NOTES]))?;
+            // (the lines are put into text by as many threads as the machine gives, 8,192
+            // rows at a time, and written in their order)
+            use rayon::prelude::*;
+            for part in self.rows.chunks(8192 * rayon::current_num_threads().max(1)) {
+                let texts: Vec<String> = part
+                    .par_chunks(8192)
+                    .map(|rows| {
+                        let mut text = String::with_capacity(rows.len() * 320);
+                        for r in rows.iter().filter(|r| only.is_none_or(|f| r.file == f)) {
+                            let c = &r.cols;
+                            for (i, f) in c[..14].iter().enumerate() {
+                                if i > 0 {
+                                    text.push(',');
+                                }
+                                text.push_str(&csv_out::q(f));
+                            }
+                            text.push_str(&csv_out::tail(&c[col::HUNT], &c[col::SCORE], &c[col::WHY], &c[col::VERDICT], &c[col::NOTES]));
+                            text.push('\n');
+                        }
+                        text
+                    })
+                    .collect();
+                for text in texts {
+                    w.write_all(text.as_bytes())?;
+                }
             }
             w.flush()?;
             // (dropped here: on Windows a file that is open is not renamed)
@@ -1624,6 +1906,96 @@ mod tests {
 
         std::fs::write(&path, "a,b,c\n1,2,3\n").unwrap();
         assert!(Timeline::load(&path).unwrap_err().contains("not a faramir timeline"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The rows as one reader of the `csv` crate gives them, start to end:
+    /// what the reading in pieces must give, whatever is in the file.
+    fn rows_one_reader(path: &Path) -> (Vec<[String; COLUMNS]>, usize) {
+        let mut reader = csv::ReaderBuilder::new().has_headers(true).flexible(true).from_path(path).unwrap();
+        let (mut rows, mut odd) = (Vec::new(), 0);
+        let mut rec = csv::ByteRecord::new();
+        while reader.read_byte_record(&mut rec).unwrap() {
+            if rec.len() != COLUMNS {
+                odd += 1;
+            }
+            let mut cols: [String; COLUMNS] = Default::default();
+            for (i, f) in rec.iter().take(COLUMNS).enumerate() {
+                cols[i] = csv_out::undefuse(&String::from_utf8_lossy(f)).to_string();
+            }
+            rows.push(cols);
+        }
+        (rows, odd)
+    }
+
+    /// A timeline is read in pieces by several threads. Whatever a line holds
+    /// (line breaks and commas inside quotes, two quotes for one, a quote in
+    /// the middle of a field, a quote left open, a line cut short, CR LF, bytes
+    /// that are not UTF-8) and wherever a block ends, the rows are the ones
+    /// one reader gives from start to end, in the same order.
+    #[test]
+    fn a_timeline_read_in_pieces_is_the_same_as_read_in_one_go() {
+        let dir = std::env::temp_dir().join(format!("faramir_pieces_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let head = csv_out::HEADER;
+        let plain = |i: usize, cmd: &str, notes: &str| format!("2026-10-28 08:{:02}:00.000,WS01,windows:persistence:registry_run_key,,present,alice,,p.exe,,bob,,,{cmd},src,habitual,0,,,{notes}", i % 60);
+        let mut lines: Vec<String> = Vec::new();
+        for i in 0..40 {
+            lines.push(plain(i, "plain.exe -a", ""));
+            lines.push(plain(i, "\"quoted, with a comma\"", "\"a note\nof two lines\r\nand a third\""));
+            lines.push(plain(i, "\"two \"\"quotes\"\" inside\"", "\"\""));
+            lines.push(plain(i, "a \"quote\" in the middle, of a field", "x\"y"));
+            lines.push(plain(i, "\"closed\" and more", "\"ends with a quote\"\"\""));
+            lines.push("cut,short".to_string());
+            lines.push(plain(i, "more", "than,nineteen,columns"));
+            lines.push(String::new());
+        }
+        let mut texts: Vec<(String, Vec<u8>)> = vec![
+            ("lf".into(), format!("{head}\n{}\n", lines.join("\n")).into_bytes()),
+            ("crlf".into(), format!("{head}\r\n{}\r\n", lines.join("\r\n")).into_bytes()),
+            ("no_last_break".into(), format!("{head}\n{}", lines.join("\n")).into_bytes()),
+            ("quote_left_open".into(), format!("{head}\n{}\n{}\n", lines[..9].join("\n"), plain(1, "\"never closed, and what follows\nis inside it", "")).into_bytes()),
+            ("bom".into(), format!("\u{feff}{head}\n{}\n", lines[..5].join("\n")).into_bytes()),
+            ("header_alone".into(), format!("{head}\n").into_bytes()),
+            ("header_no_break".into(), head.as_bytes().to_vec()),
+        ];
+        let mut odd_bytes = format!("{head}\n").into_bytes();
+        odd_bytes.extend_from_slice(b"2026-10-28 08:00:00.000,WS01,windows:persistence:registry_run_key,,present,al\xffce,,p.exe,,bob,,,\"caf\xe9, bar\",src,habitual,0,,,\n");
+        texts.push(("not_utf8".into(), odd_bytes));
+        for (name, bytes) in &texts {
+            let path = dir.join(format!("{name}.csv"));
+            std::fs::write(&path, bytes).unwrap();
+            let (want, want_odd) = rows_one_reader(&path);
+            // blocks of every small size: each line is at the edge of a block for one of them
+            for block in (1..40).chain([64, 100, 257, 1000, 0]) {
+                let reading = Reading { block, ..Default::default() };
+                let t = Timeline::load_many_with(std::slice::from_ref(&path), &reading).unwrap_or_else(|e| panic!("{name}, blocks of {block}: {e}"));
+                let got: Vec<&[String; COLUMNS]> = t.rows.iter().map(|r| &r.cols).collect();
+                assert_eq!(got.len(), want.len(), "{name}, blocks of {block}");
+                assert!(got.iter().zip(&want).all(|(a, b)| *a == b), "{name}, blocks of {block}: the rows are not the same");
+                assert_eq!(t.odd_rows, want_odd, "{name}, blocks of {block}");
+                assert_eq!((reading.done.load(std::sync::atomic::Ordering::Relaxed), reading.total.load(std::sync::atomic::Ordering::Relaxed)), (bytes.len() as u64, bytes.len() as u64), "{name}, blocks of {block}: how far it says it is");
+            }
+        }
+        // what is not a timeline is refused as before, at any size of block
+        for (name, bytes, said) in [("empty", &b""[..], "the file is empty"), ("other", &b"a,b,c\n1,2,3\n"[..], "not a faramir timeline"), ("other_no_break", &b"a,b,c"[..], "not a faramir timeline")] {
+            let path = dir.join(format!("{name}.csv"));
+            std::fs::write(&path, bytes).unwrap();
+            for block in [1, 3, 0] {
+                let e = Timeline::load_many_with(std::slice::from_ref(&path), &Reading { block, ..Default::default() }).unwrap_err();
+                assert!(e.contains(said), "{name}: {e}");
+            }
+        }
+        // a reading that is stopped ends, and says it was stopped
+        let path = dir.join("lf.csv");
+        let stopped = Reading { block: 16, ..Default::default() };
+        stopped.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(Timeline::load_many_with(std::slice::from_ref(&path), &stopped).unwrap_err(), CANCELLED);
+        // several files: each row knows its file, as before
+        let two = Timeline::load_many_with(&[dir.join("lf.csv"), dir.join("crlf.csv")], &Reading { block: 50, ..Default::default() }).unwrap();
+        let of_one = rows_one_reader(&dir.join("lf.csv")).0.len();
+        assert_eq!((two.rows.iter().filter(|r| r.file == 0).count(), two.rows.iter().filter(|r| r.file == 1).count()), (of_one, of_one));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

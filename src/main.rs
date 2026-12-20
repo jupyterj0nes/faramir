@@ -463,7 +463,7 @@ struct Args {
     #[arg(long = "ui-tour", requires_all = ["case", "ui"],help_heading = "Window")]
     ui_tour: bool,
 
-    /// With --ui: what draws the window. `glow` (OpenGL), `software` (the CPU, with a rasteriser made for this kind of window that redraws only what changed), `wgpu` (Direct3D, Vulkan or Metal), `wgpu-cpu` (wgpu on the system's software rasteriser) or `picture` (no window at all: the same frames drawn by the CPU into memory until the PNG of --ui-shot is written, for a machine with no display; it needs --ui-shot, and writes nothing to the case). Default: OpenGL; `software` in a remote desktop session, on a machine with no GPU driver, or when OpenGL cannot open the window. The bottom right of the window says which one is drawing
+    /// With --ui: what draws the window. `glow` (OpenGL), `software` (the CPU, with a rasteriser made for this kind of window that redraws only what changed), `wgpu` (Direct3D, Vulkan or Metal), `wgpu-cpu` (wgpu on the system's software rasteriser) or `picture` (no window at all: the same frames drawn by the CPU into memory until the PNG of --ui-shot is written, for a machine with no display; it needs --ui-shot, and writes nothing to the case). Default: OpenGL; `software` in a remote desktop session or on a machine with no GPU driver. When OpenGL cannot open the window (nothing was asked for, and no window was made yet), faramir says so in one line on stderr and starts itself again with the same arguments and `FARAMIR_UI_RENDERER=software` in its environment, and ends with the exit code of that one; a faramir started that way never starts a third (`ERR_CASE_UI_RESTART`, 8023, when it cannot be started again). `--ui-renderer glow` asks for OpenGL alone: its failure ends the command. The environment variable FARAMIR_UI_RENDERER takes the same values and counts when this option is not given. The bottom right of the window says which one is drawing
     #[arg(long = "ui-renderer", requires = "ui",value_name = "RENDERER", help_heading = "Window")]
     ui_renderer: Option<String>,
 
@@ -538,6 +538,10 @@ struct Args {
     /// With --ui: write a picture of the window to this PNG once it has opened (and the run it started, if any, has ended), and close. For documentation and for checking the window on a machine nobody sits at
     #[arg(long = "ui-shot", requires = "ui",value_name = "PNG", help_heading = "Window")]
     ui_shot: Option<PathBuf>,
+
+    /// With --ui-renderer picture: the size of the picture, as WIDTHxHEIGHT in pixels, with @SCALE after it to draw everything that many times larger (as a screen of high density does). `1280x720`; `3840x2160@2` is a 4K screen at 200 %: the window laid out as in 1920x1080 and drawn with twice the pixels. Width 320 to 16384, height 240 to 16384, scale 0.5 to 4. Default: 1500x940
+    #[arg(long = "ui-size", requires = "ui", value_name = "WIDTHxHEIGHT[@SCALE]", help_heading = "Window")]
+    ui_size: Option<String>,
 
     /// With --ui-shot: take the picture this many seconds after the window opened, whatever it is showing then (a run going on, for instance)
     #[arg(long = "ui-shot-after", requires = "ui",value_name = "SECONDS", help_heading = "Window")]
@@ -1965,6 +1969,13 @@ fn install_panic_hook() {
     }));
 }
 
+/// What the window ended with, as a line with its code: a failure that
+/// already says its own code is said as it is.
+#[cfg(feature = "ui")]
+fn ui_failed(e: String) -> String {
+    if e.starts_with("[ERR_") { e } else { faramir::errors::FaramirError::UiUnavailable(e).to_string() }
+}
+
 fn main() -> Result<()> {
     // started by faramir itself to read event log chunks found in raw bytes: a chunk
     // that is not what it claims can end the process, and this one may end
@@ -1975,9 +1986,13 @@ fn main() -> Result<()> {
     // started with a double click (a console of its own and nothing asked for): the window
     #[cfg(all(feature = "ui", windows))]
     if std::env::args_os().len() == 1 && own_console() {
-        if let Err(e) = faramir::ui::run(Default::default()) {
-            eprintln!("{}", faramir::errors::FaramirError::UiUnavailable(e));
-            std::process::exit(1);
+        match faramir::ui::run(Default::default()) {
+            Ok(0) => {}
+            Ok(code) => std::process::exit(code),
+            Err(e) => {
+                eprintln!("{}", ui_failed(e));
+                std::process::exit(1);
+            }
         }
         return Ok(());
     }
@@ -2167,12 +2182,25 @@ fn main() -> Result<()> {
                     ..Default::default()
                 }),
                 shot_after: args.ui_shot_after,
+                size: match args.ui_size.as_deref().map(faramir::ui::picture_size) {
+                    Some(Ok(size)) => Some(size),
+                    Some(Err(e)) => {
+                        eprintln!("{}", faramir::errors::FaramirError::UiUnavailable(e));
+                        std::process::exit(2);
+                    }
+                    None => None,
+                },
                 on_cpu: false,
                 motion: args.ui_motion,
             };
-            if let Err(e) = faramir::ui::run(start) {
-                eprintln!("{}", faramir::errors::FaramirError::UiUnavailable(e));
-                std::process::exit(1);
+            match faramir::ui::run(start) {
+                Ok(0) => {}
+                // (OpenGL could not open the window and faramir was started again on the CPU: its code)
+                Ok(code) => std::process::exit(code),
+                Err(e) => {
+                    eprintln!("{}", ui_failed(e));
+                    std::process::exit(1);
+                }
             }
             return Ok(());
         }

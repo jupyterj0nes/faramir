@@ -2529,6 +2529,51 @@ pub(super) fn overlays(app: &mut App, ctx: &egui::Context) {
             ctx.request_repaint();
         }
     }
+    reading_said(app, ctx);
+}
+
+/// What is said of a reading as it goes: `41 %  ·  239 MB of 583 MB`.
+pub(super) fn reading_line(done: u64, total: u64) -> String {
+    let part = if total == 0 { 0.0 } else { (done as f64 / total as f64).clamp(0.0, 1.0) };
+    // (the last block read, the rows are put together: not 100 % until they are there)
+    format!("{:.0} %  ·  {} of {}", (part * 100.0).min(99.0), crate::resources::human(done.min(total)), crate::resources::human(total))
+}
+
+/// A large timeline is being read behind the window: which, how far, and a
+/// button that stops it (Esc does the same). The window goes on drawing.
+fn reading_said(app: &mut App, ctx: &egui::Context) {
+    let Some(job) = &app.reading_job else { return };
+    let (done, total) = (job.reading.done.load(std::sync::atomic::Ordering::Relaxed), job.reading.total.load(std::sync::atomic::Ordering::Relaxed));
+    let name = match job.paths.as_slice() {
+        [one] => one.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+        many => format!("{} timelines", many.len()),
+    };
+    let stopping = job.reading.cancel.load(std::sync::atomic::Ordering::Relaxed);
+    let part = if total == 0 { 0.0 } else { (done as f32 / total as f32).clamp(0.0, 1.0) };
+    let mut stop = false;
+    egui::Area::new(egui::Id::unique("reading_timeline")).order(egui::Order::Foreground).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
+        egui::Frame::new().fill(theme::BG_DEEP).stroke(Stroke::new(1.0, tint(theme::ACCENT, 0.7))).corner_radius(12).inner_margin(egui::Margin::symmetric(22, 18)).show(ui, |ui| {
+            ui.set_width(420.0);
+            ui.label(egui::RichText::new("Reading the timeline").font(theme::font(16.0)).color(theme::TEXT));
+            ui.add(egui::Label::new(egui::RichText::new(name).font(theme::font(12.5)).color(theme::DIM)).truncate());
+            ui.add_space(10.0);
+            let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 8.0), egui::Sense::hover());
+            ui.painter().rect_filled(bar, 4, tint(theme::ACCENT, 0.16));
+            ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * part, bar.height())), 4, theme::ACCENT);
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(if stopping { "stopping…".to_string() } else { reading_line(done, total) }).font(theme::font(12.5)).color(theme::SILVER));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add_enabled(!stopping, egui::Button::new(egui::RichText::new("Stop").font(theme::font(12.5)))).on_hover_text("Stops the reading (Esc). Nothing of the timeline is opened; no file is changed").clicked() {
+                        stop = true;
+                    }
+                });
+            });
+        });
+    });
+    if stop {
+        app.stop_reading();
+    }
 }
 
 #[cfg(test)]
