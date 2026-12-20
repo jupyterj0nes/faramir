@@ -733,6 +733,29 @@ impl App {
         waiting_pieces(&self.queued, &self.inventory)
     }
 
+    /// The window closes: the note being typed goes to its row, the marks made
+    /// while a run went on are written, and the case remembers how it was left.
+    /// A run under way ends with the window (it always did); it is ended here
+    /// first when marks wait for it, so that nothing writes the timeline while
+    /// they are put on the one of the run before.
+    pub(crate) fn closing(&mut self) {
+        self.keep_note();
+        if !self.owed.is_empty() {
+            let ended = match self.run.as_mut() {
+                Some(run) => run.end(std::time::Duration::from_secs(5)),
+                None => true,
+            };
+            if ended {
+                self.run = None;
+                if let Some(path) = self.case_path.clone() {
+                    self.read_case_again(&path);
+                }
+                self.pay_owed();
+            }
+        }
+        self.remember();
+    }
+
     pub(crate) fn busy(&self) -> bool {
         self.run.is_some()
     }
@@ -2196,9 +2219,7 @@ impl App {
         }
         // closing the window: the case remembers how it was left
         if ctx.input(|i| i.viewport().close_requested()) {
-            // (the note being typed for a row goes to its row first)
-            self.keep_note();
-            self.remember();
+            self.closing();
         }
         views::overlays(self, &ctx);
 

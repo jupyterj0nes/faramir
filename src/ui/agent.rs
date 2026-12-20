@@ -412,6 +412,56 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// An agentc00pr that ends at once is not a window that opened: what it
+    /// said is said. One that stays is, and nothing of it is waited for.
+    #[cfg(unix)]
+    #[test]
+    fn an_agentc00pr_that_ends_at_once_is_said() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("faramir_agent_start_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = |name: &str, body: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        let refuses = script("refuses", "echo >&2\necho 'error: unexpected argument --events-file' >&2\necho 'more of it' >&2\nexit 2");
+        let e = start_window(&refuses, &["--case".to_string(), "x".to_string()]).unwrap_err();
+        assert!(e.starts_with("agentc00pr's window did not open (") && e.ends_with("): error: unexpected argument --events-file"), "{e}");
+        let silent = script("silent", "exit 1");
+        assert!(start_window(&silent, &[]).unwrap_err().ends_with("it ended without saying why"));
+        // one that ends well at once (it handed the case to a window already open) is no failure
+        assert_eq!(start_window(&script("hands_over", "exit 0"), &[]), Ok(()));
+        // a window that stays open
+        assert_eq!(start_window(&script("stays", "sleep 2"), &[]), Ok(()));
+        // what is not there at all
+        assert!(start_window(&dir.join("none"), &[]).unwrap_err().starts_with("agentc00pr's window did not start: "));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The files written for agentc00pr's window are deleted once they are old, and only they.
+    #[test]
+    fn the_files_written_for_agentc00pr_do_not_pile_up() {
+        let dir = std::env::temp_dir().join(format!("faramir_agent_files_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("faramir-events-1-1.txt.d")).unwrap();
+        for name in ["faramir-events-10-1.txt", "faramir-agentc00pr-10-2.txt", "agentc00pr-faramir-events-3-0.txt", "faramir-events-10-1.csv", "notes.txt"] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        // none is a day old
+        assert_eq!(forget_old_event_files(&dir, std::time::Duration::from_secs(24 * 3600)), 0);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 6);
+        // old enough: faramir's two go, and nothing else
+        assert_eq!(forget_old_event_files(&dir, std::time::Duration::ZERO), 2);
+        let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        left.sort();
+        assert_eq!(left, ["agentc00pr-faramir-events-3-0.txt", "faramir-events-1-1.txt.d", "faramir-events-10-1.csv", "notes.txt"]);
+        assert_eq!(forget_old_event_files(&dir.join("none"), std::time::Duration::ZERO), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn agentc00pr_is_run_with_its_own_options() {
         let t = ["D:\\c\\a.csv".to_string(), "D:\\c\\b.csv".to_string()];

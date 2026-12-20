@@ -659,3 +659,47 @@ fn the_smallest_window_still_shows_the_table_and_the_details() {
     assert_eq!(w.app.selected_at, Some(42));
     assert!(w.in_sight(42));
 }
+
+/// A window closed while a run goes on: the run ends with it, and the marks
+/// made meanwhile, and the note being typed, are in the timeline.
+#[test]
+fn marks_made_during_a_run_are_written_when_the_window_closes() {
+    let mut w = Win::on_case("run_close", rows(20));
+    let csv = w.csv();
+    w.click(w.row_spot(3));
+    let (run, said) = runner::Run::scripted();
+    w.app.run = Some(run);
+    let ctx = w.ctx.clone();
+    w.app.do_action(Action::Mark(5, "confirmed".into(), "from the alert".into()), &ctx);
+    w.app.notes = "typed and never saved".into();
+    assert!(on_disk(&csv).rows.iter().all(|r| !r.is_marked()));
+    // (the run of the test ends when it is told to: its process is gone)
+    said.send(runner::Msg::Said("still reading".into())).unwrap();
+    drop(said);
+    w.app.closing();
+    assert!(!w.app.busy() && w.app.owed.is_empty());
+    let disk = on_disk(&csv);
+    assert_eq!((disk.rows[5].cols[col::VERDICT].as_str(), disk.rows[5].cols[col::NOTES].as_str()), ("confirmed", "from the alert"));
+    assert_eq!(disk.rows[3].cols[col::NOTES], "typed and never saved");
+    assert_eq!(disk.rows.iter().filter(|r| r.is_marked()).count(), 2);
+    // a run that does not end in time: the marks are not written over a timeline it may be writing
+    let (mut run, _said) = runner::Run::scripted();
+    assert!(!run.end(std::time::Duration::from_millis(30)));
+}
+
+/// The rows by the number of hosts their entry is on, counted in one pass.
+#[test]
+fn the_rows_are_counted_by_the_hosts_their_entry_is_on() {
+    use super::views::rows_by_hosts;
+    assert!(rows_by_hosts(&[]).is_empty());
+    // two hosts with the same entry, and one entry that only one host has
+    let same = |host: &str| Row::from_fields("2026-10-28 08:00:00.000", host, RUN_KEY, r"C:\Tools\shared.exe", "habitual", "0");
+    let t = Timeline::from_rows(vec![same("WS01"), same("SRV01"), Row::from_fields("2026-10-28 09:00:00.000", "WS01", RUN_KEY, r"C:\only.exe", "significant", "50")]);
+    let counts = rows_by_hosts(&t.rows);
+    assert_eq!(counts, [0, 1, 2]);
+    for (lo, hi) in [(1u16, 1u16), (2, u16::MAX), (2, 2)] {
+        let slow = t.rows.iter().filter(|r| r.on_hosts >= lo && r.on_hosts <= hi).count();
+        let fast: usize = counts.iter().enumerate().filter(|(on, _)| *on >= lo as usize && *on <= hi as usize).map(|(_, n)| n).sum();
+        assert_eq!(slow, fast, "{lo}-{hi}");
+    }
+}

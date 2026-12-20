@@ -982,6 +982,19 @@ fn score_menu(app: &App, ui: &mut Ui, actions: &mut Vec<Action>) {
     }
 }
 
+/// How many rows are of entries that are on 0, 1, 2… hosts: one pass over the rows.
+pub(crate) fn rows_by_hosts(rows: &[data::Row]) -> Vec<usize> {
+    let mut counts: Vec<usize> = Vec::new();
+    for r in rows {
+        let on = r.on_hosts as usize;
+        if on >= counts.len() {
+            counts.resize(on + 1, 0);
+        }
+        counts[on] += 1;
+    }
+    counts
+}
+
 /// On how many hosts of the case an entry is: what one machine alone has, what a few have, what most have.
 fn hosts_menu(app: &App, ui: &mut Ui, actions: &mut Vec<Action>) {
     ui.set_min_width(190.0);
@@ -994,8 +1007,19 @@ fn hosts_menu(app: &App, ui: &mut Ui, actions: &mut Vec<Action>) {
         offered.push((2, u16::MAX, "On 2 hosts or more".to_string()));
     }
     offered.push((all, all, format!("On all {all} hosts")));
+    // the rows are counted once for the menu, not at every frame it is open: kept until the rows change
+    let kept = egui::Id::new("hosts_menu_counts");
+    let key = (app.generation, app.timeline.rows.len());
+    let counts: std::sync::Arc<Vec<usize>> = match ui.data(|d| d.get_temp::<((u64, usize), std::sync::Arc<Vec<usize>>)>(kept)).filter(|(k, _)| *k == key) {
+        Some((_, counts)) => counts,
+        None => {
+            let counts = std::sync::Arc::new(rows_by_hosts(&app.timeline.rows));
+            ui.data_mut(|d| d.insert_temp(kept, (key, counts.clone())));
+            counts
+        }
+    };
     for (lo, hi, said) in offered {
-        let n = app.timeline.rows.iter().filter(|r| r.on_hosts >= lo && r.on_hosts <= hi).count();
+        let n: usize = counts.iter().enumerate().filter(|(on, _)| *on >= lo as usize && *on <= hi as usize).map(|(_, n)| n).sum();
         if ui.selectable_label(app.filter.hosts == Some((lo, hi)), format!("{said}  ({n})")).on_hover_text("Show only the rows of the entries that are on that many hosts of the case. The same entry is the same technique running the same thing, as the hunt compares hosts. With servers built alike, what only one of them has is what to read first. Click again to undo.").clicked() {
             actions.push(Action::Pick(Pick::Hosts(lo, hi)));
             ui.close();

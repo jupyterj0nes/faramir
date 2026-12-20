@@ -521,9 +521,15 @@ impl Timeline {
             cols[col::NOTES] = notes.to_string();
             // (what was worked out when the timeline was read stays: a mark changes none of it)
             let (host_id, technique_id, file, on_hosts) = (r.host_id, r.technique_id, r.file, r.on_hosts);
+            let was = r.is_marked();
             *r = Row::new(cols);
             (r.host_id, r.technique_id, r.file, r.on_hosts) = (host_id, technique_id, file, on_hosts);
-            self.marked = self.rows.iter().filter(|r| r.is_marked()).count();
+            // (the count moves by this row: counting every row at each mark made marking many rows slow)
+            match (was, r.is_marked()) {
+                (false, true) => self.marked += 1,
+                (true, false) => self.marked = self.marked.saturating_sub(1),
+                _ => {}
+            }
         }
     }
 
@@ -1491,6 +1497,29 @@ mod tests {
         assert_eq!(base64("aGk==="), None);
         assert_eq!(base64("aG k="), None);
         assert_eq!(base64("_-8="), Some(vec![0xff, 0xef]));
+    }
+
+    /// The count of the rows marked follows each mark, whatever it does to the row.
+    #[test]
+    fn the_rows_marked_are_counted_as_they_are_marked() {
+        let row = |h: &str| Row::from_fields("2026-01-03 00:00:00.000", h, "windows:persistence:registry_run_key", "a.exe", "habitual", "0");
+        let mut t = Timeline::from_rows((0..2000).map(|i| row(&format!("H{i}"))).collect());
+        let counted = |t: &Timeline| t.rows.iter().filter(|r| r.is_marked()).count();
+        assert_eq!(t.marked, 0);
+        for (at, verdict, notes) in [(3, "benign", ""), (3, "confirmed", "again"), (4, "", "a note alone"), (3, "", ""), (3, "", ""), (4, "suspicious", ""), (9999, "benign", "")] {
+            t.mark(at, verdict, notes);
+            assert_eq!(t.marked, counted(&t), "{at} {verdict} {notes}");
+        }
+        assert_eq!(t.marked, 1);
+        // many at once, as --mark shown does
+        for i in 0..2000 {
+            t.mark(i, "benign", "");
+        }
+        assert_eq!((t.marked, counted(&t)), (2000, 2000));
+        for i in 0..2000 {
+            t.mark(i, "", "");
+        }
+        assert_eq!(t.marked, 0);
     }
 
     #[test]

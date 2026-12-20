@@ -187,6 +187,7 @@ pub(crate) fn window_arguments(folder: &str, events: &[String]) -> Result<Vec<St
     let mut a: Vec<String> = ["--case", folder, "--panel", "investigate", "--load-all"].iter().map(|s| s.to_string()).collect();
     if !events.is_empty() {
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        forget_old_event_files(&std::env::temp_dir(), std::time::Duration::from_secs(24 * 3600));
         let path = std::env::temp_dir().join(format!("faramir-events-{}-{}.txt", std::process::id(), stamp));
         std::fs::write(&path, events.join("\n")).map_err(|e| format!("cannot write the rows for agentc00pr ({}): {e}", path.display()))?;
         a.push("--events-file".into());
@@ -260,11 +261,62 @@ pub(crate) fn known_cases(exe: &Path) -> Vec<(String, String)> {
     }
 }
 
+/// Starts agentc00pr's window. An agentc00pr that ends at once (a case it
+/// cannot open, an option it does not have: one from before these) is said
+/// with what it said, not taken for a window that opened.
 pub(crate) fn start_window(exe: &Path, args: &[String]) -> Result<(), String> {
     let mut win = std::process::Command::new(exe);
     win.args(args);
-    win.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    win.spawn().map(|_| ()).map_err(|e| format!("agentc00pr's window did not start: {e}"))
+    win.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
+    // what it says as it fails goes to a file: a pipe would close under the window when
+    // faramir ends (the command line ends at once), and a window must outlive who started it
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let said_in = std::env::temp_dir().join(format!("faramir-agentc00pr-{}-{}.txt", std::process::id(), stamp));
+    match std::fs::File::create(&said_in) {
+        Ok(f) => win.stderr(f),
+        Err(_) => win.stderr(std::process::Stdio::null()),
+    };
+    let mut child = match win.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = std::fs::remove_file(&said_in);
+            return Err(format!("agentc00pr's window did not start: {e}"));
+        }
+    };
+    std::thread::sleep(std::time::Duration::from_millis(350));
+    match child.try_wait() {
+        Ok(Some(status)) => {
+            let said = std::fs::read(&said_in).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+            let _ = std::fs::remove_file(&said_in);
+            if status.success() {
+                return Ok(());
+            }
+            let why = said.lines().find(|l| !l.trim().is_empty()).unwrap_or("it ended without saying why").trim().to_string();
+            Err(format!("agentc00pr's window did not open ({}): {why}", exe.display()))
+        }
+        // the window is open and holds the file: it is deleted with the old ones, another day
+        _ => Ok(()),
+    }
+}
+
+/// The files written for agentc00pr's window in the temporary folder (the
+/// rows it opens on, `faramir-events-…txt`; what it said as it started,
+/// `faramir-agentc00pr-…txt`) that are older than this are deleted:
+/// agentc00pr reads its rows as it starts, and nobody else does.
+pub(crate) fn forget_old_event_files(dir: &Path, older_than: std::time::Duration) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    let mut gone = 0;
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if !((name.starts_with("faramir-events-") || name.starts_with("faramir-agentc00pr-")) && name.ends_with(".txt")) {
+            continue;
+        }
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age >= older_than);
+        if old && e.file_type().is_ok_and(|t| t.is_file()) && std::fs::remove_file(e.path()).is_ok() {
+            gone += 1;
+        }
+    }
+    gone
 }
 
 pub(crate) fn default_parent() -> String {

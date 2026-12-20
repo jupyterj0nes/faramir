@@ -106,6 +106,20 @@ impl Run {
         self.rx.try_iter().collect()
     }
 
+    /// Ends the run and waits until its process is gone, for as long as
+    /// `patience`: whether it is. After it nothing writes the case any more.
+    pub fn end(&mut self, patience: std::time::Duration) -> bool {
+        self.stop();
+        let until = Instant::now() + patience;
+        loop {
+            match self.rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok(Msg::Ended(_)) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return true,
+                Ok(_) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return false,
+            }
+        }
+    }
+
     /// Ends the run. What it had read of the evidence of this run is lost; the
     /// case on disk is the one of the run before.
     pub fn stop(&mut self) {
