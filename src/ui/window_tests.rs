@@ -815,3 +815,38 @@ fn the_decoded_command_is_worked_out_once_for_a_row() {
     w.key(egui::Key::K);
     assert_eq!(w.app.decoded_of.as_ref().unwrap().2, "Start-Process calc.exe");
 }
+
+/// Esc in the notes of the case closes the box and keeps what was typed: it
+/// is there when the box opens again, until it is saved or taken back.
+#[test]
+fn the_notes_of_the_case_typed_and_not_saved_are_kept_by_esc() {
+    let mut w = Win::on_case("case_notes", rows(5));
+    let ctx = w.ctx.clone();
+    w.app.do_action(Action::OpenNotes, &ctx);
+    w.frames(2);
+    assert!(w.app.notes_open && !w.app.case_notes_unsaved());
+    w.app.case_notes_edit = "the alert was at 10:43; WS01 is the first".into();
+    w.key(egui::Key::Escape);
+    assert!(!w.app.notes_open);
+    assert!(w.app.toast.as_ref().is_some_and(|t| t.0.contains("not saved")), "{:?}", w.app.toast);
+    assert_eq!(w.app.case_notes, "");
+    // opened again: what was typed is there
+    w.app.do_action(Action::OpenNotes, &ctx);
+    w.frames(2);
+    assert_eq!(w.app.case_notes_edit, "the alert was at 10:43; WS01 is the first");
+    assert!(w.app.case_notes_unsaved());
+    // saved: written to the case, and the box opens on it from then on
+    w.app.do_action(Action::SaveNotes, &ctx);
+    w.frames(2);
+    assert!(!w.app.notes_open && !w.app.case_notes_unsaved());
+    let case = w.app.case_path.clone().unwrap();
+    assert!(std::fs::read_to_string(&case).unwrap().contains("the alert was at 10:43; WS01 is the first"));
+    // typed over and closed, then a text emptied on purpose is no draft: the saved one comes back
+    w.app.do_action(Action::OpenNotes, &ctx);
+    w.app.case_notes_edit = "   \n".into();
+    w.key(egui::Key::Escape);
+    w.app.do_action(Action::OpenNotes, &ctx);
+    assert_eq!(w.app.case_notes_edit, "the alert was at 10:43; WS01 is the first");
+    w.key(egui::Key::Escape);
+    assert!(!w.app.notes_open);
+}

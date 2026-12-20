@@ -1954,13 +1954,22 @@ pub(super) fn notes(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action
             if primary_r(ui, "Save notes", app.time, app.effects).on_hover_text("Write these notes to the case file and close this box.").clicked() {
                 actions.push(Action::SaveNotes);
             }
-            if ghost(ui, "Cancel").on_hover_text("Close without saving what was typed (Esc).").clicked() {
+            if ghost(ui, "Close").on_hover_text("Close without saving (Esc). What was typed is not thrown away: it is here again when Notes is opened, until it is saved, taken back to what is saved, or the window closes.").clicked() {
                 close = true;
+            }
+            if app.case_notes_unsaved() {
+                ui.label(RichText::new("not saved yet").font(theme::font(11.5)).color(theme::AMBER)).on_hover_text("The text in the box is not the one in the case file. Save notes writes it.");
+                if ghost(ui, "Back to what is saved").on_hover_text("Throw away what was typed and show the notes as the case file has them.").clicked() {
+                    app.case_notes_edit = app.case_notes.clone();
+                }
             }
         });
     });
     if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         app.notes_open = false;
+        if app.case_notes_unsaved() {
+            app.say("the notes typed are not saved: they are kept until the window closes. Notes opens them again", theme::AMBER);
+        }
     }
 }
 

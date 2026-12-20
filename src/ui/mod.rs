@@ -759,6 +759,11 @@ impl App {
         self.remember();
     }
 
+    /// Whether the box of the notes of the case holds a text that is not the one saved.
+    pub(crate) fn case_notes_unsaved(&self) -> bool {
+        !self.case_notes_edit.trim_end().is_empty() && self.case_notes_edit.trim_end() != self.case_notes.trim_end()
+    }
+
     pub(crate) fn busy(&self) -> bool {
         self.run.is_some()
     }
@@ -1878,7 +1883,10 @@ impl App {
                 }
             }
             Action::OpenNotes => {
-                self.case_notes_edit = self.case_notes.clone();
+                // (what was typed and not saved the last time is still there: Esc closes the box, it does not throw it away)
+                if !self.case_notes_unsaved() {
+                    self.case_notes_edit = self.case_notes.clone();
+                }
                 self.notes_open = true;
             }
             Action::SaveNotes => {
