@@ -141,7 +141,7 @@ const ANALYSE_HINT: &str = "Reads the pieces of evidence that are new, then hunt
 const ADD_FILES_HINT: &str = "Choose evidence files to add: disk images (E01, VMDK, VHDX, QCOW2, raw) or triage packages (zip, tar).";
 const ADD_FOLDER_HINT: &str = "Choose a folder to add as evidence: a mounted volume, or a triage that was extracted.";
 const OPEN_CASE_HINT: &str = "Open another case (Ctrl+O).";
-const ROW_KEYS: &str = "Click: open the details of the row. Right click: copy, filter or mark.";
+const ROW_KEYS: &str = "Click: open the details of the row; they stay open until Esc or Close. Right click: copy, filter or mark.";
 
 const AGENT_HINT: &str = "On to agentc00pr, the case workbench of the family: this timeline into a case of it, next to what the other tools say of the same evidence. A row is taken there from its detail, the rows shown from the bar over the table.";
 
@@ -1275,9 +1275,15 @@ pub(super) fn overview(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
 // ───────────────────────────── the timeline ─────────────────────────────
 
 const ROW_H: f32 = 27.0;
+/// The detail of a row: how tall it opens, the least it can be made, and what
+/// it always leaves for the table over it.
+const DETAIL_HEIGHT: f32 = 252.0;
+const DETAIL_LEAST: f32 = 190.0;
+const DETAIL_LEAVES: f32 = 150.0;
 
 pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
     filter_bar(app, ui, actions);
+    app.notes_box = None;
     if let Some(row) = app.selected {
         detail(app, ui, row, actions);
     }
@@ -1377,7 +1383,10 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
 
     let mut area = egui::ScrollArea::vertical().id_salt("timeline_rows").auto_shrink([false, false]);
     if let Some(n) = app.scroll_to.take() {
-        area = area.vertical_scroll_offset((n as f32 * (ROW_H + ui.spacing().item_spacing.y) - 120.0).max(0.0));
+        // (the table moves only as far as it takes to have the row in sight)
+        if let Some(to) = offset_to_see(n, ROW_H + 2.0, app.table.offset, ui.available_height()) {
+            area = area.vertical_scroll_offset(to);
+        }
     }
     if app.shown.is_empty() {
         let area = ui.available_rect_before_wrap();
@@ -1389,7 +1398,8 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
     let timeline = &app.timeline;
     let selected = app.selected;
     ui.spacing_mut().item_spacing.y = 2.0;
-    area.show_rows(ui, ROW_H, shown.len(), |ui, range| {
+    let pitch = ROW_H + ui.spacing().item_spacing.y;
+    let out = area.show_rows(ui, ROW_H, shown.len(), |ui, range| {
         for n in range {
             let index = shown[n];
             let r = &timeline.rows[index as usize];
@@ -1469,8 +1479,10 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                 }
                 _ => resp,
             };
+            // (a click on the row that is open leaves it open: the second click of a double
+            // click, or a click to come back to it, does not close what is being read)
             if resp.clicked() {
-                actions.push(Action::Select(if is_selected { None } else { Some(index) }));
+                actions.push(Action::Select(Some(index)));
             }
             // the column the right click fell on, with what the row has there: the menu asks for a text in it
             let asked_id = egui::Id::unique("cell_asked");
@@ -1560,16 +1572,43 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
             });
         }
     });
+    app.table = super::TableSeen { left: out.inner_rect.left(), top: out.inner_rect.top(), height: out.inner_rect.height(), pitch, offset: out.state.clamped_offset().y };
+}
+
+/// How far the table must be scrolled for the row at place `n` to be in sight,
+/// when it is not: `pitch` is from the top of a row to the top of the next,
+/// `offset` how far the table is scrolled now and `height` what is seen of it.
+/// None when the row is already whole in sight: the table does not move under
+/// the pointer. A row above comes to the second line, a row below to the line
+/// before the last, so the row next to it is seen too.
+pub(super) fn offset_to_see(n: usize, pitch: f32, offset: f32, height: f32) -> Option<f32> {
+    let top = n as f32 * pitch;
+    if height < pitch * 3.0 {
+        // (a table not drawn yet, or too low to say: the row near its top)
+        return Some((top - pitch).max(0.0));
+    }
+    if top < offset {
+        Some((top - pitch).max(0.0))
+    } else if top + pitch > offset + height {
+        Some(top + pitch * 2.0 - height)
+    } else {
+        None
+    }
 }
 
 /// The row selected: everything it has, why it was flagged, and the analyst's mark.
 fn detail(app: &mut App, ui: &mut Ui, row: u32, actions: &mut Vec<Action>) {
     let Some(r) = app.timeline.rows.get(row as usize).cloned() else { return };
     let c = theme::state_color(r.hunt);
-    egui::Panel::bottom("detail").exact_size(252.0).resizable(false).show_separator_line(false).frame(egui::Frame::new().fill(Color32::TRANSPARENT).inner_margin(egui::Margin { left: 0, right: 4, top: 10, bottom: 0 })).show(ui, |ui| {
+    // as tall as it was left: its top edge is dragged, and the table keeps at least a few rows
+    let most = (ui.available_height() - DETAIL_LEAVES).max(DETAIL_LEAST);
+    egui::Panel::bottom("detail").default_size(DETAIL_HEIGHT.min(most)).size_range(DETAIL_LEAST..=most).resizable(true).show_separator_line(false).frame(egui::Frame::new().fill(Color32::TRANSPARENT).inner_margin(egui::Margin { left: 0, right: 4, top: 10, bottom: 0 })).show(ui, |ui| {
         let rect = ui.max_rect();
         fx::halo(ui.painter(), rect, 12, c, if r.hunt.is_flagged() { 0.4 } else { 0.0 });
         fx::card(ui.painter(), rect, tint(theme::CARD, 0.96), tint(c, 0.55));
+        // the grip: the panel is made taller or lower by its top edge
+        let grip = Rect::from_center_size(pos2(rect.center().x, rect.top() + 4.0), vec2(44.0, 3.0));
+        ui.painter().rect_filled(grip, 2, tint(theme::SILVER, 0.28));
         let inner = rect.shrink2(vec2(16.0, 12.0));
         let right_w = 330.0f32;
         let left = Rect::from_min_max(inner.min, pos2(inner.right() - right_w - 18.0, inner.max.y));
@@ -1580,6 +1619,11 @@ fn detail(app: &mut App, ui: &mut Ui, row: u32, actions: &mut Vec<Action>) {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(&r.technique).font(theme::font(16.0)).color(theme::TEXT).strong()).on_hover_text("The persistence technique of this row. \"explain\" says what it is and how it runs.");
                 ui.label(RichText::new(format!("· {} · {}", r.cols[col::HOST], r.cols[col::STATE])).color(theme::DIM)).on_hover_text("The host the entry was found on, and its state: how it was found (live, deleted, carved).");
+                // where the row is among the rows shown, or that a filter hides it now
+                match app.selected_at {
+                    Some(at) => ui.label(RichText::new(format!("row {} of {}", thousands(at as u64 + 1), thousands(app.shown.len() as u64))).font(theme::font(11.0)).color(theme::FAINT)).on_hover_text("The place of this row among the rows shown. The arrows, or J and K, go to the row after and before; N and Shift+N to the next and the previous row the hunt flagged."),
+                    None => ui.label(RichText::new("hidden by the filters").font(theme::font(11.0)).color(theme::AMBER)).on_hover_text("The filters set now leave this row out of the table. Its details stay open until you close them (Esc) or open another row; the arrows go on from where it would be."),
+                };
                 if r.hunt != Hunt::None {
                     ui.label(RichText::new(format!("{}  {}", theme::state_label(data::state_slot(r.hunt)), r.score)).color(c).strong()).on_hover_text(format!("{}\n\nThe number is the score: how rare the entry is on clean machines. Every 10 points is ten times rarer.", state_tip(theme::state_label(data::state_slot(r.hunt)))));
                     if ui.add(egui::Button::new(RichText::new("Why this score?").font(theme::font(12.0)).color(theme::BG_DEEP).strong()).fill(theme::GOLD).corner_radius(8).small()).on_hover_text("Each rule that fired with the points it added, what the statistical test gave, and how the score comes out of the two.").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -1666,7 +1710,8 @@ fn detail(app: &mut App, ui: &mut Ui, row: u32, actions: &mut Vec<Action>) {
             });
             ui.add_space(2.0);
             ui.label(RichText::new("NOTES").font(theme::font(10.5)).color(theme::DIM)).on_hover_text("Your notes on this row. They are saved in the timeline when you press Save notes.");
-            ui.add(egui::TextEdit::multiline(&mut app.notes).desired_rows(4).desired_width(f32::INFINITY).hint_text(RichText::new("What you found. Kept in the timeline, and carried onto the next one written.").color(theme::FAINT)));
+            let edit = ui.add(egui::TextEdit::multiline(&mut app.notes).desired_rows(4).desired_width(f32::INFINITY).hint_text(RichText::new("What you found. Kept in the timeline, and carried onto the next one written.").color(theme::FAINT)));
+            app.notes_box = Some(edit.rect);
             ui.horizontal(|ui| {
                 let changed = app.notes != r.cols[col::NOTES];
                 if ui
@@ -2211,8 +2256,9 @@ pub(super) fn about(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action
                 ("Ctrl+O", "open a case"),
                 ("1  2  3  4", "overview · chronicle · explorer · timeline"),
                 ("↑ ↓  or  K J", "the row before · after"),
-                ("PgUp  PgDn", "fifteen rows at a time"),
-                ("N", "the next row the hunt flagged"),
+                ("PgUp  PgDn", "a page of rows at a time"),
+                ("Home  End", "the first row · the last"),
+                ("N  ·  Shift+N", "the next · the previous flagged row"),
                 ("Esc", "close the row, then clear the filter"),
                 ("right click", "copy, filter or mark a row"),
                 ("F5", "present the rows, one by one"),
@@ -2344,6 +2390,17 @@ pub(super) fn rites(app: &mut App, ui: &mut Ui, area: Rect) {
     }
 }
 
+/// How long a message stays at the bottom of the window: six seconds, and
+/// longer for an error or a long text, which take longer to read.
+pub(super) fn toast_seconds(text: &str, color: Color32) -> f32 {
+    let reading = 6.0 + (text.chars().count() as f32 - 80.0).max(0.0) * 0.045;
+    if color == theme::EMBER {
+        reading.max(14.0).min(30.0)
+    } else {
+        reading.min(20.0)
+    }
+}
+
 pub(super) fn overlays(app: &mut App, ctx: &egui::Context) {
     let screen = ctx.content_rect();
     let since = (app.time - app.grown_from) as f32;
@@ -2372,10 +2429,12 @@ pub(super) fn overlays(app: &mut App, ctx: &egui::Context) {
     // what the window has just done, said for a few seconds
     if let Some((text, since, color)) = app.toast.clone() {
         let age = (app.time - since) as f32;
-        if age > 6.0 {
+        // (an error is read, not glanced at: it has its code and what to do about it)
+        let life = toast_seconds(&text, color);
+        if age > life {
             app.toast = None;
         } else {
-            let fade = (age / 0.25).min(1.0) * ((6.0 - age) / 0.6).min(1.0);
+            let fade = (age / 0.25).min(1.0) * ((life - age) / 0.6).min(1.0);
             let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("toast")));
             let galley = p.layout(text, theme::font(13.0), tint(theme::TEXT, fade), (screen.width() - 240.0).max(200.0));
             let size = galley.size() + vec2(40.0, 22.0);

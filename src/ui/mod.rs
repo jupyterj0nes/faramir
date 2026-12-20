@@ -16,6 +16,8 @@ pub mod rites;
 pub mod runner;
 pub mod theme;
 mod views;
+#[cfg(test)]
+mod window_tests;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -205,8 +207,8 @@ impl Inventory {
         let mut pieces: Vec<(&'static str, String)> = Vec::new();
         for (key, one) in [("images", "disk image"), ("archives", "package"), ("folders", "folder"), ("files", "file")] {
             for name in v.get(key).and_then(|x| x.as_array()).into_iter().flatten().filter_map(|x| x.as_str()) {
-                // (a folder is said by its path: its last part is its name)
-                let short = Path::new(name).file_name().map(|f| f.to_string_lossy().to_string()).filter(|f| !f.is_empty()).unwrap_or_else(|| name.to_string());
+                // (a folder is said by its path: its last part is its name, whichever system wrote the path)
+                let short = name.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or(name).to_string();
                 pieces.push((one, short));
             }
         }
@@ -269,6 +271,30 @@ pub(crate) struct Figures {
     pub top: Vec<u32>,
 }
 
+/// A mark made while a run was writing the timeline. The run writes the file
+/// again, so the mark waits, and is put on its row (found by what the row is,
+/// its first 14 columns) once the run has ended.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Owed {
+    pub what: Vec<String>,
+    pub verdict: String,
+    pub notes: String,
+}
+
+/// Where the rows of the table are on the screen: what keeps the row being read
+/// in sight, and what a test clicks by.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct TableSeen {
+    pub left: f32,
+    /// The top of the part of the table that is seen, and its height.
+    pub top: f32,
+    pub height: f32,
+    /// From the top of a row to the top of the next.
+    pub pitch: f32,
+    /// How far the rows are scrolled.
+    pub offset: f32,
+}
+
 /// What a click asks for; done once the frame is drawn.
 #[derive(Debug, Clone)]
 pub(crate) enum Action {
@@ -310,8 +336,11 @@ pub(crate) enum Action {
     OpenAbout,
     Copy(String, &'static str),
     FocusSearch,
+    /// The selection moves this many rows; `i32::MIN` and `i32::MAX` go to the first and the last.
     Step(i32),
     NextFlagged,
+    /// The row a hunt flagged before the one selected (Shift+N).
+    PrevFlagged,
     SaveView(String),
     DeleteView(String),
     OpenNotes,
@@ -374,7 +403,19 @@ pub struct App {
     pub(crate) figures: Figures,
     pub(crate) view: View,
     pub(crate) selected: Option<u32>,
+    /// Where the row selected is among the rows shown; none when a filter hides it
+    /// (its detail stays open all the same). Kept by `locate_selected`.
+    pub(crate) selected_at: Option<usize>,
     pub(crate) notes: String,
+    /// Marks made while a run was writing the timeline: put on their rows when it ends.
+    pub(crate) owed: Vec<Owed>,
+    /// A text was being typed when the last frame ended. egui takes the keyboard
+    /// from a box on Esc before the frame starts: the Esc that leaves a box is
+    /// told from the Esc of the window by this.
+    was_typing: bool,
+    /// Counts the times the timeline was read again under the window: a row
+    /// number taken before is of the rows that were.
+    reloads: u64,
     pub(crate) queued: Vec<Queued>,
     pub(crate) run: Option<runner::Run>,
     pub(crate) live: HashMap<String, Live>,
@@ -421,6 +462,10 @@ pub struct App {
     pub(crate) grown_from: f64,
     pub(crate) toast: Option<(String, f64, Color32)>,
     pub(crate) scroll_to: Option<usize>,
+    /// Where the table of the timeline was drawn in the last frame.
+    pub(crate) table: TableSeen,
+    /// Where the box of the notes of the row was drawn in the last frame, when its detail is open.
+    pub(crate) notes_box: Option<egui::Rect>,
     /// The rows of the table by score, highest first, not by time.
     pub(crate) by_score: bool,
     /// The mark of the tool, as a texture.
@@ -510,7 +555,11 @@ impl App {
                 _ => View::Overview,
             },
             selected: None,
+            selected_at: None,
             notes: String::new(),
+            owed: Vec::new(),
+            was_typing: false,
+            reloads: 0,
             queued: Vec::new(),
             run: None,
             live: HashMap::new(),
@@ -541,6 +590,8 @@ impl App {
             grown_from: 0.0,
             toast: None,
             scroll_to: None,
+            table: TableSeen::default(),
+            notes_box: None,
             by_score: start.flagged,
             logo: logo::texture(ctx),
             about_open: start.about,
@@ -740,6 +791,8 @@ impl App {
             // (the span the Chronicle was zoomed on is of the case that was open)
             self.chronicle.span = None;
             self.views_unread.clear();
+            // (marks kept for the end of a run were of the rows of the other case)
+            self.owed.clear();
         }
         self.case_path = Some(path.to_path_buf());
         self.loose.clear();
@@ -750,6 +803,9 @@ impl App {
         self.queued.clear();
         self.live.clear();
         self.selected = None;
+        self.selected_at = None;
+        self.notes.clear();
+        self.reloads += 1;
         // the rows are others now: what was asked of one of them is over
         self.score_row = None;
         self.removal = None;
@@ -797,6 +853,10 @@ impl App {
         self.queued.clear();
         self.live.clear();
         self.selected = None;
+        self.selected_at = None;
+        self.notes.clear();
+        self.owed.clear();
+        self.reloads += 1;
         // the rows are others now: what was asked of one of them is over
         self.score_row = None;
         self.removal = None;
@@ -812,7 +872,7 @@ impl App {
             Err(e) => {
                 self.timeline = Timeline::default();
                 self.loose.clear();
-                self.say(e, theme::EMBER);
+                self.say(crate::errors::FaramirError::UiTimelineUnreadable(e).to_string(), theme::EMBER);
             }
         }
         self.took_load_ms = clock.elapsed().as_secs_f64() * 1000.0;
@@ -876,12 +936,19 @@ impl App {
         if !self.loose.is_empty() {
             self.loose_rows = (0..self.loose.len()).map(|n| fresh.rows.iter().filter(|r| r.file as usize == n).count()).collect();
         }
+        // the row that was open is still the one open, wherever it is now
+        let open = self.selected.and_then(|s| self.timeline.rows.get(s as usize)).map(|r| r.cols[..data::BASE_COLUMNS].to_vec());
         self.timeline = fresh;
+        self.reloads += 1;
         self.remember_stamps();
         // the rows are others now: what was asked of one of them is over
         self.score_row = None;
         self.present = None;
-        self.selected = self.selected.and(at);
+        self.selected = open.and_then(|what| place_of(&self.timeline, &what));
+        self.selected_at = None;
+        if self.selected.is_none() {
+            self.notes.clear();
+        }
         Ok(at)
     }
 
@@ -891,7 +958,7 @@ impl App {
         if let Some(path) = self.timeline_path().filter(|p| p.is_file()) {
             match Timeline::load(&path) {
                 Ok(t) => self.timeline = t,
-                Err(e) => self.say(e, theme::EMBER),
+                Err(e) => self.say(crate::errors::FaramirError::UiTimelineUnreadable(e).to_string(), theme::EMBER),
             }
         }
         self.remember_stamps();
@@ -928,39 +995,99 @@ impl App {
         self.took_filter_ms = clock.elapsed().as_secs_f64() * 1000.0;
         self.generation += 1;
         self.grown_from = self.time;
-        if let Some(sel) = self.selected {
-            if !self.shown.contains(&sel) {
-                self.selected = None;
-            }
+        // the row being read stays open when a filter hides it: only Esc, Close, another
+        // row or another timeline end its reading
+        if self.selected.is_some_and(|s| s as usize >= self.timeline.rows.len()) {
+            self.selected = None;
+            self.notes.clear();
+        }
+        self.locate_selected();
+    }
+
+    /// Finds the row selected among the rows shown.
+    fn locate_selected(&mut self) {
+        self.selected_at = self.selected.and_then(|s| self.shown.iter().position(|x| *x == s));
+    }
+
+    /// The note typed in the detail and not saved goes to its row: nothing typed
+    /// is lost by moving to another row, closing the detail or closing the window.
+    pub(crate) fn keep_note(&mut self) {
+        let Some(row) = self.selected else { return };
+        let unsaved = self.timeline.rows.get(row as usize).filter(|r| r.cols[data::col::NOTES] != self.notes).map(|r| r.cols[data::col::VERDICT].clone());
+        if let Some(verdict) = unsaved {
+            let notes = self.notes.clone();
+            self.mark_row(row, verdict, notes);
         }
     }
 
-    /// The selection moves `by` rows among the ones shown.
+    /// The row read in the detail is `row` from now on, or none. The note typed
+    /// for the row before is kept first.
+    pub(crate) fn select(&mut self, row: Option<u32>) {
+        let mut row = row.filter(|r| (*r as usize) < self.timeline.rows.len());
+        if self.selected != row {
+            let what = row.map(|r| self.timeline.rows[r as usize].cols[..data::BASE_COLUMNS].to_vec());
+            let before = self.reloads;
+            self.keep_note();
+            if self.reloads != before {
+                // (keeping the note read the timeline again: the row is where it is now)
+                row = what.and_then(|w| place_of(&self.timeline, &w));
+            }
+        }
+        self.selected = row;
+        self.notes = row.and_then(|r| self.timeline.rows.get(r as usize)).map(|r| r.cols[data::col::NOTES].clone()).unwrap_or_default();
+        self.locate_selected();
+        if row.is_some() {
+            self.view = View::Timeline;
+            // (the table moves only when the row is not in sight: see `views::offset_to_see`)
+            self.scroll_to = self.selected_at;
+        }
+    }
+
+    /// The selection moves `by` rows among the ones shown; `i32::MIN` and
+    /// `i32::MAX` go to the first and the last of them.
     fn step(&mut self, by: i32) {
         if self.shown.is_empty() {
             return;
         }
-        let at = self.selected.and_then(|s| self.shown.iter().position(|x| *x == s));
-        let next = match at {
-            Some(i) => (i as i64 + by as i64).clamp(0, self.shown.len() as i64 - 1) as usize,
-            None => 0,
+        let last = self.shown.len() as i64 - 1;
+        let next = match (self.selected_at, self.selected) {
+            (Some(i), _) => (i as i64 + by as i64).clamp(0, last) as usize,
+            // the row being read is hidden by a filter: in the order of time, the rows
+            // shown go on from where it would be
+            (None, Some(sel)) if !self.by_score => {
+                let after = self.shown.partition_point(|x| *x < sel) as i64;
+                (if by > 0 { after + by as i64 - 1 } else { after + by as i64 }).clamp(0, last) as usize
+            }
+            _ if by == i32::MAX => last as usize,
+            _ => 0,
         };
         self.select_shown(next);
     }
 
     fn select_shown(&mut self, n: usize) {
         let Some(&row) = self.shown.get(n) else { return };
-        self.selected = Some(row);
-        self.notes = self.timeline.rows[row as usize].cols[data::col::NOTES].clone();
-        self.view = View::Timeline;
-        self.scroll_to = Some(n);
+        self.select(Some(row));
     }
 
-    /// The next row a hunt flagged, after the one selected; round to the first.
-    fn next_flagged(&mut self) {
-        let from = self.selected.and_then(|s| self.shown.iter().position(|x| *x == s)).map(|i| i + 1).unwrap_or(0);
+    /// The next row a hunt flagged after the one selected (`by` 1), or the one
+    /// before it (`by` -1); round to the other end.
+    fn next_flagged(&mut self, by: i32) {
         let n = self.shown.len();
-        let found = (0..n).map(|k| (from + k) % n.max(1)).find(|&i| self.timeline.rows[self.shown[i] as usize].hunt.is_flagged());
+        if n == 0 {
+            self.say("nothing flagged in the rows shown", theme::DIM);
+            return;
+        }
+        // where the search starts: the row after the one selected, or the one before
+        let from = match (self.selected_at, self.selected) {
+            (Some(i), _) => (i as i64 + by as i64).rem_euclid(n as i64) as usize,
+            (None, Some(sel)) if !self.by_score => {
+                let after = self.shown.partition_point(|x| *x < sel) as i64;
+                (if by > 0 { after } else { after - 1 }).rem_euclid(n as i64) as usize
+            }
+            _ if by < 0 => n - 1,
+            _ => 0,
+        };
+        let found = (0..n).map(|k| (from as i64 + by as i64 * k as i64).rem_euclid(n as i64) as usize).find(|&i| self.timeline.rows[self.shown[i] as usize].hunt.is_flagged());
         match found {
             Some(i) => self.select_shown(i),
             None => self.say("nothing flagged in the rows shown", theme::DIM),
@@ -987,9 +1114,13 @@ impl App {
             }
             return;
         }
-        if ctx.text_edit_focused() || self.modal_open() || self.timeline.rows.is_empty() {
+        // (a menu that is open has the keys: Esc closes it, and nothing under it answers)
+        // (so has a box being typed in: the Esc that leaves it is not the Esc of the window)
+        if ctx.text_edit_focused() || self.was_typing || self.modal_open() || self.timeline.rows.is_empty() || egui::Popup::is_any_open(ctx) {
             return;
         }
+        // a page of the table, less a row to keep one in common
+        let page = if self.table.pitch > 0.0 { ((self.table.height / self.table.pitch) as i32 - 1).max(1) } else { 15 };
         let in_host = self.view == View::Explorer && self.explorer.host.is_some();
         let rows = matches!(self.view, View::Overview | View::Timeline);
         ctx.input(|i| {
@@ -1004,10 +1135,16 @@ impl App {
                 actions.push(Action::Step(-1));
             }
             if rows && i.key_pressed(egui::Key::PageDown) {
-                actions.push(Action::Step(15));
+                actions.push(Action::Step(page));
             }
             if rows && i.key_pressed(egui::Key::PageUp) {
-                actions.push(Action::Step(-15));
+                actions.push(Action::Step(-page));
+            }
+            if rows && i.key_pressed(egui::Key::Home) {
+                actions.push(Action::Step(i32::MIN));
+            }
+            if rows && i.key_pressed(egui::Key::End) {
+                actions.push(Action::Step(i32::MAX));
             }
             if in_host && i.key_pressed(egui::Key::ArrowRight) {
                 actions.push(Action::HostStep(1));
@@ -1016,7 +1153,7 @@ impl App {
                 actions.push(Action::HostStep(-1));
             }
             if i.key_pressed(egui::Key::N) {
-                actions.push(Action::NextFlagged);
+                actions.push(if i.modifiers.shift { Action::PrevFlagged } else { Action::NextFlagged });
             }
             if i.key_pressed(egui::Key::F5) {
                 actions.push(Action::Present);
@@ -1273,21 +1410,14 @@ impl App {
                 if !stopped && code != Some(1) {
                     self.queued.clear();
                 }
-                let keep = (self.filter.clone(), self.view, self.by_score);
                 // a run that was stopped or failed read nothing new: what waited still waits
                 let waiting = (stopped || code == Some(1)).then(|| std::mem::take(&mut self.queued));
-                // notes being typed while the run went on are still being typed
-                let draft = self.notes_open.then(|| self.case_notes_edit.clone());
-                self.open_case(&p);
+                self.read_case_again(&p);
                 if let Some(q) = waiting {
                     self.queued = q;
                 }
-                if let Some(d) = draft {
-                    self.case_notes_edit = d;
-                }
-                (self.filter, self.view, self.by_score) = keep;
-                self.refilter();
             }
+            let (paid, gone) = self.pay_owed();
             self.live.clear();
             if stopped {
                 self.say("stopped: the case is as it was before this run", theme::AMBER);
@@ -1304,7 +1434,92 @@ impl App {
                     }
                 }
             }
+            // what was marked while the run went on, said after what the run itself says
+            if let (Some(said), Some((text, _, color))) = (owed_said(paid, &gone), self.toast.as_mut()) {
+                text.push_str(" · ");
+                text.push_str(&said);
+                if !gone.is_empty() {
+                    *color = theme::AMBER;
+                }
+            }
         }
+    }
+
+    /// The case is read again from its file (a run wrote it), and the window
+    /// stays as it was: its filter, its view, its order, the notes of the case
+    /// being typed, and the row being read with the note being typed for it.
+    /// The row is found again by what it is; a run that no longer has it closes
+    /// its detail.
+    pub(crate) fn read_case_again(&mut self, path: &Path) {
+        let keep = (self.filter.clone(), self.view, self.by_score);
+        // notes being typed while the run went on are still being typed
+        let draft = self.notes_open.then(|| self.case_notes_edit.clone());
+        let open = self.selected.and_then(|s| self.timeline.rows.get(s as usize)).map(|r| (r.cols[..data::BASE_COLUMNS].to_vec(), r.cols[data::col::NOTES] != self.notes, self.notes.clone()));
+        let owed = std::mem::take(&mut self.owed);
+        self.open_case(path);
+        self.owed = owed;
+        if let Some(d) = draft {
+            self.case_notes_edit = d;
+        }
+        (self.filter, self.view, self.by_score) = keep;
+        self.refilter();
+        if let Some((what, typing, typed)) = open {
+            if let Some(at) = place_of(&self.timeline, &what) {
+                self.selected = Some(at);
+                self.notes = if typing { typed } else { self.timeline.rows[at as usize].cols[data::col::NOTES].clone() };
+                self.locate_selected();
+                self.scroll_to = self.selected_at;
+            }
+        }
+    }
+
+    /// The marks made while a run was writing the timeline are put on their
+    /// rows, now that it has ended, and the timeline is written once. Says how
+    /// many were written, and the rows that are not in the timeline any more
+    /// (`ERR_CASE_UI_MARK_ROW_GONE`): their host and their command.
+    pub(crate) fn pay_owed(&mut self) -> (usize, Vec<String>) {
+        if self.owed.is_empty() || self.busy() {
+            return (0, Vec::new());
+        }
+        let Some(path) = self.timeline_path() else { return (0, Vec::new()) };
+        let owed = std::mem::take(&mut self.owed);
+        let typing = self.selected.and_then(|s| self.timeline.rows.get(s as usize)).is_some_and(|r| r.cols[data::col::NOTES] != self.notes);
+        let (mut paid, mut gone) = (0, Vec::new());
+        // (one pass over the rows for all the marks: a run can leave many behind)
+        let mut places: HashMap<&[String], u32> = HashMap::new();
+        for (i, r) in self.timeline.rows.iter().enumerate() {
+            places.entry(&r.cols[..data::BASE_COLUMNS]).or_insert(i as u32);
+        }
+        let found: Vec<Option<u32>> = owed.iter().map(|o| places.get(o.what.as_slice()).copied()).collect();
+        drop(places);
+        for (o, at) in owed.iter().zip(found) {
+            match at {
+                Some(at) => {
+                    self.timeline.mark(at as usize, &o.verdict, &o.notes);
+                    paid += 1;
+                }
+                None => gone.push(format!("{} · {}", o.what[data::col::HOST], o.what[data::col::COMMAND].chars().take(60).collect::<String>())),
+            }
+        }
+        if paid > 0 {
+            match self.timeline.save(&path) {
+                Ok(()) => self.remember_stamps(),
+                Err(e) => {
+                    // not written: they wait for the next time, and the window says why
+                    self.owed = owed;
+                    self.say(crate::errors::FaramirError::UiMarkNotWritten(format!("{}: {e}. The marks made while the run went on are still kept by the window: mark any row again to write them", path.display())).to_string(), theme::EMBER);
+                    return (0, Vec::new());
+                }
+            }
+            // (the row that is open shows the note just put on it, unless another is being typed)
+            if let (false, Some(r)) = (typing, self.selected.and_then(|s| self.timeline.rows.get(s as usize))) {
+                self.notes = r.cols[data::col::NOTES].clone();
+            }
+            let grown = self.grown_from;
+            self.refilter();
+            self.grown_from = grown;
+        }
+        (paid, gone)
     }
 
     /// The dialog of the options edits them where they are. What they were when
@@ -1483,9 +1698,14 @@ impl App {
                 // the row it was at stays selected: the table is where it was left
                 if let Some(p) = self.present.take() {
                     if let Some(&row) = p.rows.get(p.at) {
-                        if self.shown.contains(&row) {
-                            self.selected = Some(row);
-                            self.scroll_to = self.shown.iter().position(|x| *x == row);
+                        if let Some(at) = self.shown.iter().position(|x| *x == row) {
+                            if self.selected != Some(row) {
+                                self.keep_note();
+                                self.selected = Some(row);
+                                self.notes = self.timeline.rows[row as usize].cols[data::col::NOTES].clone();
+                            }
+                            self.selected_at = Some(at);
+                            self.scroll_to = Some(at);
                         }
                     }
                 }
@@ -1493,24 +1713,7 @@ impl App {
             Action::OpenAgent => self.open_agent(Vec::new()),
             Action::ToAgent(rows) => self.rows_to_agent(&rows),
             Action::AgentGo => self.agent_go(),
-            Action::Select(row) => {
-                // a note typed and not saved stays with its row
-                if let Some(before) = self.selected.filter(|b| Some(*b) != row) {
-                    let unsaved = self.timeline.rows.get(before as usize).filter(|r| r.cols[data::col::NOTES] != self.notes).map(|r| r.cols[data::col::VERDICT].clone());
-                    if let (Some(verdict), false) = (unsaved, self.busy()) {
-                        let notes = self.notes.clone();
-                        self.do_action(Action::Mark(before, verdict, notes), ctx);
-                    }
-                }
-                self.selected = row;
-                self.notes = row.and_then(|r| self.timeline.rows.get(r as usize)).map(|r| r.cols[data::col::NOTES].clone()).unwrap_or_default();
-                if let Some(r) = row {
-                    if self.view != View::Timeline {
-                        self.view = View::Timeline;
-                        self.scroll_to = self.shown.iter().position(|x| *x == r);
-                    }
-                }
-            }
+            Action::Select(row) => self.select(row),
             Action::AskRemoval(row) => {
                 use data::col;
                 if let Some(r) = self.timeline.rows.get(row as usize) {
@@ -1563,58 +1766,11 @@ impl App {
                         let said = format!("Removed from this machine on {} (copies in {})", chrono::Local::now().format("%Y-%m-%d %H:%M"), plan.backup.display());
                         let notes = if r.cols[col::NOTES].is_empty() { said } else { format!("{} | {said}", r.cols[col::NOTES]) };
                         let verdict = r.cols[col::VERDICT].clone();
-                        self.do_action(Action::Mark(row, verdict, notes), ctx);
+                        self.mark_row(row, verdict, notes);
                     }
                 }
             }
-            Action::Mark(row, verdict, notes) => {
-                if self.busy() {
-                    self.say("a run is writing the timeline: mark the row when it ends", theme::AMBER);
-                    return;
-                }
-                // without a case, the row goes back to the file it was read from
-                let file = self.timeline.rows.get(row as usize).map(|r| r.file).unwrap_or(0);
-                let target = self.loose.get(file as usize).cloned().or_else(|| self.timeline_path());
-                // another program wrote the timeline since it was read (a run in a terminal,
-                // --mark, agentc00pr): its rows are not written over, it is read again first
-                let mut row = row;
-                let mut read_again = false;
-                if let Some(p) = target.as_ref().filter(|p| self.changed_on_disk(p)) {
-                    match self.read_again_for(row, p) {
-                        Ok(Some(at)) => {
-                            row = at;
-                            read_again = true;
-                        }
-                        Ok(None) => {
-                            self.refilter();
-                            self.say("another program changed the timeline: it was read again, and this row is not in it any more. Nothing was marked", theme::AMBER);
-                            return;
-                        }
-                        Err(e) => {
-                            self.say(format!("another program changed the timeline, and it could not be read again: {e}. Nothing was marked"), theme::EMBER);
-                            return;
-                        }
-                    }
-                }
-                self.timeline.mark(row as usize, &verdict, &notes);
-                let file = self.timeline.rows.get(row as usize).map(|r| r.file).unwrap_or(0);
-                let written = match self.loose.get(file as usize) {
-                    Some(p) => Some(self.timeline.save_file(p, Some(file))),
-                    None => self.timeline_path().map(|p| self.timeline.save(&p)),
-                };
-                if matches!(written, Some(Ok(()))) {
-                    self.remember_stamps();
-                }
-                match written {
-                    Some(Ok(())) if read_again => self.say("another program had changed the timeline: it was read again, and the mark put on its row", theme::AMBER),
-                    Some(Ok(())) => self.say(if verdict.is_empty() && notes.is_empty() { "mark cleared".to_string() } else { format!("marked {verdict}").trim().to_string() }, theme::ACCENT),
-                    Some(Err(e)) => self.say(format!("the timeline could not be written: {e}"), theme::EMBER),
-                    None => {}
-                }
-                let grown = self.grown_from;
-                self.refilter();
-                self.grown_from = grown;
-            }
+            Action::Mark(row, verdict, notes) => self.mark_row(row, verdict, notes),
             Action::Show(v) => self.view = v,
             Action::Reveal => {
                 if let Some(p) = self.timeline_path() {
@@ -1694,14 +1850,76 @@ impl App {
             }
             Action::FocusSearch => self.focus_search = true,
             Action::Step(by) => self.step(by),
-            Action::NextFlagged => self.next_flagged(),
+            Action::NextFlagged => self.next_flagged(1),
+            Action::PrevFlagged => self.next_flagged(-1),
             Action::ToggleOrder => {
                 self.by_score = !self.by_score;
                 let grown = self.grown_from;
                 self.refilter();
                 self.grown_from = grown;
-                self.scroll_to = Some(0);
+                self.scroll_to = self.selected_at.or(Some(0));
             }
+        }
+    }
+
+    /// Sets the verdict and the notes of a row and writes its timeline. While a
+    /// run is writing the timeline the mark is shown at once and kept, and put
+    /// on its row when the run ends (`pay_owed`).
+    pub(crate) fn mark_row(&mut self, row: u32, verdict: String, notes: String) {
+        {
+            if self.busy() {
+                let Some(what) = self.timeline.rows.get(row as usize).map(|r| r.cols[..data::BASE_COLUMNS].to_vec()) else { return };
+                self.owed.retain(|o| o.what != what);
+                self.owed.push(Owed { what, verdict: verdict.clone(), notes: notes.clone() });
+                self.timeline.mark(row as usize, &verdict, &notes);
+                self.say("a run is writing the timeline: the mark is kept, and written when the run ends", theme::AMBER);
+                let grown = self.grown_from;
+                self.refilter();
+                self.grown_from = grown;
+                return;
+            }
+                // without a case, the row goes back to the file it was read from
+                let file = self.timeline.rows.get(row as usize).map(|r| r.file).unwrap_or(0);
+                let target = self.loose.get(file as usize).cloned().or_else(|| self.timeline_path());
+                // another program wrote the timeline since it was read (a run in a terminal,
+                // --mark, agentc00pr): its rows are not written over, it is read again first
+                let mut row = row;
+                let mut read_again = false;
+                if let Some(p) = target.as_ref().filter(|p| self.changed_on_disk(p)) {
+                    match self.read_again_for(row, p) {
+                        Ok(Some(at)) => {
+                            row = at;
+                            read_again = true;
+                        }
+                        Ok(None) => {
+                            self.refilter();
+                            self.say(crate::errors::FaramirError::UiMarkRowGone("another program changed the timeline: it was read again, and this row is not in it any more. Nothing was marked".into()).to_string(), theme::AMBER);
+                            return;
+                        }
+                        Err(e) => {
+                            self.say(crate::errors::FaramirError::UiTimelineUnreadable(format!("another program changed the timeline, and it could not be read again: {e}. Nothing was marked")).to_string(), theme::EMBER);
+                            return;
+                        }
+                    }
+                }
+                self.timeline.mark(row as usize, &verdict, &notes);
+                let file = self.timeline.rows.get(row as usize).map(|r| r.file).unwrap_or(0);
+                let written = match self.loose.get(file as usize) {
+                    Some(p) => Some(self.timeline.save_file(p, Some(file))),
+                    None => self.timeline_path().map(|p| self.timeline.save(&p)),
+                };
+                if matches!(written, Some(Ok(()))) {
+                    self.remember_stamps();
+                }
+                match written {
+                    Some(Ok(())) if read_again => self.say("another program had changed the timeline: it was read again, and the mark put on its row", theme::AMBER),
+                    Some(Ok(())) => self.say(if verdict.is_empty() && notes.is_empty() { "mark cleared".to_string() } else { format!("marked {verdict}").trim().to_string() }, theme::ACCENT),
+                    Some(Err(e)) => self.say(crate::errors::FaramirError::UiMarkNotWritten(format!("{e}. The mark is shown in the window but is not in the file: free the file (another program has it open, or the folder is read-only) and mark the row again")).to_string(), theme::EMBER),
+                    None => {}
+                }
+                let grown = self.grown_from;
+                self.refilter();
+                self.grown_from = grown;
         }
     }
 
@@ -1933,13 +2151,21 @@ impl App {
         }
         // closing the window: the case remembers how it was left
         if ctx.input(|i| i.viewport().close_requested()) {
+            // (the note being typed for a row goes to its row first)
+            self.keep_note();
             self.remember();
         }
         views::overlays(self, &ctx);
 
+        // what was asked for is done after the frame was drawn: one more frame shows it,
+        // also when nothing moves (motion off draws only when something changes)
+        if !actions.is_empty() {
+            ctx.request_repaint();
+        }
         for a in actions {
             self.do_action(a, &ctx);
         }
+        self.was_typing = ctx.text_edit_focused();
 
         // a picture of the window, once what opens has opened
         if let Some(path) = self.shot.clone() {
@@ -2016,6 +2242,17 @@ fn reveal(path: &Path) {
         if let Some(dir) = path.parent() {
             let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
         }
+    }
+}
+
+/// What became of the marks made while a run went on, for the line that says
+/// the run has ended; nothing when there were none.
+fn owed_said(paid: usize, gone: &[String]) -> Option<String> {
+    let written = (paid > 0).then(|| format!("{} made meanwhile written", views::plural(paid as u64, "mark")));
+    let lost = (!gone.is_empty()).then(|| crate::errors::FaramirError::UiMarkRowGone(format!("{} made meanwhile not written, the run no longer has {}: {}", views::plural(gone.len() as u64, "mark"), if gone.len() == 1 { "its row" } else { "their rows" }, gone.join("; "))).to_string());
+    match (written, lost) {
+        (Some(w), Some(l)) => Some(format!("{w} · {l}")),
+        (w, l) => w.or(l),
     }
 }
 
@@ -2109,6 +2346,7 @@ pub fn run(start: StartOptions) -> Result<(), String> {
         "wgpu" => gpu(eframe::Renderer::Wgpu, false, "wgpu".to_string(), start),
         "wgpu-cpu" => gpu(eframe::Renderer::Wgpu, true, "wgpu on the CPU".to_string(), start),
         "software" | "soft" | "cpu" => software("asked for", start),
+        "picture" => picture(start),
         "" => {
             let (on_cpu, why) = softwin::should_draw_on_cpu();
             if on_cpu {
@@ -2123,7 +2361,66 @@ pub fn run(start: StartOptions) -> Result<(), String> {
                 }
             }
         }
-        other => Err(format!("--ui-renderer '{other}': glow, software, wgpu or wgpu-cpu")),
+        other => Err(format!("--ui-renderer '{other}': glow, software, wgpu, wgpu-cpu or picture")),
+    }
+}
+
+/// The window with no screen at all (`--ui-renderer picture`): the same frames,
+/// drawn by the CPU into memory, until the picture `--ui-shot` asks for is
+/// written. For a server with no display, a build machine, a sandbox: wherever
+/// a window cannot open and a picture of it is still wanted. Nothing is
+/// written to the case (a window that closes keeps how it was left; this one
+/// was never a window).
+pub(crate) fn picture(mut start: StartOptions) -> Result<(), String> {
+    use softwin::soft::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
+    if start.shot.is_none() {
+        return Err("--ui-renderer picture opens no window: it needs --ui-shot <PNG> to have something to do".to_string());
+    }
+    start.on_cpu = true;
+    let size = egui::vec2(1500.0, 940.0);
+    let (w, h) = (size.x as usize, size.y as usize);
+    let ctx = egui::Context::default();
+    let mut app = App::new(&ctx, format!("the CPU, no screen ({})", softwin::simd_name()), start);
+    let mut render = EguiSoftwareRender::new(ColorFieldOrder::Rgba);
+    let fill = theme::BG_DEEP;
+    let mut pixels = vec![[fill.r(), fill.g(), fill.b(), 255]; w * h];
+    let began = std::time::Instant::now();
+    loop {
+        let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), size);
+        let mut raw = egui::RawInput { screen_rect: Some(area), time: Some(began.elapsed().as_secs_f64()), focused: true, ..Default::default() };
+        let info = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
+        info.native_pixels_per_point = Some(1.0);
+        info.inner_rect = Some(area);
+        info.focused = Some(true);
+        let mut out = ctx.run_ui(raw, |ui| app.frame(ui));
+        let mut textures = std::mem::take(&mut out.textures_delta);
+        let prims = ctx.tessellate(std::mem::take(&mut out.shapes), out.pixels_per_point);
+        {
+            let mut target = BufferMutRef::new(&mut pixels, w, h);
+            render.render(&mut target, &prims, &textures, out.pixels_per_point);
+        }
+        // the rasteriser read the texture changes without taking them: they are done with
+        textures.clear();
+        let mut close = false;
+        if let Some(vo) = out.viewport_output.remove(&egui::ViewportId::ROOT) {
+            for command in vo.commands {
+                match command {
+                    egui::ViewportCommand::Screenshot(callback) => {
+                        let rgba: Vec<u8> = pixels.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect();
+                        callback.complete(Arc::new(egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba)));
+                    }
+                    egui::ViewportCommand::Close => close = true,
+                    _ => {}
+                }
+            }
+        }
+        if close {
+            return Ok(());
+        }
+        if began.elapsed() > std::time::Duration::from_secs(900) {
+            return Err("the picture was not taken in fifteen minutes: what was opening did not end".to_string());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(16));
     }
 }
 

@@ -2,6 +2,16 @@
 
 ## Not released yet
 
+### The window: a row that is open stays open
+
+- **The detail of a row no longer closes under the hand.** It closed, or lost what was typed in it, in more ways than it should: a second click on the row that was open closed it (so a double click opened the row and closed it again); a click on a row in the lower part of the table opened its detail over the row itself; a filter or a search that left the row out closed it; a verdict given under **Filter, On how many hosts** took the row out of the table and closed it (the mark forgot on how many hosts the entry is); the end of a run closed it; and `Esc` pressed to leave the box of notes closed the row with it. Now a row stays open until `Esc`, **Close**, another row or another timeline: a click on it leaves it open; the table moves just enough to keep it in sight, and no more (the arrows walk the rows without the table jumping); a row a filter hides keeps its detail, which says `hidden by the filters`, and the arrows go on from where it would be; after a run the row is found again in the timeline the run wrote. The detail says where the row is (`row 3 of 30`) and its top edge is dragged to make it taller.
+- **Nothing typed is lost.** The note being typed for a row goes to its row when the selection moves with the arrows (it did only on a click), when the row is closed, and when the window is closed. A verdict or a note given **while a run is writing the timeline** was refused; it is now shown at once, kept, and written when the run ends, on the row found again by what it is. A row the run no longer has is said (`ERR_CASE_UI_MARK_ROW_GONE`, 8014).
+- **Keys.** `Shift+N` goes to the row the hunt flagged before the one open, `Home` and `End` to the first and the last row, `PgUp` and `PgDn` move a page of the table as it is. A menu that is open (a right click, a header of the table) has the keys: `Esc` closes it and nothing else, where it also closed the row or cleared the filter, and the arrows do not move the selection under it. `Esc` in a box being typed in leaves the box, and only the next one is the window's.
+- **`--ui-renderer picture`**: the window drawn into the PNG of `--ui-shot` with no window at all, by the CPU, for a machine with no display. Nothing is written to the case.
+- With motion off, what a click asked for is drawn at once (one more frame is asked for after every action).
+- New errors, said by the window with their code: `ERR_CASE_UI_TIMELINE` (8012, a timeline that cannot be read or is not a faramir timeline), `ERR_CASE_UI_MARK_WRITE` (8013, a mark the timeline file did not take), `ERR_CASE_UI_MARK_ROW_GONE` (8014). A message that is an error stays on screen longer.
+- The window has tests that click and type in it with no screen (`src/ui/window_tests.rs`, run with `cargo test --features ui`).
+
 - Hive repair: **the work on one damaged hive is bounded** (a hive written so that many keys share one long list of unreadable values could keep a run busy for days); a list of subkeys that two keys name keeps its keys under the first (it was emptied for both); the flag that silences the reader's panics while probing is put back however the repair ends. The module has its first tests.
 ### Fixed
 

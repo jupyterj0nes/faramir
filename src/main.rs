@@ -447,7 +447,7 @@ struct Args {
     #[arg(long = "ui-tour", requires_all = ["case", "ui"],help_heading = "Window")]
     ui_tour: bool,
 
-    /// With --ui: what draws the window. `glow` (OpenGL), `software` (the CPU, with a rasteriser made for this kind of window that redraws only what changed), `wgpu` (Direct3D, Vulkan or Metal) or `wgpu-cpu` (wgpu on the system's software rasteriser). Default: OpenGL; `software` in a remote desktop session, on a machine with no GPU driver, or when OpenGL cannot open the window. The bottom right of the window says which one is drawing
+    /// With --ui: what draws the window. `glow` (OpenGL), `software` (the CPU, with a rasteriser made for this kind of window that redraws only what changed), `wgpu` (Direct3D, Vulkan or Metal), `wgpu-cpu` (wgpu on the system's software rasteriser) or `picture` (no window at all: the same frames drawn by the CPU into memory until the PNG of --ui-shot is written, for a machine with no display; it needs --ui-shot, and writes nothing to the case). Default: OpenGL; `software` in a remote desktop session, on a machine with no GPU driver, or when OpenGL cannot open the window. The bottom right of the window says which one is drawing
     #[arg(long = "ui-renderer", requires = "ui",value_name = "RENDERER", help_heading = "Window")]
     ui_renderer: Option<String>,
 

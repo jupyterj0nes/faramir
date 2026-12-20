@@ -383,9 +383,10 @@ impl Timeline {
             let mut cols = r.cols.clone();
             cols[col::VERDICT] = verdict.to_string();
             cols[col::NOTES] = notes.to_string();
-            let (host_id, technique_id, file) = (r.host_id, r.technique_id, r.file);
+            // (what was worked out when the timeline was read stays: a mark changes none of it)
+            let (host_id, technique_id, file, on_hosts) = (r.host_id, r.technique_id, r.file, r.on_hosts);
             *r = Row::new(cols);
-            (r.host_id, r.technique_id, r.file) = (host_id, technique_id, file);
+            (r.host_id, r.technique_id, r.file, r.on_hosts) = (host_id, technique_id, file, on_hosts);
             self.marked = self.rows.iter().filter(|r| r.is_marked()).count();
         }
     }
@@ -1248,6 +1249,23 @@ mod tests {
         assert_eq!((w[0][10], w[2][3], w[3][8]), (2, 1, 1));
         assert_eq!(top(&t, &shown, 2), vec![3, 1], "significant by score, then candidates");
         assert_eq!(top(&t, &shown, 10).len(), 3);
+    }
+
+    #[test]
+    fn a_mark_changes_nothing_of_what_was_worked_out_of_the_row() {
+        // the same entry on two hosts, and one that only one of them has
+        let row = |host: &str, cmd: &str| Row::from_fields("2026-01-01 00:00:00", host, "windows:persistence:registry_run_key", cmd, "candidate", "30");
+        let mut t = Timeline::from_rows(vec![row("A", "shared.exe"), row("B", "shared.exe"), row("B", "odd.exe")]);
+        let before: Vec<(u16, u32, u16)> = t.rows.iter().map(|r| (r.on_hosts, r.host_id(), r.file)).collect();
+        assert_eq!(before.iter().map(|b| b.0).collect::<Vec<_>>(), vec![2, 2, 1]);
+        let only_one = Filter { hosts: Some((1, 1)), ..Default::default() };
+        assert_eq!(only_one.apply(&t), vec![2]);
+        // marked, the row is still what only one host has: the filter that shows it keeps showing it
+        t.mark(2, "confirmed", "the odd one");
+        t.mark(0, "benign", "");
+        assert_eq!(t.rows.iter().map(|r| (r.on_hosts, r.host_id(), r.file)).collect::<Vec<_>>(), before);
+        assert_eq!(only_one.apply(&t), vec![2], "a marked row left the filter by number of hosts");
+        assert_eq!(t.marked, 2);
     }
 
     #[test]

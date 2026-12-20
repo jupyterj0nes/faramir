@@ -94,6 +94,13 @@ impl Run {
         Ok(Run { rx, child, started: Instant::now(), stopped: false, pid })
     }
 
+    /// A run of a test: no process, and what it says is said by the test.
+    #[cfg(test)]
+    pub(crate) fn scripted() -> (Run, std::sync::mpsc::Sender<Msg>) {
+        let (tx, rx) = channel();
+        (Run { rx, child: Arc::new(Mutex::new(None)), started: Instant::now(), stopped: false, pid: 0 }, tx)
+    }
+
     /// What the run has said since the last time.
     pub fn poll(&mut self) -> Vec<Msg> {
         self.rx.try_iter().collect()

@@ -1,0 +1,512 @@
+//! The window without a screen: the same frames, drawn into nothing, with the
+//! clock, the pointer and the keys in the hands of the test. What an analyst
+//! does to a row (click it, read it, mark it, move on) is done here as they do it.
+
+use std::path::{Path, PathBuf};
+
+use egui::{pos2, vec2, Rect};
+
+use super::data::{col, Row, Timeline};
+use super::*;
+
+const RUN_KEY: &str = "windows:persistence:registry_run_key";
+const SERVICE: &str = "windows:persistence:windows_service";
+
+struct Win {
+    ctx: egui::Context,
+    app: App,
+    time: f64,
+    events: Vec<egui::Event>,
+    modifiers: egui::Modifiers,
+    size: egui::Vec2,
+    /// What the frames asked to be put on the clipboard.
+    copied: Vec<String>,
+    /// Whether the last frame asked for another one.
+    asked_again: bool,
+    dir: PathBuf,
+}
+
+impl Drop for Win {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// A folder of its own for a test.
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("faramir-window-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// `n` rows, one a minute, on two hosts; every fifth is flagged.
+fn rows(n: usize) -> Vec<Row> {
+    (0..n)
+        .map(|i| {
+            let (hunt, score) = if i % 5 == 0 { ("significant", "40") } else { ("habitual", "0") };
+            Row::from_fields(&format!("2026-10-28 {:02}:{:02}:00.000", 8 + i / 60, i % 60), if i % 2 == 0 { "WS01" } else { "SRV01" }, if i % 3 == 0 { SERVICE } else { RUN_KEY }, &format!(r"C:\Tools\app{i}.exe /run"), hunt, score)
+        })
+        .collect()
+}
+
+impl Win {
+    /// The window on a timeline opened without a case, in its table.
+    fn on_rows(name: &str, rows: Vec<Row>) -> Win {
+        let dir = scratch(name);
+        let csv = dir.join("t.csv");
+        Timeline::from_rows(rows).save(&csv).unwrap();
+        Win::open(dir, StartOptions { timelines: vec![csv], view: Some("timeline".into()), ..Default::default() })
+    }
+
+    /// The window on a case with this timeline, in its table.
+    fn on_case(name: &str, rows: Vec<Row>) -> Win {
+        let dir = scratch(name);
+        let case = dir.join("c.faramir");
+        crate::case::Case::new(&case).save(&case).unwrap();
+        Timeline::from_rows(rows).save(&dir.join("c.csv")).unwrap();
+        Win::open(dir, StartOptions { case: Some(case), view: Some("timeline".into()), ..Default::default() })
+    }
+
+    fn open(dir: PathBuf, start: StartOptions) -> Win {
+        let ctx = egui::Context::default();
+        let app = App::new(&ctx, "nothing".to_string(), StartOptions { still: true, ..start });
+        let mut w = Win { ctx, app, time: 1.0, events: Vec::new(), modifiers: egui::Modifiers::default(), size: vec2(1500.0, 940.0), copied: Vec::new(), asked_again: false, dir };
+        // (the first frames lay everything out)
+        w.frames(3);
+        w
+    }
+
+    fn csv(&self) -> PathBuf {
+        self.app.loose.first().cloned().or_else(|| self.app.timeline_path()).unwrap()
+    }
+
+    /// One frame, a twentieth of a second after the last.
+    fn frame(&mut self) {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), self.size)), time: Some(self.time), events: std::mem::take(&mut self.events), ..Default::default() };
+        self.time += 0.05;
+        let app = &mut self.app;
+        let mut out = self.ctx.run_ui(input, |ui| app.frame(ui));
+        out.textures_delta.clear();
+        self.asked_again = out.viewport_output.values().any(|v| v.repaint_delay < std::time::Duration::from_millis(100));
+        for c in out.platform_output.commands {
+            if let egui::OutputCommand::CopyText(text) = c {
+                self.copied.push(text);
+            }
+        }
+    }
+
+    fn frames(&mut self, n: usize) {
+        for _ in 0..n {
+            self.frame();
+        }
+    }
+
+    fn press(&mut self, at: egui::Pos2, button: egui::PointerButton, pressed: bool) {
+        self.events.push(egui::Event::PointerButton { pos: at, button, pressed, modifiers: self.modifiers });
+        self.frame();
+    }
+
+    fn click(&mut self, at: egui::Pos2) {
+        self.events.push(egui::Event::PointerMoved(at));
+        self.frame();
+        self.press(at, egui::PointerButton::Primary, true);
+        self.press(at, egui::PointerButton::Primary, false);
+        self.frame();
+    }
+
+    /// Two clicks one after the other, as a hand used to opening things does.
+    fn double_click(&mut self, at: egui::Pos2) {
+        self.events.push(egui::Event::PointerMoved(at));
+        self.frame();
+        for _ in 0..2 {
+            self.press(at, egui::PointerButton::Primary, true);
+            self.press(at, egui::PointerButton::Primary, false);
+        }
+        self.frame();
+    }
+
+    fn right_click(&mut self, at: egui::Pos2) {
+        self.events.push(egui::Event::PointerMoved(at));
+        self.frame();
+        self.press(at, egui::PointerButton::Secondary, true);
+        self.press(at, egui::PointerButton::Secondary, false);
+        self.frame();
+    }
+
+    fn key(&mut self, key: egui::Key) {
+        for pressed in [true, false] {
+            self.events.push(egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: self.modifiers });
+            self.frame();
+        }
+        self.frame();
+    }
+
+    fn key_with(&mut self, modifiers: egui::Modifiers, key: egui::Key) {
+        self.modifiers = modifiers;
+        self.events.push(egui::Event::ModifiersChanged(modifiers));
+        self.key(key);
+        self.modifiers = egui::Modifiers::default();
+        self.events.push(egui::Event::ModifiersChanged(self.modifiers));
+        self.frame();
+    }
+
+    fn type_text(&mut self, text: &str) {
+        self.events.push(egui::Event::Text(text.to_string()));
+        self.frames(2);
+    }
+
+    /// Where the row at place `n` among the rows shown is drawn: the middle of its command.
+    fn row_spot(&self, n: usize) -> egui::Pos2 {
+        let t = self.app.table;
+        let y = t.top + n as f32 * t.pitch - t.offset + t.pitch / 2.0;
+        assert!(y > t.top && y < t.top + t.height, "row {n} is not in sight: {t:?}");
+        pos2(t.left + 900.0, y)
+    }
+
+    /// Whether the row at place `n` among the rows shown is whole inside the table.
+    fn in_sight(&self, n: usize) -> bool {
+        let t = self.app.table;
+        let top = n as f32 * t.pitch - t.offset;
+        top >= -0.5 && top + t.pitch <= t.height + 2.5
+    }
+
+    fn selected_command(&self) -> Option<String> {
+        self.app.selected.map(|r| self.app.timeline.rows[r as usize].cols[col::COMMAND].clone())
+    }
+}
+
+fn on_disk(csv: &Path) -> Timeline {
+    Timeline::load(csv).unwrap()
+}
+
+/// What was reported: a row had to be "kept" to be read. A second click on the row
+/// that is open (the second half of a double click) closed its detail.
+#[test]
+fn a_row_that_is_clicked_stays_open_whatever_is_clicked_again() {
+    let mut w = Win::on_rows("stays", rows(40));
+    let spot = w.row_spot(2);
+    w.click(spot);
+    assert_eq!(w.selected_command().as_deref(), Some(r"C:\Tools\app2.exe /run"));
+    // the same row again: it is still the row being read
+    let spot = w.row_spot(2);
+    w.click(spot);
+    assert_eq!(w.selected_command().as_deref(), Some(r"C:\Tools\app2.exe /run"), "a click on the open row closed it");
+    // a double click on another row opens that one, and leaves it open
+    let spot = w.row_spot(4);
+    w.double_click(spot);
+    assert_eq!(w.selected_command().as_deref(), Some(r"C:\Tools\app4.exe /run"), "a double click opened the row and closed it again");
+    // Esc is what closes it
+    w.key(egui::Key::Escape);
+    assert_eq!(w.app.selected, None);
+}
+
+/// The detail takes the bottom of the table when it opens: the row that was
+/// clicked there is still in sight, and the arrows walk the rows without the
+/// table jumping under them.
+#[test]
+fn the_row_being_read_is_in_sight_and_the_table_does_not_jump() {
+    let mut w = Win::on_rows("sight", rows(200));
+    let t = w.app.table;
+    // the last row whole in sight before any detail is open
+    let low = (t.height / t.pitch) as usize - 1;
+    let spot = w.row_spot(low);
+    w.click(spot);
+    w.frames(2);
+    assert_eq!(w.app.selected_at, Some(low));
+    assert!(w.app.table.height < t.height - 150.0, "the detail did not open: {:?}", w.app.table);
+    assert!(w.in_sight(low), "the row clicked is under its own detail: {:?}", w.app.table);
+    // a row in the middle of what is seen: nothing moves
+    let at = w.app.table.offset;
+    let middle = (at / t.pitch) as usize + 3;
+    let spot = w.row_spot(middle);
+    w.click(spot);
+    w.frames(2);
+    assert_eq!((w.app.selected_at, w.app.table.offset), (Some(middle), at), "a click on a row in sight moved the table");
+    // the arrows: each row is in sight, and the table moves a row at a time at most
+    for step in 1..=12 {
+        let before = w.app.table.offset;
+        w.key(egui::Key::ArrowDown);
+        assert_eq!(w.app.selected_at, Some(middle + step));
+        assert!(w.in_sight(middle + step), "row {} is not in sight: {:?}", middle + step, w.app.table);
+        assert!((w.app.table.offset - before).abs() <= t.pitch + 0.5, "the table jumped from {before} to {}", w.app.table.offset);
+    }
+    for _ in 0..30 {
+        w.key(egui::Key::K);
+        assert!(w.in_sight(w.app.selected_at.unwrap()), "{:?}", w.app.table);
+    }
+    assert_eq!(w.app.selected_at, Some(0), "up stops at the first row");
+}
+
+#[test]
+fn where_the_table_goes_to_show_a_row() {
+    use super::views::offset_to_see;
+    // rows of 29, a table of 300 scrolled to 290: rows 10 to 19 are whole in sight
+    assert_eq!(offset_to_see(10, 29.0, 290.0, 300.0), None);
+    assert_eq!(offset_to_see(19, 29.0, 290.0, 300.0), None);
+    // one above: it comes to the second line
+    assert_eq!(offset_to_see(9, 29.0, 290.0, 300.0), Some(8.0 * 29.0));
+    assert_eq!(offset_to_see(0, 29.0, 290.0, 300.0), Some(0.0));
+    // one below: it comes to the line before the last
+    assert_eq!(offset_to_see(20, 29.0, 290.0, 300.0), Some(22.0 * 29.0 - 300.0));
+    // a table not drawn yet
+    assert_eq!(offset_to_see(50, 29.0, 0.0, 0.0), Some(49.0 * 29.0));
+}
+
+/// A filter that hides the row being read does not close it, nor lose the
+/// note being typed for it; the arrows go on from where it would be.
+#[test]
+fn a_filter_that_hides_the_row_being_read_leaves_it_open() {
+    let mut w = Win::on_rows("hidden", rows(40));
+    let spot = w.row_spot(7);
+    w.click(spot);
+    w.app.notes = "half a thought".into();
+    // the search box asks for another row
+    w.app.filter.text = "app20.exe".into();
+    w.app.refilter();
+    w.frames(3);
+    assert_eq!(w.app.shown.len(), 1);
+    assert_eq!((w.selected_command().as_deref(), w.app.selected_at), (Some(r"C:\Tools\app7.exe /run"), None));
+    assert_eq!(w.app.notes, "half a thought");
+    // the arrow goes to the row shown that follows it, and the note typed went to its row
+    w.key(egui::Key::ArrowDown);
+    assert_eq!(w.selected_command().as_deref(), Some(r"C:\Tools\app20.exe /run"));
+    let disk = on_disk(&w.csv());
+    assert_eq!(disk.rows[7].cols[col::NOTES], "half a thought");
+    // Esc closes the row, and only then clears the filter
+    w.key(egui::Key::Escape);
+    assert_eq!((w.app.selected, w.app.filter.text.as_str()), (None, "app20.exe"));
+    w.key(egui::Key::Escape);
+    assert!(w.app.filter.is_empty());
+}
+
+/// What only one host has is what is read first: marking such a row took it
+/// out of the filter by number of hosts, and its detail closed under the hand.
+#[test]
+fn a_row_marked_under_the_filter_by_hosts_stays_shown_and_open() {
+    let mut all = rows(10);
+    // one entry only SRV01 has; the others are on both hosts
+    for (i, r) in all.iter_mut().enumerate() {
+        r.cols[col::COMMAND] = if i == 5 { r"C:\Users\Public\odd.exe".into() } else { r"C:\Tools\agent.exe".into() };
+    }
+    let all: Vec<Row> = all.into_iter().map(|r| Row::from_fields(&r.cols[col::TIME], &r.cols[col::HOST], RUN_KEY, &r.cols[col::COMMAND], "candidate", "20")).collect();
+    let mut w = Win::on_rows("hosts", all);
+    w.app.do_action(Action::Pick(charts::Pick::Hosts(1, 1)), &w.ctx.clone());
+    w.frames(2);
+    assert_eq!(w.app.shown, vec![5]);
+    let spot = w.row_spot(0);
+    w.click(spot);
+    assert_eq!(w.app.selected, Some(5));
+    w.app.do_action(Action::Mark(5, "confirmed".into(), "planted".into()), &w.ctx.clone());
+    w.frames(2);
+    assert_eq!((w.app.shown.clone(), w.app.selected, w.app.selected_at), (vec![5], Some(5), Some(0)), "marking the row took it out of the rows shown");
+    assert_eq!(w.app.timeline.rows[5].on_hosts, 1);
+    assert_eq!(on_disk(&w.csv()).rows[5].cols[col::VERDICT], "confirmed");
+}
+
+/// A note typed in the detail is the row's whatever is done next: the arrows,
+/// another row, Esc. The keys of the window are not keys while it is typed.
+#[test]
+fn a_note_typed_is_kept_when_the_selection_moves() {
+    let mut w = Win::on_rows("note", rows(12));
+    let spot = w.row_spot(3);
+    w.click(spot);
+    let notes = w.app.notes_box.expect("the detail is open, with its box of notes").center();
+    w.click(notes);
+    assert!(w.ctx.text_edit_focused(), "the box of notes did not take the keyboard");
+    w.type_text("njk 1234");
+    assert_eq!(w.app.notes, "njk 1234", "letters that are keys of the window were not typed");
+    assert_eq!(w.app.selected, Some(3));
+    // Esc leaves the box, the row stays open; the arrow then moves on, and the note is in the file
+    w.key(egui::Key::Escape);
+    assert!(!w.ctx.text_edit_focused());
+    assert_eq!(w.app.selected, Some(3), "Esc in the box of notes closed the row");
+    w.key(egui::Key::ArrowDown);
+    assert_eq!(w.app.selected, Some(4));
+    assert_eq!(on_disk(&w.csv()).rows[3].cols[col::NOTES], "njk 1234");
+    assert_eq!(w.app.notes, "");
+    // typed for this one, then the row is closed
+    w.app.notes = "second".into();
+    w.key(egui::Key::Escape);
+    assert_eq!(w.app.selected, None);
+    assert_eq!(on_disk(&w.csv()).rows[4].cols[col::NOTES], "second");
+}
+
+/// A menu that is open has the keys: Esc closes it and nothing else, and the
+/// arrows do not move the selection under it.
+#[test]
+fn esc_closes_the_menu_of_a_row_before_anything_else() {
+    let mut w = Win::on_rows("menu", rows(40));
+    w.app.do_action(Action::Pick(charts::Pick::State(4)), &w.ctx.clone());
+    w.frames(2);
+    assert_eq!(w.app.shown.len(), 8);
+    let spot = w.row_spot(2);
+    w.click(spot);
+    let open = w.app.selected;
+    let spot = w.row_spot(4);
+    w.right_click(spot);
+    assert!(egui::Popup::is_any_open(&w.ctx), "the right click opened no menu");
+    w.key(egui::Key::ArrowDown);
+    assert_eq!(w.app.selected, open, "an arrow moved the selection under the menu");
+    w.key(egui::Key::Escape);
+    assert!(!egui::Popup::is_any_open(&w.ctx));
+    assert_eq!(w.app.selected, open, "Esc closed the row with the menu");
+    assert!(w.app.filter.states[4], "Esc cleared the filter with the menu");
+    // with no menu: the row, then the filter
+    w.key(egui::Key::Escape);
+    assert_eq!(w.app.selected, None);
+    assert!(w.app.filter.states[4]);
+    w.key(egui::Key::Escape);
+    assert!(w.app.filter.is_empty());
+}
+
+#[test]
+fn the_keys_of_the_table() {
+    let mut w = Win::on_rows("keys", rows(200));
+    let at = |w: &Win| w.app.selected_at;
+    // with no row open, down is the first; J and K as the arrows
+    w.key(egui::Key::ArrowDown);
+    assert_eq!(at(&w), Some(0));
+    w.key(egui::Key::J);
+    w.key(egui::Key::J);
+    w.key(egui::Key::K);
+    assert_eq!(at(&w), Some(1));
+    // N: the next row the hunt flagged (every fifth); Shift+N: the one before, round the ends
+    w.key(egui::Key::N);
+    assert_eq!(at(&w), Some(5));
+    w.key(egui::Key::N);
+    assert_eq!(at(&w), Some(10));
+    w.key_with(egui::Modifiers::SHIFT, egui::Key::N);
+    assert_eq!(at(&w), Some(5));
+    w.key_with(egui::Modifiers::SHIFT, egui::Key::N);
+    w.key_with(egui::Modifiers::SHIFT, egui::Key::N);
+    assert_eq!(at(&w), Some(195), "before the first flagged row comes the last");
+    w.key(egui::Key::N);
+    assert_eq!(at(&w), Some(0));
+    // the ends, and a page
+    w.key(egui::Key::End);
+    assert_eq!(at(&w), Some(199));
+    assert!(w.in_sight(199));
+    w.key(egui::Key::Home);
+    assert_eq!(at(&w), Some(0));
+    let page = (w.app.table.height / w.app.table.pitch) as usize - 1;
+    w.key(egui::Key::PageDown);
+    assert_eq!(at(&w), Some(page));
+    assert!(w.in_sight(page));
+    w.key(egui::Key::PageUp);
+    assert_eq!(at(&w), Some(0));
+    // a letter with Ctrl or Alt is somebody else's shortcut
+    for modifiers in [egui::Modifiers::CTRL, egui::Modifiers::ALT, egui::Modifiers::COMMAND] {
+        w.key_with(modifiers, egui::Key::J);
+        w.key_with(modifiers, egui::Key::N);
+        assert_eq!(at(&w), Some(0), "{modifiers:?}");
+    }
+    assert_eq!(w.app.view, View::Timeline);
+}
+
+/// While a run writes the timeline a mark is shown and kept, and put on its
+/// row when the run ends; the row being read is found again in the timeline
+/// the run wrote, with the note being typed for it.
+#[test]
+fn marks_made_during_a_run_are_written_when_it_ends_and_the_row_stays_open() {
+    let mut w = Win::on_case("run", rows(40));
+    let csv = w.csv();
+    let spot = w.row_spot(6);
+    w.click(spot);
+    assert_eq!(w.selected_command().as_deref(), Some(r"C:\Tools\app6.exe /run"));
+    let (run, said) = runner::Run::scripted();
+    w.app.run = Some(run);
+    let ctx = w.ctx.clone();
+    w.app.do_action(Action::Mark(6, "confirmed".into(), "seen in the alert".into()), &ctx);
+    w.app.do_action(Action::Mark(9, "benign".into(), String::new()), &ctx);
+    w.app.do_action(Action::Mark(9, "suspicious".into(), "on second thought".into()), &ctx);
+    w.frames(2);
+    assert_eq!(w.app.owed.len(), 2, "one mark a row: the last said");
+    assert_eq!(w.app.timeline.rows[6].cols[col::VERDICT], "confirmed", "the mark is shown at once");
+    assert!(on_disk(&csv).rows.iter().all(|r| !r.is_marked()), "nothing is written under a run");
+    assert!(w.app.toast.as_ref().is_some_and(|t| t.0.contains("written when the run ends")), "{:?}", w.app.toast);
+    // the run writes the timeline anew: a row before the others, and row 9 is not in it any more
+    let mut fresh = rows(40);
+    fresh.remove(9);
+    fresh.insert(0, Row::from_fields("2026-10-27 01:00:00.000", "WS01", RUN_KEY, r"C:\new.exe", "candidate", "20"));
+    Timeline::from_rows(fresh).save(&csv).unwrap();
+    w.app.notes = "typing this as the run ends".into();
+    w.app.filter.states[4] = true;
+    said.send(runner::Msg::Ended(Some(0))).unwrap();
+    w.frames(3);
+    assert!(!w.app.busy());
+    assert_eq!(w.app.timeline.rows.len(), 40);
+    assert_eq!((w.app.selected, w.selected_command().as_deref()), (Some(7), Some(r"C:\Tools\app6.exe /run")), "the row being read was lost when the run ended");
+    assert_eq!(w.app.notes, "typing this as the run ends");
+    assert!(w.app.filter.states[4], "the filter of the window was lost");
+    let disk = on_disk(&csv);
+    assert_eq!((disk.rows[7].cols[col::VERDICT].as_str(), disk.rows[7].cols[col::NOTES].as_str()), ("confirmed", "seen in the alert"));
+    assert_eq!(disk.rows.iter().filter(|r| r.is_marked()).count(), 1);
+    assert!(w.app.owed.is_empty());
+    let toast = w.app.toast.clone().unwrap().0;
+    assert!(toast.contains("1 mark made meanwhile written"), "{toast}");
+    assert!(toast.contains("ERR_CASE_UI_MARK_ROW_GONE - 8014") && toast.contains(r"C:\Tools\app9.exe"), "{toast}");
+    // the note being typed is the row's when the row is left
+    w.key(egui::Key::Escape);
+    assert_eq!(on_disk(&csv).rows[7].cols[col::NOTES], "typing this as the run ends");
+}
+
+#[test]
+fn what_became_of_the_marks_of_a_run_is_said_with_its_code() {
+    assert_eq!(owed_said(0, &[]), None);
+    assert_eq!(owed_said(2, &[]).as_deref(), Some("2 marks made meanwhile written"));
+    let lost = owed_said(1, &["WS01 · a.exe".to_string()]).unwrap();
+    assert!(lost.starts_with("1 mark made meanwhile written · [ERR_CASE_UI_MARK_ROW_GONE - 8014]"), "{lost}");
+    assert!(lost.contains("1 mark made meanwhile not written, the run no longer has its row: WS01 · a.exe"), "{lost}");
+}
+
+/// A timeline that cannot be read, and a mark that cannot be written, are
+/// said with their codes; the window stays up.
+#[test]
+fn what_cannot_be_read_or_written_is_said_with_its_code() {
+    let dir = scratch("codes");
+    let bad = dir.join("bad.csv");
+    std::fs::write(&bad, "a,b,c\n1,2,3\n").unwrap();
+    let mut w = Win::open(dir.clone(), StartOptions { timelines: vec![bad], view: Some("timeline".into()), ..Default::default() });
+    let toast = w.app.toast.clone().unwrap().0;
+    assert!(toast.contains("[ERR_CASE_UI_TIMELINE - 8012]") && toast.contains("not a faramir timeline"), "{toast}");
+    assert!(w.app.timeline.rows.is_empty() && w.app.loose.is_empty());
+    w.frames(3);
+    drop(w);
+    // a mark whose file cannot be written (its folder is gone)
+    let mut w = Win::on_rows("codes-write", rows(5));
+    let csv = w.csv();
+    std::fs::remove_dir_all(csv.parent().unwrap()).unwrap();
+    w.app.do_action(Action::Mark(2, "benign".into(), String::new()), &w.ctx.clone());
+    w.frames(2);
+    let toast = w.app.toast.clone().unwrap().0;
+    assert!(toast.contains("[ERR_CASE_UI_MARK_WRITE - 8013]"), "{toast}");
+}
+
+/// `--ui-renderer picture`: the window drawn into a PNG with no screen at all.
+#[test]
+fn the_window_is_drawn_into_a_picture_with_no_screen() {
+    let dir = scratch("picture");
+    let csv = dir.join("t.csv");
+    Timeline::from_rows(rows(40)).save(&csv).unwrap();
+    let png = dir.join("shot.png");
+    picture(StartOptions { timelines: vec![csv], view: Some("timeline".into()), select: Some(3), shot: Some(png.clone()), shot_after: Some(0.3), still: true, ..Default::default() }).unwrap();
+    assert_eq!(image::image_dimensions(&png).unwrap(), (1500, 940));
+    // not one flat colour: the bar, the rows and the detail are in it
+    let img = image::open(&png).unwrap().to_rgba8();
+    let first = *img.get_pixel(0, 0);
+    assert!(img.pixels().filter(|p| **p != first).count() > 20_000, "the picture is empty");
+    // with no picture asked for there is nothing to do, and it says so
+    assert!(picture(StartOptions::default()).unwrap_err().contains("--ui-shot"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_error_stays_on_screen_longer_than_a_plain_message() {
+    use super::views::toast_seconds;
+    assert_eq!(toast_seconds("marked benign", theme::ACCENT), 6.0);
+    assert_eq!(toast_seconds("no", theme::EMBER), 14.0);
+    let long = "x".repeat(400);
+    assert!(toast_seconds(&long, theme::ACCENT) > 15.0 && toast_seconds(&long, theme::ACCENT) <= 20.0);
+    assert!(toast_seconds(&long, theme::EMBER) > 20.0 && toast_seconds(&long, theme::EMBER) <= 30.0);
+}

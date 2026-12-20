@@ -510,3 +510,24 @@ fn test_faramir_err_std_error_trait() {
     let err: Box<dyn std::error::Error> = Box::new(FaramirError::OutCsvFlushFailed("flush err".into()));
     assert!(!err.to_string().is_empty());
 }
+
+/// The errors the window says at its bottom: each with its code and its
+/// number, and what it is about in its text.
+#[test]
+fn test_err_case_ui_window() {
+    let cases = [
+        (FaramirError::UiTimelineUnreadable("t.csv: not a faramir timeline".into()), "ERR_CASE_UI_TIMELINE", 8012, "The timeline could not be read: t.csv"),
+        (FaramirError::UiMarkNotWritten("t.csv: Permission denied".into()), "ERR_CASE_UI_MARK_WRITE", 8013, "The mark was not written to the timeline: t.csv"),
+        (FaramirError::UiMarkRowGone("WS01 · a.exe".into()), "ERR_CASE_UI_MARK_ROW_GONE", 8014, "The row is not in the timeline any more: WS01"),
+    ];
+    for (err, code, number, said) in cases {
+        assert_eq!((err.code(), err.error_number()), (code, number));
+        let text = err.to_string();
+        assert!(text.starts_with(&format!("[{code} - {number}] ")) && text.contains(said), "{text}");
+    }
+    // a row that is gone is a warning (nothing was lost but the mark); the other two are errors
+    use faramir::errors::Severity;
+    assert_eq!(FaramirError::UiMarkRowGone(String::new()).severity(), Severity::Warning);
+    assert_eq!(FaramirError::UiMarkNotWritten(String::new()).severity(), Severity::Error);
+    assert_eq!(FaramirError::UiTimelineUnreadable(String::new()).severity(), Severity::Error);
+}

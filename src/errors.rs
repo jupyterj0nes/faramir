@@ -365,6 +365,12 @@ pub enum FaramirError {
     CaseViewNotFound(String),
     /// `--to-agentc00pr`: agentc00pr was not found, or did not take the timeline into its case (8011)
     CaseAgentFailed(String),
+    /// The window: a timeline it was asked to open, or to read again after another program wrote it, cannot be read or is not a faramir timeline (8012)
+    UiTimelineUnreadable(String),
+    /// The window: a mark (verdict, notes) could not be written to the timeline file (8013)
+    UiMarkNotWritten(String),
+    /// The window: the row a mark was for is not in the timeline any more (a run, or another program, wrote it again without it) (8014)
+    UiMarkRowGone(String),
     // ─── 9000..9999: The machine faramir runs on (`--live`) ────────────────
     /// `--live` on a system faramir cannot read while it runs (9001)
     LiveUnsupported(String),
@@ -579,6 +585,9 @@ impl FaramirError {
             Self::CaseMarkInvalid(_) => "ERR_CASE_MARK_INVALID",
             Self::CaseViewNotFound(_) => "ERR_CASE_VIEW_NOT_FOUND",
             Self::CaseAgentFailed(_) => "ERR_CASE_AGENTC00PR",
+            Self::UiTimelineUnreadable(_) => "ERR_CASE_UI_TIMELINE",
+            Self::UiMarkNotWritten(_) => "ERR_CASE_UI_MARK_WRITE",
+            Self::UiMarkRowGone(_) => "ERR_CASE_UI_MARK_ROW_GONE",
             Self::LiveUnsupported(_) => "ERR_LIVE_UNSUPPORTED",
             Self::LiveNotElevated(_) => "ERR_LIVE_NOT_ELEVATED",
             Self::LiveSnapshotFailed(_) => "ERR_LIVE_SNAPSHOT",
@@ -773,6 +782,9 @@ impl FaramirError {
             Self::CaseMarkInvalid(_) => 8009,
             Self::CaseViewNotFound(_) => 8010,
             Self::CaseAgentFailed(_) => 8011,
+            Self::UiTimelineUnreadable(_) => 8012,
+            Self::UiMarkNotWritten(_) => 8013,
+            Self::UiMarkRowGone(_) => 8014,
             Self::LiveUnsupported(_) => 9001,
             Self::LiveNotElevated(_) => 9002,
             Self::LiveSnapshotFailed(_) => 9003,
@@ -798,7 +810,7 @@ impl FaramirError {
     /// Severity of the condition. Everything is an `Error` unless listed here.
     pub fn severity(&self) -> Severity {
         match self {
-            Self::CaseEvidenceMissing(_) | Self::ResourceWait(_) => Severity::Warning,
+            Self::CaseEvidenceMissing(_) | Self::ResourceWait(_) | Self::UiMarkRowGone(_) => Severity::Warning,
             Self::StaleRunsCleaned(_) => Severity::Info,
             Self::HiveDirtyNoLogs(_)
             | Self::TxLogReplayFailed(_)
@@ -1063,6 +1075,9 @@ impl FaramirError {
             | Self::CaseMarkInvalid(s)
             | Self::CaseViewNotFound(s)
             | Self::CaseAgentFailed(s)
+            | Self::UiTimelineUnreadable(s)
+            | Self::UiMarkNotWritten(s)
+            | Self::UiMarkRowGone(s)
             | Self::LiveUnsupported(s)
             | Self::LiveNotElevated(s)
             | Self::LiveSnapshotFailed(s)
@@ -1253,6 +1268,9 @@ impl FaramirError {
             Self::CaseMarkInvalid(e()),
             Self::CaseViewNotFound(e()),
             Self::CaseAgentFailed(e()),
+            Self::UiTimelineUnreadable(e()),
+            Self::UiMarkNotWritten(e()),
+            Self::UiMarkRowGone(e()),
             Self::LiveUnsupported(e()),
             Self::LiveNotElevated(e()),
             Self::LiveSnapshotFailed(e()),
@@ -1449,6 +1467,9 @@ impl fmt::Display for FaramirError {
             Self::CaseMarkInvalid(s) => write!(f, "Not a mark: {}", s),
             Self::CaseViewNotFound(s) => write!(f, "Not a view of the case: {}", s),
             Self::CaseAgentFailed(s) => write!(f, "On to agentc00pr: {}", s),
+            Self::UiTimelineUnreadable(s) => write!(f, "The timeline could not be read: {}", s),
+            Self::UiMarkNotWritten(s) => write!(f, "The mark was not written to the timeline: {}", s),
+            Self::UiMarkRowGone(s) => write!(f, "The row is not in the timeline any more: {}", s),
             Self::LiveUnsupported(s) => write!(f, "This machine cannot be read while it runs: {}", s),
             Self::LiveNotElevated(s) => write!(f, "Administrator rights are needed: {}", s),
             Self::LiveSnapshotFailed(s) => write!(f, "No shadow copy of this machine: {}", s),
