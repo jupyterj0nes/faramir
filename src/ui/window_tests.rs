@@ -703,3 +703,115 @@ fn the_rows_are_counted_by_the_hosts_their_entry_is_on() {
         assert_eq!(slow, fast, "{lo}-{hi}");
     }
 }
+
+/// Rows as evidence leaves them: no date, a command of a hundred thousand
+/// characters, control characters, text from right to left, nothing at all.
+fn odd_rows() -> Vec<Row> {
+    let long = format!("cmd.exe /c {}", "A".repeat(100_000));
+    let mut odd = vec![
+        Row::from_fields("", "WS01", RUN_KEY, "no date at all", "significant", "70"),
+        Row::from_fields("1970-01-01 00:00:00.000", "WS01", SERVICE, "the epoch", "candidate", "20"),
+        Row::from_fields("not a date", "", "", "", "", ""),
+        Row::from_fields("2026-10-28 08:00:00.000", "SRV01", RUN_KEY, &long, "significant", "66"),
+        Row::from_fields("2026-10-28 08:00:01.000", "SRV01", "linux:cron:user_spool", "a\tb\r\nc\u{0}d\u{1b}[31m \u{202e}txt.exe \u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{1f600}", "candidate", "30"),
+        Row::from_fields("9999-12-31 23:59:59.999", "h\u{f6}st", "one:part", "=cmd|' /c calc'!A1", "weird", "abc"),
+        Row::from_fields("2026-10-28 08:00:02.000", "WS01", RUN_KEY, "powershell -enc AAAAAAAAAAAAAAAAAAAAAAAA", "significant", "999"),
+    ];
+    odd.extend(rows(40));
+    odd
+}
+
+/// Every view, at every size, over nothing, over one row and over rows as
+/// evidence leaves them: drawn, walked with the keys, and every dialog opened
+/// is closed by Esc. Nothing here may panic or leave a dialog open.
+#[test]
+fn every_view_is_drawn_over_any_rows_at_any_size_and_esc_closes_every_dialog() {
+    let sets: Vec<(&str, Vec<Row>)> = vec![("smoke_none", Vec::new()), ("smoke_one", rows(1)), ("smoke_odd", odd_rows())];
+    for (name, set) in sets {
+        let n = set.len();
+        for case in [false, true] {
+            let mut w = if case { Win::on_case(&format!("{name}_case"), set.clone()) } else { Win::on_rows(name, set.clone()) };
+            assert_eq!(w.app.timeline.rows.len(), n, "{name}");
+            let ctx = w.ctx.clone();
+            // (a case and loose timelines differ in what is around the views, not in the views: one size for the second)
+            let sizes = if case { vec![vec2(1040.0, 660.0)] } else { vec![vec2(1500.0, 940.0), vec2(520.0, 320.0), vec2(2600.0, 1500.0)] };
+            for size in sizes {
+                w.size = size;
+                for view in [View::Overview, View::Chronicle, View::Explorer, View::Timeline] {
+                    w.app.do_action(Action::Show(view), &ctx);
+                    w.frames(3);
+                    for key in [egui::Key::ArrowDown, egui::Key::J, egui::Key::N, egui::Key::End, egui::Key::PageUp, egui::Key::Home, egui::Key::K, egui::Key::ArrowRight, egui::Key::ArrowLeft, egui::Key::Enter, egui::Key::S, egui::Key::S] {
+                        w.key(key);
+                    }
+                    w.key_with(egui::Modifiers::SHIFT, egui::Key::N);
+                    // the explorer on a host, when there is one
+                    if view == View::Explorer {
+                        if let Some(host) = w.app.timeline.hosts.first().map(|h| h.0.clone()) {
+                            w.app.do_action(Action::OpenHost(Some(host)), &ctx);
+                            w.frames(3);
+                            w.key(egui::Key::ArrowRight);
+                        }
+                    }
+                    // every dialog that asks nothing of the machine: opened, drawn, and closed by Esc
+                    let mut dialogs = vec![Action::OpenAbout, Action::OpenNotes, Action::OpenOptions, Action::OpenRules, Action::Present];
+                    if n > 0 {
+                        dialogs.extend([Action::Score(0), Action::Explain(0), Action::Score(n as u32 - 1), Action::Score(n as u32 + 5)]);
+                    }
+                    for dialog in dialogs {
+                        w.app.do_action(dialog.clone(), &ctx);
+                        w.frames(3);
+                        // (Esc leaves a box being typed in first, then closes what is open)
+                        for _ in 0..3 {
+                            if w.app.modal_open() || w.app.present.is_some() {
+                                w.key(egui::Key::Escape);
+                            }
+                        }
+                        assert!(!w.app.modal_open() && w.app.present.is_none(), "{name} {size:?} {view:?}: {dialog:?} is still open after Esc");
+                    }
+                    w.key(egui::Key::Escape);
+                    w.key(egui::Key::Escape);
+                }
+            }
+            // the rows are all there, and none was written over by the walk but the one marked and unmarked
+            assert_eq!(w.app.timeline.rows.len(), n, "{name}");
+            if n > 0 {
+                assert_eq!(on_disk(&w.csv()).rows.len(), n);
+            }
+        }
+    }
+}
+
+/// A text is cut where a character ends, and a short one is left as it is.
+#[test]
+fn the_start_of_a_text_is_cut_at_a_character() {
+    use super::views::{start_of, FIELD_MOST};
+    assert_eq!(start_of("", 5), "");
+    assert_eq!(start_of("abc", 5), "abc");
+    assert_eq!(start_of("abcdef", 3), "abc");
+    assert_eq!(start_of("añob\u{1f600}c", 3), "año");
+    assert_eq!(start_of("\u{1f600}\u{1f600}\u{1f600}", 2), "\u{1f600}\u{1f600}");
+    assert_eq!(start_of("abc", 0), "");
+    let long = "é".repeat(FIELD_MOST + 10);
+    assert_eq!(start_of(&long, FIELD_MOST).chars().count(), FIELD_MOST);
+}
+
+/// What a command carries encoded is worked out once for the row being read,
+/// not at every frame, and again when another row is read.
+#[test]
+fn the_decoded_command_is_worked_out_once_for_a_row() {
+    let mut set = rows(10);
+    set[2] = Row::from_fields("2026-10-28 08:02:00.000", "WS01", RUN_KEY, "powershell.exe -NoP -enc UwB0AGEAcgB0AC0AUAByAG8AYwBlAHMAcwAgAGMAYQBsAGMALgBlAHgAZQA=", "significant", "66");
+    let mut w = Win::on_rows("decoded_once", set);
+    assert_eq!(w.app.decoded_of, None);
+    w.click(w.row_spot(2));
+    w.frames(2);
+    assert_eq!(w.app.decoded_of.clone().map(|d| (d.0, d.2)), Some((2, "Start-Process calc.exe".to_string())));
+    // (what is kept is what is shown: a frame does not work it out again)
+    w.app.decoded_of.as_mut().unwrap().2 = "kept".into();
+    w.frames(3);
+    assert_eq!(w.app.decoded_of.as_ref().unwrap().2, "kept");
+    w.key(egui::Key::J);
+    assert_eq!(w.app.decoded_of.clone().map(|d| (d.0, d.2)), Some((3, String::new())));
+    w.key(egui::Key::K);
+    assert_eq!(w.app.decoded_of.as_ref().unwrap().2, "Start-Process calc.exe");
+}

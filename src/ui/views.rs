@@ -73,6 +73,21 @@ fn printable(text: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// The start of a text, as many characters as a line of the window can show:
+/// a command of a hundred thousand characters is not laid out whole for a
+/// cell that shows the first two hundred.
+pub(crate) fn start_of(text: &str, most: usize) -> &str {
+    match text.char_indices().nth(most) {
+        Some((at, _)) => &text[..at],
+        None => text,
+    }
+}
+
+/// The most characters of a cell of the table that are laid out.
+const CELL_MOST: usize = 1000;
+/// The most characters of a field of the details that are drawn; the rest is said, and copied whole.
+pub(crate) const FIELD_MOST: usize = 20_000;
+
 /// What the hunt says of a row, explained: the text of the hover of a state, by its name.
 fn state_tip(state: &str) -> &'static str {
     match state {
@@ -1244,7 +1259,7 @@ pub(super) fn overview(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                 clipped(ui, Rect::from_min_max(pos2(x, line.top()), pos2(x + width - 8.0, line.bottom())), pos2(x, mid_y), Align2::LEFT_CENTER, text, if mono { theme::mono(11.5) } else { theme::font(12.5) }, tint(color, appear));
                 x += width;
             }
-            let command = printable(&r.cols[col::COMMAND]);
+            let command = printable(start_of(&r.cols[col::COMMAND], CELL_MOST));
             clipped(ui, Rect::from_min_max(pos2(x, line.top()), line.right_bottom() - vec2(8.0, 0.0)), pos2(x, mid_y), Align2::LEFT_CENTER, &command, theme::mono(11.5), tint(theme::TEXT, appear));
             let clicked = resp.clicked();
             resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("Score {} · {} · {}. Click: open this row.\n\n{}\n\n{}", r.score, r.cols[col::HOST], r.technique, command, r.cols[col::WHY]));
@@ -1495,7 +1510,7 @@ pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                 clipped(ui, mark, mark.center(), Align2::CENTER_CENTER, if v.is_empty() { "note" } else { v }, theme::font(11.0), theme::verdict_color(v));
                 right -= 92.0;
             }
-            clipped(ui, Rect::from_min_max(pos2(x, rect.top()), pos2(right, rect.bottom())), pos2(x, y), Align2::LEFT_CENTER, &printable(&r.cols[col::COMMAND]), theme::mono(11.5), ink);
+            clipped(ui, Rect::from_min_max(pos2(x, rect.top()), pos2(right, rect.bottom())), pos2(x, y), Align2::LEFT_CENTER, &printable(start_of(&r.cols[col::COMMAND], CELL_MOST)), theme::mono(11.5), ink);
             let _ = fixed_w;
             // what the cell under the pointer is, said on hover: one text a row, by where the pointer is
             let resp = match resp.hover_pos() {
@@ -1674,7 +1689,10 @@ fn detail(app: &mut App, ui: &mut Ui, row: u32, actions: &mut Vec<Action>) {
                 ui.spacing_mut().item_spacing.y = 5.0;
                 let on_hosts = if app.timeline.hosts.len() > 1 { format!("this entry is on {} of the {} hosts of the case", r.on_hosts, app.timeline.hosts.len()) } else { String::new() };
                 // (the script the command carries encoded, read out of it: one row a frame, and a command line is short)
-                let decoded = data::decoded(&r.cols[col::COMMAND]).unwrap_or_default();
+                if !app.decoded_of.as_ref().is_some_and(|(of, read, _)| (*of, *read) == (row, app.reloads)) {
+                    app.decoded_of = Some((row, app.reloads, data::decoded(&r.cols[col::COMMAND]).unwrap_or_default()));
+                }
+                let decoded = app.decoded_of.as_ref().map(|d| d.2.clone()).unwrap_or_default();
                 for (name, value, mono) in [
                     ("command", r.cols[col::COMMAND].as_str(), true),
                     ("decoded", decoded.as_str(), true),
@@ -1710,8 +1728,13 @@ fn detail(app: &mut App, ui: &mut Ui, row: u32, actions: &mut Vec<Action>) {
                             }
                         } else {
                             // (a decoded script keeps its lines; nothing else of it that is not text is drawn)
+                            let whole = value;
+                            let value = start_of(whole, FIELD_MOST);
                             let shown = if name == "decoded" { std::borrow::Cow::Owned(value.chars().map(|c| if c.is_control() && c != '\n' { ' ' } else { c }).collect::<String>()) } else { printable(value) };
                             ui.add(egui::Label::new(RichText::new(shown).font(if mono { theme::mono(12.0) } else { theme::font(12.5) }).color(if name == "decoded" { theme::AMBER } else { theme::TEXT })).wrap());
+                            if value.len() < whole.len() {
+                                ui.label(RichText::new(format!("… the first {} characters of {}. \"copy command\" copies it whole, and so does --export from the command line.", thousands(FIELD_MOST as u64), thousands(whole.chars().count() as u64))).font(theme::font(11.5)).color(theme::AMBER)).on_hover_text("A field this long is not drawn whole: the window would crawl. The timeline has all of it.");
+                            }
                         }
                     });
                 }
@@ -1978,7 +2001,7 @@ pub(super) fn score(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action
                 ui.label(RichText::new(theme::state_label(data::state_slot(r.hunt))).font(theme::font(13.0)).color(c).strong()).on_hover_text(state_tip(theme::state_label(data::state_slot(r.hunt))));
             }
         });
-        ui.add(egui::Label::new(RichText::new(format!("{} · {}", r.technique, printable(&r.cols[col::COMMAND]))).font(theme::mono(11.5)).color(theme::DIM)).truncate()).on_hover_text("The row this is about: its technique and its command line.");
+        ui.add(egui::Label::new(RichText::new(format!("{} · {}", r.technique, printable(start_of(&r.cols[col::COMMAND], CELL_MOST)))).font(theme::mono(11.5)).color(theme::DIM)).truncate()).on_hover_text("The row this is about: its technique and its command line.");
 
         section(ui, "RULES THAT FIRED", "The rules of the hunt whose pattern this row matches. The points on the left are what each added to the score; +0 is a rule that fired and did not count.");
         if b.parts.is_empty() {

@@ -419,7 +419,9 @@ pub struct App {
     pub(crate) focus_notes: bool,
     /// Counts the times the timeline was read again under the window: a row
     /// number taken before is of the rows that were.
-    reloads: u64,
+    pub(crate) reloads: u64,
+    /// What the command of the row being read carries encoded, worked out once for the row: (row, timeline read, text).
+    pub(crate) decoded_of: Option<(u32, u64, String)>,
     pub(crate) queued: Vec<Queued>,
     pub(crate) run: Option<runner::Run>,
     pub(crate) live: HashMap<String, Live>,
@@ -567,6 +569,7 @@ impl App {
             was_typing: false,
             focus_notes: false,
             reloads: 0,
+            decoded_of: None,
             queued: Vec::new(),
             run: None,
             live: HashMap::new(),
