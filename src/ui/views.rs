@@ -1280,6 +1280,8 @@ const ROW_H: f32 = 27.0;
 const DETAIL_HEIGHT: f32 = 252.0;
 const DETAIL_LEAST: f32 = 190.0;
 const DETAIL_LEAVES: f32 = 150.0;
+/// The room under the box of notes: its margin, and the row of Save notes and Clear mark.
+const NOTES_BUTTONS: f32 = 50.0;
 
 pub(super) fn timeline(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
     filter_bar(app, ui, actions);
@@ -1603,7 +1605,10 @@ fn detail(app: &mut App, ui: &mut Ui, row: u32, actions: &mut Vec<Action>) {
     // as tall as it was left: its top edge is dragged, and the table keeps at least a few rows
     let most = (ui.available_height() - DETAIL_LEAVES).max(DETAIL_LEAST);
     egui::Panel::bottom("detail").default_size(DETAIL_HEIGHT.min(most)).size_range(DETAIL_LEAST..=most).resizable(true).show_separator_line(false).frame(egui::Frame::new().fill(Color32::TRANSPARENT).inner_margin(egui::Margin { left: 0, right: 4, top: 10, bottom: 0 })).show(ui, |ui| {
+        // (the panel is as tall as it was set, not as its fields happen to be: a panel shrinks to what is in it)
+        ui.set_min_height(ui.available_height());
         let rect = ui.max_rect();
+        app.detail_box = Some(rect);
         fx::halo(ui.painter(), rect, 12, c, if r.hunt.is_flagged() { 0.4 } else { 0.0 });
         fx::card(ui.painter(), rect, tint(theme::CARD, 0.96), tint(c, 0.55));
         // the grip: the panel is made taller or lower by its top edge
@@ -1644,8 +1649,11 @@ fn detail(app: &mut App, ui: &mut Ui, row: u32, actions: &mut Vec<Action>) {
                 ui.style_mut().interaction.selectable_labels = true;
                 ui.spacing_mut().item_spacing.y = 5.0;
                 let on_hosts = if app.timeline.hosts.len() > 1 { format!("this entry is on {} of the {} hosts of the case", r.on_hosts, app.timeline.hosts.len()) } else { String::new() };
+                // (the script the command carries encoded, read out of it: one row a frame, and a command line is short)
+                let decoded = data::decoded(&r.cols[col::COMMAND]).unwrap_or_default();
                 for (name, value, mono) in [
                     ("command", r.cols[col::COMMAND].as_str(), true),
+                    ("decoded", decoded.as_str(), true),
                     ("why", r.cols[col::WHY].as_str(), false),
                     ("hosts", on_hosts.as_str(), false),
                     ("source", r.cols[col::SOURCE].as_str(), true),
@@ -1659,6 +1667,7 @@ fn detail(app: &mut App, ui: &mut Ui, row: u32, actions: &mut Vec<Action>) {
                     }
                     let hint = match name {
                         "command" => "The command line this entry runs.",
+                        "decoded" => "What the command carries encoded, decoded here: the script of PowerShell's -EncodedCommand, the text given to FromBase64String, or what a shell pipes into base64 -d. Worked out when the row is shown; the timeline keeps the command as the evidence has it. From the command line: --why ROW.",
                         "why" => "What the hunt said of this row: each rule that fired and what the statistical test gave. A rule that fired is in amber. \"Why this score?\" shows the points of each.",
                         "source" => "Where the entry was read from: the file, registry key or record that holds it.",
                         "process" => "What the timeline has in its process column for this entry.",
@@ -1676,7 +1685,9 @@ fn detail(app: &mut App, ui: &mut Ui, row: u32, actions: &mut Vec<Action>) {
                                 ui.add(egui::Label::new(RichText::new(format!("•  {}", clause.trim())).font(theme::font(12.5)).color(if rule { theme::AMBER } else { theme::SILVER })).wrap());
                             }
                         } else {
-                            ui.add(egui::Label::new(RichText::new(printable(value)).font(if mono { theme::mono(12.0) } else { theme::font(12.5) }).color(theme::TEXT)).wrap());
+                            // (a decoded script keeps its lines; nothing else of it that is not text is drawn)
+                            let shown = if name == "decoded" { std::borrow::Cow::Owned(value.chars().map(|c| if c.is_control() && c != '\n' { ' ' } else { c }).collect::<String>()) } else { printable(value) };
+                            ui.add(egui::Label::new(RichText::new(shown).font(if mono { theme::mono(12.0) } else { theme::font(12.5) }).color(if name == "decoded" { theme::AMBER } else { theme::TEXT })).wrap());
                         }
                     });
                 }
@@ -1710,7 +1721,10 @@ fn detail(app: &mut App, ui: &mut Ui, row: u32, actions: &mut Vec<Action>) {
             });
             ui.add_space(2.0);
             ui.label(RichText::new("NOTES").font(theme::font(10.5)).color(theme::DIM)).on_hover_text("Your notes on this row. They are saved in the timeline when you press Save notes, or Ctrl+Enter while typing (Cmd+Enter on a Mac). Enter, with the row open, puts the caret here.");
-            let edit = ui.add(egui::TextEdit::multiline(&mut app.notes).desired_rows(4).desired_width(f32::INFINITY).hint_text(RichText::new("What you found. Kept in the timeline, and carried onto the next one written.").color(theme::FAINT)));
+            // the box of notes takes the height the panel has, and leaves room for the buttons under it
+            let line = ui.text_style_height(&egui::TextStyle::Body).max(1.0);
+            let note_rows = (((ui.available_height() - NOTES_BUTTONS) / line).floor() as usize).clamp(2, 14);
+            let edit = ui.add(egui::TextEdit::multiline(&mut app.notes).desired_rows(note_rows).desired_width(f32::INFINITY).hint_text(RichText::new("What you found. Kept in the timeline, and carried onto the next one written.").color(theme::FAINT)));
             app.notes_box = Some(edit.rect);
             if std::mem::take(&mut app.focus_notes) {
                 edit.request_focus();

@@ -161,7 +161,7 @@ impl Win {
         let t = self.app.table;
         let y = t.top + n as f32 * t.pitch - t.offset + t.pitch / 2.0;
         assert!(y > t.top && y < t.top + t.height, "row {n} is not in sight: {t:?}");
-        pos2(t.left + 900.0, y)
+        pos2(t.left + (self.size.x - t.left) * 0.75, y)
     }
 
     /// Whether the row at place `n` among the rows shown is whole inside the table.
@@ -616,4 +616,46 @@ fn a_row_is_marked_and_noted_from_the_keyboard() {
     w.key(egui::Key::J);
     assert_eq!(w.app.selected, Some(2));
     assert_eq!(w.app.notes, "");
+}
+
+/// The panel of the details is as tall as it is set, and what is under the
+/// box of notes (Save notes, Clear mark) is inside it.
+#[test]
+fn the_details_keep_their_height_and_the_buttons_of_the_notes_are_inside() {
+    let mut encoded = rows(30);
+    encoded[0] = Row::from_fields("2026-10-28 08:00:00.000", "WS01", RUN_KEY, "powershell.exe -NoP -enc UwB0AGEAcgB0AC0AUAByAG8AYwBlAHMAcwAgAGMAYQBsAGMALgBlAHgAZQA=", "significant", "66");
+    let mut w = Win::on_rows("detail_height", encoded);
+    for n in [0, 1, 7] {
+        w.click(w.row_spot(n));
+        w.frames(2);
+        let (panel, notes) = (w.app.detail_box.unwrap(), w.app.notes_box.unwrap());
+        assert!(panel.height() >= 230.0, "row {n}: the panel is {} high", panel.height());
+        assert!(notes.bottom() + 30.0 <= panel.bottom(), "row {n}: no room under the notes ({} of {})", notes.bottom(), panel.bottom());
+        assert!(notes.height() >= 60.0, "row {n}: the box of notes is {} high", notes.height());
+    }
+    // the first row carries a script encoded: it is what the details say of it
+    assert_eq!(super::data::decoded(&w.app.timeline.rows[0].cols[col::COMMAND]).as_deref(), Some("Start-Process calc.exe"));
+}
+
+/// At the smallest size the window takes, a row that is open leaves rows of
+/// the table in sight, its details are whole inside the window, and the row
+/// is among the rows in sight.
+#[test]
+fn the_smallest_window_still_shows_the_table_and_the_details() {
+    let mut w = Win::on_rows("small", rows(120));
+    w.size = vec2(1040.0, 660.0);
+    w.frames(3);
+    w.click(w.row_spot(2));
+    w.frames(3);
+    assert_eq!(w.app.selected_at, Some(2), "{:?} {:?}", w.row_spot(2), w.app.table);
+    for _ in 0..40 {
+        w.key(egui::Key::J);
+    }
+    let (panel, notes, table) = (w.app.detail_box.unwrap(), w.app.notes_box.unwrap(), w.app.table);
+    assert!(panel.bottom() <= 660.0 && panel.right() <= 1040.0 && panel.left() >= 0.0, "{panel:?}");
+    assert!(notes.right() <= panel.right() && notes.left() > panel.left() + 300.0, "the notes are over the fields: {notes:?} in {panel:?}");
+    assert!(notes.bottom() + 30.0 <= panel.bottom(), "no room under the notes: {notes:?} in {panel:?}");
+    assert!(table.height >= 3.0 * table.pitch, "the table shows {} rows", table.height / table.pitch);
+    assert_eq!(w.app.selected_at, Some(42));
+    assert!(w.in_sight(42));
 }

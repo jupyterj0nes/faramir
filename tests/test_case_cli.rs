@@ -355,6 +355,29 @@ fn a_timeline_the_window_cannot_open_is_said_before_any_window() {
     assert!(err.contains("ERR_CASE_UI_TIMELINE") && err.contains("the file is empty"), "{err}");
 }
 
+/// `--why` says what a command carries encoded, as the details of the row do in the window.
+#[test]
+fn why_says_what_a_command_carries_encoded() {
+    let d = TempDir::new("case_why_decoded");
+    // "Start-Process calc.exe", as PowerShell encodes it
+    let enc = "UwB0AGEAcgB0AC0AUAByAG8AYwBlAHMAcwAgAGMAYQBsAGMALgBlAHgAZQA=";
+    let a = host(&d, "WS01", &format!("powershell.exe -NoP -W Hidden -enc {enc}"));
+    let case = s(&d.join("lab.faramir"));
+    let (code, out, err) = run(&["--case", &case, "-d", &s(&a)]);
+    assert_eq!(code, 0, "{out}{err}");
+    let table = rows(&d.join("lab.csv"));
+    let at = table.iter().position(|r| r[12].contains(enc)).unwrap_or_else(|| panic!("no row with the command: {table:?}")) + 1;
+    let (code, why, err) = run(&["--case", &case, "--why", &at.to_string()]);
+    assert_eq!(code, 0, "{err}");
+    assert!(why.contains(&format!("-enc {enc}\ndecoded:\n  Start-Process calc.exe\n")), "{why}");
+    // a row whose command carries nothing encoded has no such line
+    let plain = table.iter().position(|r| r[12].contains("svc.exe")).unwrap() + 1;
+    let (_, why, _) = run(&["--case", &case, "--why", &plain.to_string()]);
+    assert!(!why.contains("decoded:"), "{why}");
+    let (_, help, _) = run(&["--help"]);
+    assert!(help.contains("under `decoded:` what the command carries encoded"), "--help does not say what --why decodes");
+}
+
 /// A timeline with lines that are not whole is read from the command line all
 /// the same, and said on stderr with its code; the table is not touched by it.
 #[test]

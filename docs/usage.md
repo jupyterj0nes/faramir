@@ -28,7 +28,7 @@ faramir [OPTIONS] [ACTION]
 | `--no-hunt` | Leave `hunt`, `hunt_score` and `hunt_why` empty. |
 | `--rule <ID=SETTING>` | Tell the hunt about one rule: `H1002=off` (not run: no clause, no points, no state), `H1027=high`, `=medium`, `=low` (the state that level gives), `=default` (back to the catalogue), `none` (every setting forgotten). Repeatable. With `--case` the settings are kept with the case and the hunt runs again over its rows. The points of a rule cannot be set: they are measured. See [Why a row has its score](#why-a-row-has-its-score). |
 | `--rules` | List the rules and exit: id, level, what it is set to (with `--case`, what the case keeps), its points on Windows and on Linux, ATT&CK technique, title. |
-| `--why <ROW>` | With `--case`: why that row of the timeline has its `hunt_score`, and exit. Each rule that fired with the points it added, the rules that count once, what the statistical test gave, how the score comes out. |
+| `--why <ROW>` | With `--case`: why that row of the timeline has its `hunt_score`, and exit. Each rule that fired with the points it added, the rules that count once, what the statistical test gave, how the score comes out. Before them the row itself, and under `decoded:` what its command carries encoded when it does (PowerShell's `-EncodedCommand`, `FromBase64String`, `base64 -d`). |
 | `--rows` | With `--case`: the rows of its timeline as a table, and exit. `ROW` is the number `--why`, `--mark` and `--live-remove` take. Narrowed by `--filter`, `--search`, `--view`; `--by-score` orders them. See [Working a case from the command line](#working-a-case-from-the-command-line). |
 | `--export <CSV>` | With `--case`: the rows shown, written as a timeline (the same 19 columns), and exit. |
 | `--summary` | With `--case`: the figures of the case and exit: by what the hunt said, by host, technique, state, user, score and day. |
@@ -234,6 +234,7 @@ Everything the window does with a case that was read, the command line does too,
 | Notes | `--notes`, `--set-notes TEXT` |
 | Overview, Chronicle, Explorer | `--summary` |
 | Why this score? | `--why ROW` |
+| The `decoded` field of the details of a row | `--why ROW` (under `decoded:`) |
 | explain | `--explain TECHNIQUE` |
 | Options of the case, Edit the rules… | `--baseline`, `--alpha`, `--known-good`, `--carve`, `--no-hunt`, `--rule`, `--rules` |
 | Add files, Add a folder, read again, take a piece out | `-f`, `-d`, `--reanalyse`, `--remove` |

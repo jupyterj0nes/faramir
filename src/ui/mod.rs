@@ -470,6 +470,8 @@ pub struct App {
     pub(crate) table: TableSeen,
     /// Where the box of the notes of the row was drawn in the last frame, when its detail is open.
     pub(crate) notes_box: Option<egui::Rect>,
+    /// Where the panel of the details of the row was drawn in the last frame.
+    pub(crate) detail_box: Option<egui::Rect>,
     /// The rows of the table by score, highest first, not by time.
     pub(crate) by_score: bool,
     /// The mark of the tool, as a texture.
@@ -597,6 +599,7 @@ impl App {
             scroll_to: None,
             table: TableSeen::default(),
             notes_box: None,
+            detail_box: None,
             by_score: start.flagged,
             logo: logo::texture(ctx),
             about_open: start.about,

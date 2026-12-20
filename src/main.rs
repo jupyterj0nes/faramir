@@ -296,7 +296,7 @@ struct Args {
     #[arg(long = "rules", conflicts_with_all = ASK_APART)]
     rules: bool,
 
-    /// Why a row has its hunt_score, and exit: ROW is the number of the row in the timeline of the case (1 is the first row under the header). Each rule that fired with the points it added, the rules that count once because they read the same fact, what the statistical test gave, and how the score comes out of the two (the larger, never the sum). Nothing is read or hunted again: it is worked out from the hunt columns of the row
+    /// Why a row has its hunt_score, and exit: ROW is the number of the row in the timeline of the case (1 is the first row under the header). First the row: its time, host, artifact and command, and under `decoded:` what the command carries encoded when it does (the script of PowerShell's -EncodedCommand, the text given to FromBase64String, what a shell pipes into `base64 -d`), as the window shows it in the details of the row. Then each rule that fired with the points it added, the rules that count once because they read the same fact, what the statistical test gave, and how the score comes out of the two (the larger, never the sum). Nothing is read or hunted again: it is worked out from the hunt columns of the row
     #[arg(long = "why", value_name = "ROW", requires = "case", conflicts_with_all = ASK_APART.iter().copied().chain(["rule", "rules"]))]
     why: Option<usize>,
 
@@ -692,7 +692,12 @@ fn why_row(case: &Path, number: usize) -> Result<String, faramir::errors::Farami
     let breakdown = faramir::hunt::explain::breakdown(field(col::ARTIFACT), field(col::HUNT), field(col::SCORE), field(col::WHY));
     // (the command is what the evidence says: it is printed without its control characters)
     let command: String = field(col::COMMAND).chars().filter(|c| !c.is_control()).collect();
-    Ok(format!("Row {number} · {} · {} · {}\n{}\n\n{}", field(col::TIME), field(col::HOST), field(col::ARTIFACT), command, breakdown.text(field(col::ARTIFACT))))
+    // (what the command carries encoded, as the window shows it under the command of the row)
+    let decoded = match faramir::rows::decoded(field(col::COMMAND)) {
+        Some(text) => format!("\ndecoded:\n{}", text.lines().map(|l| format!("  {}", l.chars().filter(|c| !c.is_control()).collect::<String>())).collect::<Vec<_>>().join("\n")),
+        None => String::new(),
+    };
+    Ok(format!("Row {number} · {} · {} · {}\n{}{decoded}\n\n{}", field(col::TIME), field(col::HOST), field(col::ARTIFACT), command, breakdown.text(field(col::ARTIFACT))))
 }
 
 /// `--live-remove ROW`: the plan of the removal, and with `--yes` the removal.
