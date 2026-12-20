@@ -202,7 +202,7 @@ pub fn views_to_write(views: &[SavedView], unread: &[serde_json::Value]) -> serd
 /// the case is in it) and changes it. The `saved` list of the `views` key is
 /// written; whatever else that key holds, and a view this faramir cannot
 /// read, stay as they are.
-pub fn views_edit<'a>(edit: impl Fn(&mut Vec<SavedView>) + 'a) -> Change<'a> {
+pub fn views_edit<'a>(edit: impl Fn(&mut Vec<SavedView>) + Send + 'a) -> Change<'a> {
     Change::Edit(
         KEY_VIEWS,
         Box::new(move |now| {

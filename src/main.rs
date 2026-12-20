@@ -395,7 +395,7 @@ struct Args {
     #[arg(long = "timeline", value_name = "CSV", group = "subject", conflicts_with_all = WORK_APART, help_heading = "Cases")]
     timeline: Option<PathBuf>,
 
-    /// Where faramir keeps what it remembers of the case (--case) or of the timeline (--timeline), and what is in it, and exit. First the file and why that one: `BASE.faramir` next to the timeline when no folder above it holds a `case.json`; the `case.agentc00pr` of the agentc00pr case when one does (with the entry of the timeline in it); a case that was run with --case is always its own `<CASE>.faramir`, because it holds the rows of its evidence. Then one line for each part kept, with what it is: `settings`, `evidence` (with its size), `last_run`, `views`, `notes`, `window` (how the window was left), `marks_left` (verdicts and notes of rows a later run no longer has), `agentc00pr`, and any part another version wrote. Nothing is written. Example: `faramir --case lab --state`
+    /// Where faramir keeps what it remembers of the case (--case) or of the timeline (--timeline), and what is in it, and exit. First the file and why that one: `BASE.faramir` next to the timeline when no folder above it holds a `case.json`; the `case.agentc00pr` of the agentc00pr case when one does (with the entry of the timeline in it); for a case of faramir inside an agentc00pr case, also the file of the rows of its evidence in the `cache/faramir` folder of that case (the rows are megabytes: they are kept out of the file every tool rewrites, and read again from the evidence when that folder is deleted). Then one line for each part kept, with what it is: `settings`, `evidence` (with its size), `last_run`, `views`, `notes`, `window` (how the window was left), `marks_left` (verdicts and notes of rows a later run no longer has), `agentc00pr`, and any part another version wrote. Nothing is written. Example: `faramir --case lab --state`
     #[arg(long = "state", requires = "subject", conflicts_with_all = WORK_APART, help_heading = "Cases")]
     state: bool,
 
@@ -1898,29 +1898,8 @@ fn run_case(mut args: Args, alpha_given: bool, carve_given: bool) -> Result<()> 
         diagnostics: run_diagnostics.iter().map(faramir::case::Diagnostic::of).collect(),
         ..Default::default()
     });
-    // A case made of a timeline that is inside an agentc00pr case, of which things
-    // were kept in the file of that case (views, notes): they go with the case, into
-    // its own file, and leave the file of the agentc00pr case.
-    let mut taken_from = None;
-    if new {
-        if let Ok(kept) = faramir::statefile::Store::of_timeline(&timeline) {
-            if let (true, Ok(Some(loaded))) = (kept.shared.is_some(), kept.read()) {
-                if let (faramir::statefile::Place::Shared, Ok(serde_json::Value::Object(keys))) = (loaded.place, serde_json::from_str(&loaded.text)) {
-                    for (key, value) in keys {
-                        if !faramir::case::OWN_KEYS.contains(&key.as_str()) {
-                            case.other.entry(key).or_insert(value);
-                        }
-                    }
-                    taken_from = Some(kept);
-                }
-            }
-        }
-    }
     if let Err(e) = case.save(&case_path) {
         case_fatal(json, e);
-    }
-    if let Some(Err(e)) = taken_from.map(|kept| kept.clear()) {
-        eprintln!("{e}");
     }
     // marks of rows the case no longer has: said, and kept in the case until a run has the row again
     marks_left_kept(faramir::case::Kept::Case(&case_path), &left_before, &left);

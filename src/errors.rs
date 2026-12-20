@@ -391,6 +391,10 @@ pub enum FaramirError {
     UiRestartFailed(String),
     /// The window: a timeline that needs more memory than the machine has free is not opened whole (8024)
     UiTimelineMemory(String),
+    /// The rows of the evidence of a case kept in an agentc00pr case are not in its `cache` folder, or are of another writing: the pieces are read again by the next run (8025)
+    CaseRowsGone(String),
+    /// The folder of the file faramir keeps its part in gives no file locks (a network share): the writing is made and read back, but two programs saving in the same instant could lose a change (8026)
+    CaseStateNoLock(String),
     // ─── 9000..9999: The machine faramir runs on (`--live`) ────────────────
     /// `--live` on a system faramir cannot read while it runs (9001)
     LiveUnsupported(String),
@@ -618,6 +622,8 @@ impl FaramirError {
             Self::CaseStateOtherTimeline(_) => "ERR_CASE_STATE_OTHER_TIMELINE",
             Self::UiRestartFailed(_) => "ERR_CASE_UI_RESTART",
             Self::UiTimelineMemory(_) => "ERR_CASE_UI_TIMELINE_MEMORY",
+            Self::CaseRowsGone(_) => "ERR_CASE_ROWS_GONE",
+            Self::CaseStateNoLock(_) => "ERR_CASE_STATE_NO_LOCK",
             Self::LiveUnsupported(_) => "ERR_LIVE_UNSUPPORTED",
             Self::LiveNotElevated(_) => "ERR_LIVE_NOT_ELEVATED",
             Self::LiveSnapshotFailed(_) => "ERR_LIVE_SNAPSHOT",
@@ -825,6 +831,8 @@ impl FaramirError {
             Self::CaseStateOtherTimeline(_) => 8022,
             Self::UiRestartFailed(_) => 8023,
             Self::UiTimelineMemory(_) => 8024,
+            Self::CaseRowsGone(_) => 8025,
+            Self::CaseStateNoLock(_) => 8026,
             Self::LiveUnsupported(_) => 9001,
             Self::LiveNotElevated(_) => 9002,
             Self::LiveSnapshotFailed(_) => 9003,
@@ -850,7 +858,7 @@ impl FaramirError {
     /// Severity of the condition. Everything is an `Error` unless listed here.
     pub fn severity(&self) -> Severity {
         match self {
-            Self::CaseEvidenceMissing(_) | Self::ResourceWait(_) | Self::UiMarkRowGone(_) | Self::UiEventNotFound(_) | Self::CaseTimelineRowsOdd(_) | Self::CaseStateAdopt(_) | Self::CaseStateOtherTimeline(_) => Severity::Warning,
+            Self::CaseEvidenceMissing(_) | Self::ResourceWait(_) | Self::UiMarkRowGone(_) | Self::UiEventNotFound(_) | Self::CaseTimelineRowsOdd(_) | Self::CaseStateAdopt(_) | Self::CaseStateOtherTimeline(_) | Self::CaseRowsGone(_) | Self::CaseStateNoLock(_) => Severity::Warning,
             Self::StaleRunsCleaned(_) => Severity::Info,
             Self::HiveDirtyNoLogs(_)
             | Self::TxLogReplayFailed(_)
@@ -1128,6 +1136,8 @@ impl FaramirError {
             | Self::CaseStateOtherTimeline(s)
             | Self::UiRestartFailed(s)
             | Self::UiTimelineMemory(s)
+            | Self::CaseRowsGone(s)
+            | Self::CaseStateNoLock(s)
             | Self::LiveUnsupported(s)
             | Self::LiveNotElevated(s)
             | Self::LiveSnapshotFailed(s)
@@ -1331,6 +1341,8 @@ impl FaramirError {
             Self::CaseStateOtherTimeline(e()),
             Self::UiRestartFailed(e()),
             Self::UiTimelineMemory(e()),
+            Self::CaseRowsGone(e()),
+            Self::CaseStateNoLock(e()),
             Self::LiveUnsupported(e()),
             Self::LiveNotElevated(e()),
             Self::LiveSnapshotFailed(e()),
@@ -1540,6 +1552,8 @@ impl fmt::Display for FaramirError {
             Self::CaseStateOtherTimeline(s) => write!(f, "The file keeps another timeline: {}", s),
             Self::UiRestartFailed(s) => write!(f, "The window could not be started again drawn by the CPU: {}", s),
             Self::UiTimelineMemory(s) => write!(f, "The timeline does not fit in the memory that is free: {}", s),
+            Self::CaseRowsGone(s) => write!(f, "The rows of the evidence of the case are gone from its cache: {}", s),
+            Self::CaseStateNoLock(s) => write!(f, "This folder gives no file locks: {}", s),
             Self::LiveUnsupported(s) => write!(f, "This machine cannot be read while it runs: {}", s),
             Self::LiveNotElevated(s) => write!(f, "Administrator rights are needed: {}", s),
             Self::LiveSnapshotFailed(s) => write!(f, "No shadow copy of this machine: {}", s),

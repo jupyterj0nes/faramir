@@ -278,34 +278,66 @@ fn what_was_next_to_a_timeline_of_a_case_is_taken_into_the_file_of_the_case() {
     assert_eq!(json_of(&legacy), serde_json::json!({"agentc00pr_file": 1, "timeline": "WS01.faramir.csv", "masstin": {"n": 1}}));
 }
 
-/// A case of faramir (`--case`) holds the rows of its evidence: it is its own
-/// file also inside an agentc00pr case, so that the file every tool of the
-/// case rewrites stays small. What was kept of its timeline before it was a
-/// case goes with it.
+/// A case of faramir (`--case`) made inside an agentc00pr case is kept in
+/// the file of that case too, and next to its timeline there is the CSV
+/// alone. The rows of its evidence do not go in that file: they are in the
+/// `cache` folder of the case, and when that folder is deleted the pieces
+/// are read again by the next run.
 #[test]
-fn a_case_of_faramir_inside_an_agentc00pr_case_keeps_its_rows_in_its_own_file() {
+fn a_case_of_faramir_inside_an_agentc00pr_case_keeps_its_rows_in_the_cache_of_the_case() {
     let d = TempDir::new("state_case_agent");
     let (case, dir, csv) = agent_case(&d);
     let t = s(&csv);
+    let file = case.join("case.agentc00pr");
     assert_eq!(run(&["--timeline", &t, "--set-notes", "kept of the timeline"]).0, 0);
-    assert_eq!(files(&case), ["case.agentc00pr", "case.json"]);
-    // the analyst makes a case of faramir of it, by name
+    // the analyst makes a case of faramir of it, by name: what was kept of the timeline is the case's
     let b = host(&d, "WS02", r"C:\Users\Public\b.exe");
     let named = s(&dir.join("WS01"));
     let (code, out, err) = run(&["--case", &named, "-o", &t, "-d", &s(&b), "--silent"]);
     assert_eq!(code, 0, "{out} {err}");
-    assert_eq!(files(&dir), ["WS01.faramir", "WS01.faramir.csv"]);
-    let own = json_of(&dir.join("WS01.faramir"));
-    assert_eq!((own["evidence"].as_array().map(|e| e.len()), own["notes"].as_str()), (Some(1), Some("kept of the timeline")));
-    // nothing of it is left in the file of the agentc00pr case, and nothing goes there from now on
-    let whole = json_of(&case.join("case.agentc00pr"));
-    assert!(whole["timelines"].get(KEY).is_none(), "{whole}");
+    assert_eq!(files(&dir), ["WS01.faramir.csv"], "a case file was made next to the timeline of an agentc00pr case");
+    assert_eq!(files(&case), ["case.agentc00pr", "case.json"]);
+    let rows_file = case.join("cache").join("faramir").join("processed_WS01_faramir_WS01.faramir.csv.rows.json");
+    assert!(rows_file.is_file());
+    let mine = json_of(&file)["timelines"][KEY]["faramir"].clone();
+    assert_eq!((mine["notes"].as_str(), mine["case_file"].as_str()), (Some("kept of the timeline"), Some("processed/WS01/faramir/WS01.faramir")));
+    assert_eq!(mine["evidence"].as_array().map(|e| e.len()), Some(1));
+    assert_eq!(mine["evidence"][0]["rows"], serde_json::json!([]), "the rows of the evidence are in the file every tool rewrites");
+    let rows = mine["evidence_rows"]["rows"].as_u64().unwrap();
+    assert!(rows > 0 && mine["evidence"][0]["rows_kept"].as_u64() == Some(rows), "{mine}");
+    // the case works as any other, by its name, and nothing is made next to the timeline
+    let (code, out, _) = run(&["--case", &named, "--summary"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("WS02"), "{out}");
+    assert_eq!(run(&["--case", &named, "--notes"]).1, "kept of the timeline\n");
+    assert_eq!(run(&["--case", &named, "--mark", "1", "--verdict", "benign"]).0, 0);
     assert_eq!(run(&["--case", &named, "--save-view", "all"]).0, 0);
-    assert_eq!(run(&["--timeline", &t, "--set-notes", "through the timeline"]).0, 0);
-    assert_eq!(json_of(&dir.join("WS01.faramir"))["notes"], "through the timeline");
-    assert_eq!(json_of(&case.join("case.agentc00pr")), whole);
     let (_, out, _) = run(&["--case", &named, "--state"]);
-    assert!(out.contains("a case of faramir that was run") && out.contains("evidence"), "{out}");
+    assert!(out.contains("inside the agentc00pr case") && out.contains("the rows of the evidence:") && out.contains("where the rows of the evidence are (not in this file)"), "{out}");
+    // hunted again with nothing read: the same timeline, from the rows of the cache
+    let before = std::fs::read_to_string(&csv).unwrap();
+    let (code, out, err) = run(&["--case", &named, "--progress-json"]);
+    assert_eq!(code, 0, "{out} {err}");
+    assert!(!out.contains("\"target_start\""), "a piece was read again: {out}");
+    assert_eq!(std::fs::read_to_string(&csv).unwrap(), before);
+    assert_eq!(files(&dir), ["WS01.faramir.csv"]);
+
+    // the cache of the case deleted: said, the timeline untouched, and the next run reads the piece again
+    std::fs::remove_dir_all(case.join("cache")).unwrap();
+    let (code, _, err) = run(&["--case", &named, "--notes"]);
+    assert_eq!(code, 0, "{err}");
+    let (code, out, err) = run(&["--case", &named, "--progress-json"]);
+    assert_eq!(code, 0, "{out} {err}");
+    assert!(err.contains("ERR_CASE_ROWS_GONE") && err.contains("8025"), "{err}");
+    assert!(out.contains("\"target_start\""), "the piece was not read again: {out}");
+    assert_eq!(std::fs::read_to_string(&csv).unwrap(), before, "the timeline changed");
+    assert!(rows_file.is_file(), "the rows were not kept again");
+    assert_eq!(json_of(&file)["timelines"][KEY]["faramir"]["notes"], "kept of the timeline");
+
+    // the size of what faramir keeps in the file of the case: no row in it
+    let object = json_of(&file)["timelines"][KEY]["faramir"].to_string();
+    assert!(object.len() < 8 * 1024, "{} bytes", object.len());
+    assert_eq!(std::fs::read_to_string(case.join("case.json")).unwrap(), r#"{"name": "lab"}"#);
 }
 
 /// The doubled name an older version gave the file of `X.faramir.csv`

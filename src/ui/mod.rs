@@ -16,6 +16,7 @@ pub mod rites;
 pub mod runner;
 pub mod theme;
 mod views;
+mod writer;
 #[cfg(test)]
 mod window_tests;
 
@@ -515,6 +516,8 @@ pub struct App {
     pub(crate) notes_open: bool,
     /// How the window was when the case was opened: written back only when it changed.
     left_as: Option<serde_json::Value>,
+    /// The one thread that writes what the window keeps.
+    writer: writer::Writer,
     /// The agentc00pr case timelines opened without a case were taken to, as the file next to the first of them says.
     pub(crate) loose_link: Option<serde_json::Value>,
     /// The command line asked for a view: the one the case was left in is not put back.
@@ -632,6 +635,10 @@ impl App {
             case_notes_edit: String::new(),
             notes_open: start.notes,
             left_as: None,
+            writer: {
+                let wake = ctx.clone();
+                writer::Writer::start(move || wake.request_repaint())
+            },
             loose_link: None,
             asked_view: start.view.is_some() || start.host.is_some() || start.flagged || start.filter.is_some() || start.search.is_some() || start.select.is_some() || named,
             shot: start.shot,
@@ -775,6 +782,7 @@ impl App {
             }
         }
         self.remember_with(notes);
+        self.kept_now();
     }
 
     /// Whether the box of the notes of the case holds a text that is not the one saved.
@@ -845,7 +853,7 @@ impl App {
         if changes.is_empty() {
             return;
         }
-        if self.keep(&changes) {
+        if self.keep(changes) {
             self.left_as = Some(now);
             if let Some(text) = notes {
                 self.case_notes = text;
@@ -878,51 +886,63 @@ impl App {
         self.left_as = left.map(|w| serde_json::json!({ "filter": w.get("filter").and_then(|f| serde_json::from_value::<Filter>(f.clone()).ok()).unwrap_or_default(), "by_score": w.get("by_score").and_then(|b| b.as_bool()).unwrap_or(false), "view": View::named(w.get("view").and_then(|v| v.as_str()).unwrap_or("")).name() }));
     }
 
-    /// Keeps keys in the case, or in the file next to the first timeline
-    /// opened without one: one writing for all of them, which reads the file
-    /// again and leaves every other key as it is (so it is safe while a run
-    /// goes on: the run writes its own keys the same way).
-    fn keep(&mut self, changes: &[Change]) -> bool {
+    /// Keeps keys in the case, or in the file of the first timeline opened
+    /// without one. The window does not wait for the disk: what it shows is
+    /// changed at once, and the writing is handed to the one thread that
+    /// writes ([`writer::Writer`]), which makes one writing of all that is
+    /// asked within a third of a second. Each writing reads the file again
+    /// and leaves every other key as it is, so it is safe while a run goes
+    /// on. What cannot be written is said in the window when it is known.
+    fn keep(&mut self, changes: Vec<Change<'static>>) -> bool {
         if !self.keeps() {
             return false;
         }
-        let (case, loose) = (self.case_path.clone(), self.loose.first().cloned());
-        let kept = match (&case, &loose) {
-            (Some(p), _) => Kept::Case(p),
-            (None, Some(t)) => Kept::Timeline(t),
+        let whose = match (&self.case_path, self.loose.first()) {
+            (Some(p), _) => writer::Whose::Case(p.clone()),
+            (None, Some(t)) => writer::Whose::Timeline(t.clone()),
             _ => return false,
         };
-        match crate::case::keep(kept, changes) {
-            Ok(_) => {
-                if let Some(c) = self.case.as_mut() {
-                    for change in changes {
-                        match change {
-                            Change::Set(key, value) if value.is_null() => {
-                                c.other.remove(*key);
-                            }
-                            Change::Set(key, value) => {
-                                c.other.insert(key.to_string(), value.clone());
-                            }
-                            Change::Fields(key, fields) => {
-                                let mut inner = c.other.get(*key).and_then(|v| v.as_object()).cloned().unwrap_or_default();
-                                for (field, value) in fields {
-                                    inner.insert(field.to_string(), value.clone());
-                                }
-                                c.other.insert(key.to_string(), serde_json::Value::Object(inner));
-                            }
-                            Change::Edit(key, edit) => {
-                                let now = edit(c.other.get(*key).cloned());
-                                c.other.insert(key.to_string(), now);
-                            }
+        if let Some(c) = self.case.as_mut() {
+            for change in &changes {
+                match change {
+                    Change::Set(key, value) if value.is_null() => {
+                        c.other.remove(*key);
+                    }
+                    Change::Set(key, value) => {
+                        c.other.insert(key.to_string(), value.clone());
+                    }
+                    Change::Fields(key, fields) => {
+                        let mut inner = c.other.get(*key).and_then(|v| v.as_object()).cloned().unwrap_or_default();
+                        for (field, value) in fields {
+                            inner.insert(field.to_string(), value.clone());
                         }
+                        c.other.insert(key.to_string(), serde_json::Value::Object(inner));
+                    }
+                    Change::Edit(key, edit) => {
+                        let now = edit(c.other.get(*key).cloned());
+                        c.other.insert(key.to_string(), now);
                     }
                 }
-                true
             }
-            Err(e) => {
-                self.say(e.to_string(), theme::EMBER);
-                false
+        }
+        self.writer.keep(whose, changes);
+        // (a test looks at the file right after: there the writing is waited for)
+        if cfg!(test) {
+            self.writer.flush();
+            if let Some(e) = self.writer.said() {
+                self.say(e, theme::EMBER);
+                return false;
             }
+        }
+        true
+    }
+
+    /// Everything the window has asked to keep is on the disk when this
+    /// comes back: the window closes, or another case is opened.
+    pub(crate) fn kept_now(&mut self) {
+        self.writer.flush();
+        if let Some(e) = self.writer.said() {
+            self.say(e, theme::EMBER);
         }
     }
 
@@ -1778,6 +1798,7 @@ impl App {
                 }
                 if let Some(p) = rfd::FileDialog::new().set_title("Open a case").add_filter("faramir case", &[crate::case::CASE_EXTENSION]).pick_file() {
                     self.remember();
+                    self.kept_now();
                     self.asked_view = false;
                     self.open_case(&p);
                 }
@@ -1995,7 +2016,7 @@ impl App {
                 let view = SavedView { name: name.clone(), filter: self.filter.clone(), by_score: self.by_score, ..Default::default() };
                 views.push(view.clone());
                 // (on the list as the file has it now: a view kept meanwhile by a command or another window stays)
-                let kept = self.keep(&[crate::casework::views_edit(|all| {
+                let kept = self.keep(vec![crate::casework::views_edit(move |all| {
                     all.retain(|v| v.name != view.name);
                     all.push(view.clone());
                 })]);
@@ -2008,7 +2029,8 @@ impl App {
             Action::DeleteView(name) => {
                 let mut views = self.views.clone();
                 views.retain(|v| v.name != name);
-                if self.keep(&[crate::casework::views_edit(|all| all.retain(|v| v.name != name))]) {
+                let gone = name.clone();
+                if self.keep(vec![crate::casework::views_edit(move |all| all.retain(|v| v.name != gone))]) {
                     self.views = views;
                 }
             }
@@ -2022,7 +2044,7 @@ impl App {
             Action::SaveNotes => {
                 let text = self.case_notes_edit.trim_end().to_string();
                 let value = if text.is_empty() { serde_json::Value::Null } else { serde_json::Value::String(text.clone()) };
-                if self.keep(&[Change::Set(KEY_NOTES, value)]) {
+                if self.keep(vec![Change::Set(KEY_NOTES, value)]) {
                     self.case_notes = text;
                     self.notes_open = false;
                     self.say(format!("notes kept in {}", self.kept_where()), theme::ACCENT);
@@ -2255,6 +2277,10 @@ impl App {
 
     /// One frame.
     pub fn frame(&mut self, ui: &mut egui::Ui) {
+        // what the thread that writes could not write is said here
+        if let Some(e) = self.writer.said() {
+            self.say(e, theme::EMBER);
+        }
         let ctx = ui.ctx().clone();
         self.time = ctx.input(|i| i.time);
         self.poll_run();

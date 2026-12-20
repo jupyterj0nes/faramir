@@ -20,12 +20,16 @@
 //!   tools' objects are written back as the text they were. faramir never
 //!   writes `case.json`.
 //!
-//! One exception, for size: a case of faramir that was run (`--case`) holds
-//! the rows of all its evidence, megabytes of them. It is always its own file
-//! `B.faramir`, also inside an agentc00pr case: every tool of the case
-//! rewrites `case.agentc00pr`, and would rewrite those rows each time.
-//! (agentc00pr runs faramir with `-o`, never `--case`, so in a case made by
-//! agentc00pr there is no such file.)
+//! What is kept in the file of a case is what is REMEMBERED, and it is
+//! small. The rows of the evidence of a case of faramir (`--case`) are
+//! megabytes, and every tool of the case rewrites `case.agentc00pr`: inside
+//! an agentc00pr case they are kept out of it, in
+//! `<case folder>/cache/faramir/<the timeline's path, bars as _>.rows.json`,
+//! and faramir's object says which writing of them is its own
+//! (`evidence_rows`: the file, a mark, how many). `cache` is the part of an
+//! agentc00pr case that may be deleted: when the rows are gone, or are of
+//! another writing, the pieces of evidence that had rows are read again by
+//! the next run. Outside a case the rows stay in `BASE.faramir`.
 //!
 //! The object is the same in both places: a case ([`crate::case::Case`]).
 //! It carries the mark `faramir_case` and names its timeline (`timeline`).
@@ -37,14 +41,15 @@
 //! be kept in `WS01.faramir`. The file names its timeline, so the second one
 //! to come finds it taken and uses the doubled name, `WS01.faramir.faramir`.
 //!
-//! Writing ([`Store::update`]): the file is read again, the change is made on
-//! faramir's object as it is there, everything the change does not touch is
-//! written back byte for byte, a temporary file with a name of its own
-//! (`<file>.faramir-tmp-<pid>-<n>`) is written in the same folder and put in
-//! the file's place. When the file changed on disk between the reading and
-//! the writing, the change is made again on what is there now. Nothing is
-//! written when the change leaves the object as it is. A file that does not
-//! read is never written over.
+//! Writing ([`Store::update`]): the file itself is locked for the time a
+//! writing takes (an advisory lock of the system, no lock file), read again,
+//! the change made on faramir's object as it is there, everything the change
+//! does not touch written back byte for byte, a temporary file with a name
+//! of its own (`<file>.faramir-tmp-<pid>-<n>`) written in the same folder,
+//! flushed and put in the file's place. Two programs that write at the same
+//! time wait for each other and neither loses what the other wrote. Nothing
+//! is written when the change leaves the object as it is. A file that does
+//! not read is never written over.
 //!
 //! The values are not parsed to be written back: writing one small key
 //! copies everything else as text.
@@ -75,17 +80,30 @@ pub const AGENT_MARK: &str = "agentc00pr_file";
 pub const CASE_MARK: &str = "faramir_case";
 /// The key that names the timeline the object is of.
 pub const KEY_TIMELINE: &str = "timeline";
-/// How many times a writing is made again when the file keeps changing under it.
+/// How long a writing waits for the lock of the file before it gives up
+/// (`ERR_CASE_STATE_BUSY`).
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// What faramir's own file holds for the moment between its making (to have
+/// a file to lock) and its first writing: read as nothing kept.
+const OWN_FIRST: &str = "{\"faramir_being_made\":true}";
+/// The key of the file of a case that counts its writings: every writer adds
+/// one, so a program that holds an older number knows the file has changed.
+pub const KEY_REV: &str = "rev";
+/// How long a reading is tried again when the file is locked by a writer
+/// (Windows: a locked file cannot be read) or is not whole.
+const READ_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+/// How many times a writing with no lock is made again when it is found
+/// written over.
 const TRIES: usize = 8;
-/// A turn that was not given back after this long was left by a faramir
-/// that was killed: it is taken.
-const TURN_STALE: std::time::Duration = std::time::Duration::from_secs(10);
-/// How long a writing waits for its turn before it goes on without it (the
-/// file is still compared before it is replaced).
-const TURN_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
-/// Up to this size a file is compared byte for byte to know whether it
-/// changed; above it, by its time and its length.
-const COMPARE_WHOLE: u64 = 4 * 1024 * 1024;
+/// The key of faramir's object that says where the rows of its evidence are
+/// when they are not in it (inside an agentc00pr case).
+pub const KEY_ROWS: &str = "evidence_rows";
+/// The key of a case kept in the file of an agentc00pr case that says which
+/// case file it was given as (`--case`), from the case folder.
+pub const KEY_CASE_FILE: &str = "case_file";
+/// The folder of an agentc00pr case that may be deleted and made again, and
+/// faramir's part of it.
+const CACHE_DIR: &str = "cache/faramir";
 
 /// The name of a timeline's file without `.csv` (in any case).
 pub fn name_of(timeline: &Path) -> String {
@@ -326,11 +344,64 @@ pub struct Store {
 
 /// The text of a file; None when it is not there.
 fn text_of(file: &Path) -> Result<Option<String>, FaramirError> {
-    match std::fs::read(file) {
-        Ok(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| unreadable(file, "it is not text (bytes that are not UTF-8)")),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(unreadable(file, &e.to_string())),
+    let since = std::time::Instant::now();
+    loop {
+        let again = since.elapsed() < READ_WAIT;
+        match std::fs::read(file) {
+            Ok(bytes) => match String::from_utf8(bytes) {
+                // (on Windows a file being put in place can be read cut short for a moment)
+                Ok(text) if again && cfg!(windows) && !text.trim().is_empty() && serde_json::from_str::<serde::de::IgnoredAny>(&text).is_err() => {}
+                Ok(text) => return Ok(Some(text)),
+                Err(_) => return Err(unreadable(file, "it is not text (bytes that are not UTF-8)")),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if again && held_by_a_writer(&e) => {}
+            Err(e) => return Err(unreadable(file, &e.to_string())),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15));
     }
+}
+
+/// Whether a reading failed because a writer has the file for a moment. On
+/// Windows the lock of a writer is mandatory: another handle's read fails
+/// with ERROR_LOCK_VIOLATION (33), and around the replacing of the file with
+/// ERROR_SHARING_VIOLATION (32) or access denied (5). Readers take no lock:
+/// they try again.
+fn held_by_a_writer(e: &std::io::Error) -> bool {
+    cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33))
+}
+
+/// Whether a lock was refused because the file system has none to give (a
+/// network share: ENOTSUP, ENOLCK, EOPNOTSUPP; on Windows
+/// ERROR_INVALID_FUNCTION or ERROR_NOT_SUPPORTED), not because it is held.
+fn no_locks_here(e: &std::io::Error) -> bool {
+    if e.kind() == std::io::ErrorKind::Unsupported {
+        return true;
+    }
+    match e.raw_os_error() {
+        Some(code) if cfg!(windows) => matches!(code, 1 | 50),
+        // ENOLCK is 37 on Linux and 77 on macOS; ENOTSUP/EOPNOTSUPP 95 on Linux, 45 and 102 on macOS
+        Some(code) => matches!(code, 37 | 45 | 77 | 95 | 102),
+        None => false,
+    }
+}
+
+/// Said once in a program (`ERR_CASE_STATE_NO_LOCK`, 8026): the folder of
+/// this file gives no locks.
+fn no_locks_said(file: &Path) {
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        eprintln!(
+            "{}",
+            FaramirError::CaseStateNoLock(format!("{}: the file system of this folder gives no file locks (a network share). faramir writes all the same and reads back that its part is there, but two programs that save in the same instant could lose a change of one of them", file.display()))
+        );
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test says the file system has no locks.
+    static NO_LOCKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn is_agent_file(file: &Path) -> bool {
@@ -410,13 +481,18 @@ fn keeps(file: &Path, csv: &str) -> bool {
     }
 }
 
-/// Whether the file is a case of faramir that was run: it holds evidence, or
-/// the figures of a run. (The rows are not parsed to know.)
-fn is_run_case(file: &Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(file) else { return false };
-    let Ok(object) = Object::parse(&text) else { return false };
-    let holds = |key: &str, nothing: &str| object.raw(key).is_some_and(|raw| raw.trim() != nothing && raw.trim() != "null");
-    object.has(CASE_MARK) && (holds("evidence", "[]") || holds("last_run", "null"))
+/// The entry of the file of an agentc00pr case that says it is the case
+/// given as `this` (the path of its case file from the case folder).
+fn entry_of_case(home: &Path, this: &str) -> Option<String> {
+    let text = std::fs::read_to_string(home).ok()?;
+    let top = agent_object(home, &text).ok()?;
+    let timelines = Object::parse(top.raw(KEY_TIMELINES)?).ok()?;
+    let same = |said: &str| if cfg!(windows) { said.eq_ignore_ascii_case(this) } else { said == this };
+    let found = timelines.keys().find(|key| {
+        let mine = timelines.raw(key).and_then(|entry| Object::parse(entry).ok()).and_then(|entry| entry.raw(TOOL).and_then(|mine| Object::parse(mine).ok().and_then(|mine| mine.text(KEY_CASE_FILE))));
+        mine.is_some_and(|said| same(&said))
+    });
+    found.map(str::to_string)
 }
 
 /// The per-timeline file of agentc00pr an earlier version wrote faramir's
@@ -468,69 +544,102 @@ pub fn key_in(case_folder: &Path, timeline: &Path) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
-/// The turn of one writing of a file. Between reading a file and putting the
-/// new one in its place there is a moment in which another writer can do the
-/// same, and the later of the two would put its copy over the other's. The
-/// writings of faramir take turns: threads of one process by a lock in
-/// memory, processes by a file `<file>.faramir-lock` made for the
-/// milliseconds a writing takes and removed at its end (one left by a
-/// faramir that was killed is taken after ten seconds). A folder where that
-/// file cannot be made gives no turn, and the writing goes on: it still
-/// compares the file with what it read before replacing it, which is all
-/// that tells it of the writings of other tools.
-struct Turn {
-    lock: Option<PathBuf>,
-    _memory: std::sync::MutexGuard<'static, ()>,
-}
-
-impl Turn {
-    fn take(file: &Path) -> Turn {
-        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let memory = ONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut name = file.as_os_str().to_owned();
-        name.push(format!(".{TOOL}-lock"));
-        let lock = PathBuf::from(name);
-        let since = std::time::Instant::now();
-        loop {
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(&lock) {
-                Ok(_) => return Turn { lock: Some(lock), _memory: memory },
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let stale = std::fs::metadata(&lock).and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age > TURN_STALE);
-                    if stale {
-                        let _ = std::fs::remove_file(&lock);
-                    } else if since.elapsed() > TURN_WAIT {
-                        return Turn { lock: None, _memory: memory };
-                    } else {
-                        std::thread::sleep(std::time::Duration::from_millis(3));
-                    }
-                }
-                // (a folder that cannot be written, or is not there yet: no turn to take)
-                Err(_) => return Turn { lock: None, _memory: memory },
-            }
-        }
+/// Whether the open file `handle` is still the file at `path`: a writer
+/// that waited for the lock holds the file as it was, and the one that had
+/// the lock has put a new file in its place.
+fn still_at(handle: &std::fs::File, path: &Path) -> bool {
+    let (Ok(held), Ok(there)) = (handle.metadata(), std::fs::metadata(path)) else { return false };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        held.dev() == there.dev() && held.ino() == there.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        // (the volume serial and the file index are not in the standard library yet:
+        // a file put in place of another has another creation time, or another length)
+        held.created().ok() == there.created().ok() && held.modified().ok() == there.modified().ok() && held.len() == there.len()
     }
 }
 
-impl Drop for Turn {
-    fn drop(&mut self) {
-        if let Some(lock) = &self.lock {
-            let _ = std::fs::remove_file(lock);
-        }
+/// The rows of each piece of the evidence of a case taken out of it:
+/// faramir's `evidence` (an array of pieces) without their rows, each piece
+/// saying how many it had (`rows_kept`), and the text of the file that keeps
+/// them. None when no piece has rows.
+fn split_rows(evidence: &str, mark: &str, key: &str) -> Result<(String, Option<(String, usize)>), String> {
+    let pieces: Vec<Box<RawValue>> = serde_json::from_str(evidence).map_err(|e| format!("its evidence is not a list ({e})"))?;
+    let (mut without, mut kept, mut total) = (Vec::new(), Vec::new(), 0usize);
+    for piece in &pieces {
+        let mut piece = Object::parse(piece.get())?;
+        let rows = piece.raw("rows").unwrap_or("[]").to_string();
+        let n = serde_json::from_str::<Vec<serde::de::IgnoredAny>>(&rows).map(|r| r.len()).unwrap_or(0);
+        total += n;
+        let mut one = Object::default();
+        one.set("path", &piece.value("path").unwrap_or(Value::Null));
+        one.set_raw("rows", rows);
+        kept.push(one.to_json());
+        piece.set_raw("rows", "[]".to_string());
+        piece.set("rows_kept", &Value::from(n));
+        without.push(piece.to_json());
     }
+    let without = format!("[{}]", without.join(","));
+    if total == 0 {
+        return Ok((without, None));
+    }
+    let mut cache = Object::default();
+    cache.set("faramir_rows", &Value::from(1));
+    cache.set("mark", &Value::from(mark));
+    cache.set(KEY_TIMELINE, &Value::from(key));
+    cache.set_raw("evidence", format!("[{}]", kept.join(",")));
+    Ok((without, Some((cache.to_json(), total))))
 }
 
-/// A file as it is on disk: when it was written and how long it is.
-type Stamp = Option<(Option<std::time::SystemTime>, u64)>;
+/// The rows put back into the pieces of `evidence`, from the text of the
+/// file that keeps them; None when that file is not the one the object
+/// names (another mark), or does not say the same pieces.
+fn join_rows(evidence: &str, cache: &str, mark: &str) -> Option<String> {
+    let cache = Object::parse(cache).ok()?;
+    if cache.text("mark").as_deref() != Some(mark) {
+        return None;
+    }
+    let kept: Vec<Box<RawValue>> = serde_json::from_str(cache.raw("evidence")?).ok()?;
+    let pieces: Vec<Box<RawValue>> = serde_json::from_str(evidence).ok()?;
+    if kept.len() != pieces.len() {
+        return None;
+    }
+    let mut out = Vec::new();
+    for (piece, kept) in pieces.iter().zip(&kept) {
+        let (mut piece, kept) = (Object::parse(piece.get()).ok()?, Object::parse(kept.get()).ok()?);
+        if piece.value("path") != kept.value("path") {
+            return None;
+        }
+        piece.set_raw("rows", kept.raw("rows")?.to_string());
+        piece.remove("rows_kept");
+        out.push(piece.to_json());
+    }
+    Some(format!("[{}]", out.join(",")))
+}
 
-fn stamp_of(file: &Path) -> Stamp {
-    std::fs::metadata(file).ok().map(|m| (m.modified().ok(), m.len()))
+/// The pieces of `evidence` whose rows are gone: each one that had rows is
+/// to be read again (`pending`). How many pieces that is.
+fn rows_gone(evidence: &str) -> Option<(String, usize)> {
+    let pieces: Vec<Box<RawValue>> = serde_json::from_str(evidence).ok()?;
+    let (mut out, mut lost) = (Vec::new(), 0);
+    for piece in &pieces {
+        let mut piece = Object::parse(piece.get()).ok()?;
+        if piece.value("rows_kept").and_then(|n| n.as_u64()).unwrap_or(0) > 0 {
+            piece.set("status", &Value::from("pending"));
+            lost += 1;
+        }
+        piece.remove("rows_kept");
+        out.push(piece.to_json());
+    }
+    Some((format!("[{}]", out.join(",")), lost))
 }
 
 impl Store {
     /// Where what faramir keeps of a timeline goes.
     ///
-    /// - A case of faramir that was run (`--case`: it holds the rows of its
-    ///   evidence) is its own file, `BASE.faramir`, wherever it is.
     /// - A timeline inside an agentc00pr case: the one file of that case.
     /// - Otherwise faramir's own file next to it, under the doubled name
     ///   when the right one keeps another timeline;
@@ -539,9 +648,6 @@ impl Store {
     pub fn of_timeline(timeline: &Path) -> Result<Store, FaramirError> {
         let csv = timeline.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let (own, doubled) = (own_path(timeline), doubled_path(timeline));
-        if own.is_file() && keeps(&own, &csv) && is_run_case(&own) {
-            return Ok(Store { home: own, shared: None, older: None });
-        }
         if let Some((folder, key)) = case_folder_of(timeline).and_then(|f| key_in(&f, timeline).map(|k| (f, k))) {
             let older = std::iter::once(own).chain(doubled).find(|p| p.is_file() && keeps(p, &csv)).or_else(|| legacy_agent(timeline));
             return Ok(Store { home: folder.join(AGENT_FILE), shared: Some(key), older });
@@ -566,17 +672,46 @@ impl Store {
         Ok(Store { home: own, shared: None, older })
     }
 
-    /// Where the case given as `case_path` (`DIR/B.faramir`) is kept: that
-    /// file, wherever it is. A case holds the rows of its evidence
-    /// (megabytes): it stays out of the file of an agentc00pr case, which
-    /// every tool of the case rewrites.
+    /// Where the case given as `case_path` (`DIR/B.faramir`) is kept.
+    /// Outside an agentc00pr case: that file. Inside one: the file of that
+    /// case, under the entry of the timeline of the case (the entry that
+    /// says it is this case, or the one of `DIR/B.csv`); a `B.faramir` an
+    /// earlier version wrote there is read where it is and taken in.
     pub fn of_case(case_path: &Path) -> Store {
-        Store { home: case_path.to_path_buf(), shared: None, older: doubled_of_case(case_path) }
+        let Some(folder) = case_folder_of(case_path) else {
+            return Store { home: case_path.to_path_buf(), shared: None, older: doubled_of_case(case_path) };
+        };
+        let home = folder.join(AGENT_FILE);
+        let dir = case_path.parent().unwrap_or(Path::new(""));
+        let stem = case_path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        let default = || key_in(&folder, &dir.join(format!("{stem}.csv"))).unwrap_or_else(|| format!("{stem}.csv"));
+        if case_path.is_file() {
+            let named = std::fs::read_to_string(case_path).ok().and_then(|t| Object::parse(&t).ok().and_then(|o| o.text(KEY_TIMELINE)));
+            let key = named.and_then(|t| key_in(&folder, &if Path::new(&t).is_absolute() { PathBuf::from(t) } else { dir.join(t) })).unwrap_or_else(default);
+            return Store { home, shared: Some(key), older: Some(case_path.to_path_buf()) };
+        }
+        let said = key_in(&folder, case_path).and_then(|this| entry_of_case(&home, &this));
+        Store { home, shared: Some(said.unwrap_or_else(default)), older: doubled_of_case(case_path) }
     }
 
-    /// Where the case given as `case_path` is written.
-    pub fn for_case_write(case_path: &Path, _timeline: &Path) -> Store {
-        Store::of_case(case_path)
+    /// Where the case given as `case_path` is written, its timeline known.
+    pub fn for_case_write(case_path: &Path, timeline: &Path) -> Store {
+        let found = Store::of_case(case_path);
+        match (case_folder_of(case_path), found.shared.is_some()) {
+            (Some(folder), true) => match key_in(&folder, timeline) {
+                Some(key) => Store { shared: Some(key), ..found },
+                // (a timeline written outside the case folder: the entry the case has)
+                None => found,
+            },
+            _ => found,
+        }
+    }
+
+    /// What a case kept in the file of an agentc00pr case says it is: the
+    /// case file it was given as, from the case folder. None outside one.
+    pub fn case_file_said(&self, case_path: &Path) -> Option<String> {
+        self.shared.as_ref()?;
+        key_in(self.home.parent()?, case_path)
     }
 
     /// faramir's object at `home`, as text.
@@ -584,8 +719,61 @@ impl Store {
         let Some(text) = text_of(&self.home)? else { return Ok(None) };
         match &self.shared {
             Some(key) => shared_get(&self.home, &text, key),
+            // (a file just made to be locked, with nothing in it yet)
+            None if text == OWN_FIRST => Ok(None),
             None => Ok(Some(text)),
         }
+    }
+
+    /// The file that keeps the rows of the evidence of a case that is in
+    /// the file of an agentc00pr case: in the `cache` folder of that case
+    /// (the part of a case that may be deleted and made again), one file
+    /// for each timeline, named after its path from the case folder.
+    pub fn rows_file(&self) -> Option<PathBuf> {
+        let key = self.shared.as_ref()?;
+        let name: String = key.chars().map(|c| if c == '/' || c == '\\' || c == ':' { '_' } else { c }).collect();
+        Some(self.home.parent()?.join(CACHE_DIR).join(format!("{name}.rows.json")))
+    }
+
+    /// faramir's object with the rows of its evidence in it, as a case is
+    /// read to be run. Outside an agentc00pr case the rows are in the
+    /// object; inside one they are read from [`Store::rows_file`]. When
+    /// that file is gone, or is not the one the object names (the `cache`
+    /// folder was deleted, or copied from another time), the pieces that
+    /// had rows come back as not read yet, to be read again by the next
+    /// run: the second value says how many, and why.
+    pub fn read_with_rows(&self) -> Result<Option<(Loaded, Option<String>)>, FaramirError> {
+        let Some(mut loaded) = self.read()? else { return Ok(None) };
+        if loaded.place != Place::Shared {
+            return Ok(Some((loaded, None)));
+        }
+        let mut object = Object::parse(&loaded.text).map_err(|why| unreadable(&loaded.from, &why))?;
+        let Some(evidence) = object.raw("evidence").map(str::to_string) else { return Ok(Some((loaded, None))) };
+        let said = object.value(KEY_ROWS);
+        let mark = said.as_ref().and_then(|v| v.get("mark")).and_then(|m| m.as_str()).unwrap_or("").to_string();
+        let file = self.rows_file();
+        let joined = match (&file, said.is_some()) {
+            (Some(file), true) => std::fs::read_to_string(file).ok().and_then(|cache| join_rows(&evidence, &cache, &mark)),
+            _ => None,
+        };
+        let mut lost = None;
+        match joined {
+            Some(evidence) => object.set_raw("evidence", evidence),
+            None => {
+                if let Some((evidence, pieces)) = rows_gone(&evidence) {
+                    object.set_raw("evidence", evidence);
+                    if pieces > 0 {
+                        lost = Some(format!(
+                            "{}: the rows of {pieces} piece(s) of evidence are not there, or are of another writing of the case (the `cache` folder of the agentc00pr case was deleted or replaced). The timeline is as it was; those pieces are read again by the next run of the case",
+                            file.map(|f| f.display().to_string()).unwrap_or_default()
+                        ));
+                    }
+                }
+            }
+        }
+        object.remove(KEY_ROWS);
+        loaded.text = object.to_json();
+        Ok(Some((loaded, lost)))
     }
 
     /// faramir's object, read. None when nothing is kept yet. Nothing is
@@ -624,6 +812,9 @@ impl Store {
         if self.at_home()?.is_none() {
             return Ok(());
         }
+        if let Some(rows) = self.rows_file() {
+            let _ = std::fs::remove_file(rows);
+        }
         self.write(&mut |mine| {
             if !mine.pairs.is_empty() {
                 mine.pairs.clear();
@@ -646,6 +837,7 @@ impl Store {
             None => {
                 let mut top = Object::default();
                 top.set(AGENT_MARK, &Value::from(AGENT_FORMAT));
+                top.set(KEY_REV, &Value::from(0));
                 top
             }
         };
@@ -656,9 +848,34 @@ impl Store {
         let mut entry = Object::parse(&entry_text).map_err(|why| unreadable(file, &why))?;
         let mine_text = object_under(file, &entry, TOOL, &format!("\"{TOOL}\" object of the timeline \"{key}\""))?.unwrap_or_else(|| "{}".to_string());
         let mut mine = Object::parse(&mine_text).map_err(|why| unreadable(file, &why))?;
+        let (evidence_was, rows_were) = (mine.raw("evidence").map(str::to_string), mine.raw(KEY_ROWS).map(str::to_string));
         change(&mut mine)?;
         if !mine.changed {
             return Ok(None);
+        }
+        // The rows of the evidence do not go in the file every tool of the case
+        // rewrites: a run that wrote them into the object has them taken out, into
+        // the `cache` folder of the case, and the object says which writing they are of.
+        if mine.raw("evidence").map(str::to_string) != evidence_was && mine.raw(KEY_ROWS).map(str::to_string) == rows_were {
+            if let (Some(evidence), Some(rows_file)) = (mine.raw("evidence").map(str::to_string), self.rows_file()) {
+                let mark = format!("{:x}-{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0), std::process::id());
+                let (without, kept) = split_rows(&evidence, &mark, &key).map_err(|why| unreadable(file, &why))?;
+                mine.set_raw("evidence", without);
+                match kept {
+                    Some((cache, rows)) => {
+                        if let Some(dir) = rows_file.parent() {
+                            std::fs::create_dir_all(dir).map_err(|e| not_written(&rows_file, &e))?;
+                        }
+                        write_whole(&rows_file, cache.as_bytes()).map_err(|e| not_written(&rows_file, &e))?;
+                        let from_case = self.home.parent().and_then(|folder| key_in(folder, &rows_file)).unwrap_or_default();
+                        mine.set(KEY_ROWS, &serde_json::json!({ "file": from_case, "mark": mark, "rows": rows }));
+                    }
+                    None => {
+                        let _ = std::fs::remove_file(&rows_file);
+                        mine.remove(KEY_ROWS);
+                    }
+                }
+            }
         }
         // (an object with nothing in it is not kept, nor a timeline with no tool)
         let mine = (!mine.is_empty()).then(|| mine.to_json());
@@ -672,54 +889,172 @@ impl Store {
             timelines.set_raw(&key, entry.to_json());
         }
         top.set_raw(KEY_TIMELINES, timelines.to_json());
+        let rev = top.value(KEY_REV).and_then(|n| n.as_u64()).unwrap_or(0);
+        top.set(KEY_REV, &Value::from(rev + 1));
         Ok(Some((top.to_json_lines(), mine)))
     }
 
     fn write(&self, change: &mut dyn FnMut(&mut Object) -> Result<(), FaramirError>) -> Result<bool, FaramirError> {
-        // one faramir at a time, of this process or of another (see [`Turn`])
-        let _turn = Turn::take(&self.home);
-        for _ in 0..TRIES {
-            let stamp = stamp_of(&self.home);
-            let before = text_of(&self.home)?;
-            let (text, _mine) = match &self.shared {
-                Some(key) => match self.shared_text(key, before.as_deref(), change)? {
-                    Some(both) => both,
-                    None => return Ok(false),
-                },
-                None => {
-                    let mut mine = match before.as_deref() {
-                        Some(t) => Object::parse(t).map_err(|why| unreadable(&self.home, &why))?,
-                        None => Object::default(),
-                    };
-                    change(&mut mine)?;
-                    if !mine.changed {
+        self.write_within(change, LOCK_WAIT)
+    }
+
+    /// The text the file is to have, from the text it has; None when the
+    /// change leaves faramir's object as it is.
+    fn text_after(&self, before: Option<&str>, change: &mut dyn FnMut(&mut Object) -> Result<(), FaramirError>) -> Result<Option<String>, FaramirError> {
+        match &self.shared {
+            Some(key) => Ok(self.shared_text(key, before, change)?.map(|(text, _)| text)),
+            None => {
+                let mut mine = match before {
+                    Some(t) => Object::parse(t).map_err(|why| unreadable(&self.home, &why))?,
+                    None => Object::default(),
+                };
+                change(&mut mine)?;
+                Ok(mine.changed.then(|| mine.to_json()))
+            }
+        }
+    }
+
+    /// One writing, lossless between programs: "read again, compare, put
+    /// in place" loses the writing of whoever reads between another's
+    /// reading and its replacing, so the file itself is locked for the
+    /// time a writing takes (an advisory lock of the system on the open
+    /// file; no lock file is made).
+    ///
+    /// 1. The file is opened (made first when it is not there, by whoever
+    ///    gets to make it) and locked, waiting up to `wait` for whoever has
+    ///    it (`ERR_CASE_STATE_BUSY` after that).
+    /// 2. With the lock held, the path is checked to still name the file
+    ///    that was locked: the writer that had the lock put a new file in
+    ///    its place, and a waiter holds the old one. It starts again.
+    /// 3. The file is read through its path, faramir's object changed, the
+    ///    whole written under a temporary name of its own, flushed to the
+    ///    disk and put in place; the lock goes with the handle.
+    ///
+    /// Readers do not lock: a file put in place whole is read whole. On
+    /// Windows the lock is mandatory and a reading can fail while a writer
+    /// has the file: readers try again for up to two seconds.
+    ///
+    /// A file system that refuses locks (a network share) still gets the
+    /// writing: see [`Store::write_unlocked`], and `ERR_CASE_STATE_NO_LOCK`.
+    fn write_within(&self, change: &mut dyn FnMut(&mut Object) -> Result<(), FaramirError>, wait: std::time::Duration) -> Result<bool, FaramirError> {
+        use std::io::Write;
+        let since = std::time::Instant::now();
+        let busy = || FaramirError::CaseStateBusy(format!("{} is being written by another program, and still was after {:.0} s: faramir's part was not written. It is kept in memory and written at the next change, or when the window closes", self.home.display(), wait.as_secs_f64()));
+        loop {
+            let (handle, made) = match std::fs::File::open(&self.home) {
+                Ok(f) => (f, false),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    // (nothing there, and nothing to keep: no file is made to find that out)
+                    if self.text_after(None, change)?.is_none() {
                         return Ok(false);
                     }
-                    (mine.to_json(), None::<String>)
+                    if let Some(dir) = self.home.parent().filter(|d| !d.as_os_str().is_empty() && !d.is_dir()) {
+                        std::fs::create_dir_all(dir).map_err(|e| not_written(&self.home, &e))?;
+                    }
+                    let first = if self.shared.is_some() { format!("{{\"{AGENT_MARK}\":{AGENT_FORMAT},\"{KEY_REV}\":0,\"{KEY_TIMELINES}\":{{}}}}") } else { OWN_FIRST.to_string() };
+                    match std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&self.home) {
+                        Ok(mut f) => match f.write_all(first.as_bytes()).and_then(|()| f.sync_all()) {
+                            Ok(()) => (f, true),
+                            Err(e) => {
+                                let _ = std::fs::remove_file(&self.home);
+                                return Err(not_written(&self.home, &e));
+                            }
+                        },
+                        // (another writer made it first: it is opened like any other)
+                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                        Err(e) => return Err(not_written(&self.home, &e)),
+                    }
                 }
+                Err(e) => return Err(unreadable(&self.home, &e.to_string())),
             };
-            if let Some(dir) = self.home.parent().filter(|d| !d.as_os_str().is_empty() && !d.is_dir()) {
-                std::fs::create_dir_all(dir).map_err(|e| not_written(&self.home, &e))?;
+            let mut locked = true;
+            loop {
+                #[cfg(test)]
+                if NO_LOCKS.get() {
+                    locked = false;
+                    break;
+                }
+                match handle.try_lock() {
+                    Ok(()) => break,
+                    Err(std::fs::TryLockError::WouldBlock) if since.elapsed() >= wait => return Err(busy()),
+                    Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(4)),
+                    // A file system with no locks to give (a network share) does not stop the
+                    // writing: it is made as before them (read again, put in place), read back
+                    // to see faramir's part is there, made again when it is not, and said once.
+                    Err(std::fs::TryLockError::Error(e)) if no_locks_here(&e) => {
+                        no_locks_said(&self.home);
+                        locked = false;
+                        break;
+                    }
+                    Err(std::fs::TryLockError::Error(e)) => return Err(not_written(&self.home, &format!("it could not be locked: {e}"))),
+                }
             }
-            let tmp = tmp_beside(&self.home);
-            if let Err(e) = std::fs::write(&tmp, &text) {
-                let _ = std::fs::remove_file(&tmp);
-                return Err(not_written(&self.home, &e));
+            if !locked {
+                drop(handle);
+                return self.write_unlocked(change, made);
             }
-            // someone wrote the file since it was read: their keys are theirs, so
-            // the change is made again on what is there now
-            let moved = stamp_of(&self.home) != stamp || (stamp.is_some_and(|s| s.1 <= COMPARE_WHOLE) && text_of(&self.home).ok().flatten() != before);
-            if moved {
-                let _ = std::fs::remove_file(&tmp);
+            if !still_at(&handle, &self.home) {
+                if since.elapsed() >= wait {
+                    return Err(busy());
+                }
                 continue;
             }
-            if let Err(e) = std::fs::rename(&tmp, &self.home) {
+            // (the file made just now is taken away again when nothing is written to it)
+            let unmade = |made: bool| {
+                if made {
+                    let _ = std::fs::remove_file(&self.home);
+                }
+            };
+            let before = text_of(&self.home).inspect_err(|_| unmade(made))?;
+            let before = before.filter(|text| !(self.shared.is_none() && text == OWN_FIRST));
+            let text = match self.text_after(before.as_deref(), change) {
+                Ok(Some(text)) => text,
+                Ok(None) => {
+                    unmade(made);
+                    return Ok(false);
+                }
+                Err(e) => {
+                    unmade(made);
+                    return Err(e);
+                }
+            };
+            let tmp = tmp_beside(&self.home);
+            let written = std::fs::File::create(&tmp).and_then(|mut f| f.write_all(text.as_bytes()).and_then(|()| f.sync_all())).and_then(|()| std::fs::rename(&tmp, &self.home));
+            if let Err(e) = written {
                 let _ = std::fs::remove_file(&tmp);
+                unmade(made);
                 return Err(not_written(&self.home, &e));
             }
             return Ok(true);
         }
-        Err(FaramirError::CaseStateBusy(format!("{} kept being written by another program: faramir's part was not written. Try again when the other program is done", self.home.display())))
+    }
+
+    /// A writing where the file system gives no locks: the file is read,
+    /// changed and put in place, then read back; when faramir's part is not
+    /// what was written (another program put its copy over it in the same
+    /// instant), it is made again on what is there, up to eight times.
+    fn write_unlocked(&self, change: &mut dyn FnMut(&mut Object) -> Result<(), FaramirError>, made: bool) -> Result<bool, FaramirError> {
+        use std::io::Write;
+        let mut written = false;
+        for _ in 0..TRIES {
+            let before = text_of(&self.home)?.filter(|text| !(self.shared.is_none() && text == OWN_FIRST));
+            let Some(text) = self.text_after(before.as_deref(), change)? else {
+                // (nothing to change on what is there: the part is in the file)
+                if made && !written {
+                    let _ = std::fs::remove_file(&self.home);
+                }
+                return Ok(written);
+            };
+            let tmp = tmp_beside(&self.home);
+            let put = std::fs::File::create(&tmp).and_then(|mut f| f.write_all(text.as_bytes()).and_then(|()| f.sync_all())).and_then(|()| std::fs::rename(&tmp, &self.home));
+            if let Err(e) = put {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(not_written(&self.home, &e));
+            }
+            written = true;
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        Err(FaramirError::CaseStateBusy(format!("{} kept being written over by another program, in a folder with no file locks: faramir's part could not be seen written. It is kept in memory and written at the next change, or when the window closes", self.home.display())))
     }
 
     /// What an older version left is put in its place, when the place has
@@ -757,13 +1092,26 @@ impl Store {
                 }
                 Ok(())
             })?;
-            if self.at_home()?.as_deref() != Some(taken.as_str()) {
+            // (read back as it was taken: with the rows of its evidence, which went to the cache of the case)
+            let back = self.read_with_rows()?.filter(|(loaded, lost)| loaded.place == Place::Shared && lost.is_none()).map(|(loaded, _)| loaded.text);
+            let same = match back {
+                Some(back) if back == taken => true,
+                Some(back) => serde_json::from_str::<Value>(&back).ok().zip(serde_json::from_str::<Value>(&taken).ok()).is_some_and(|(a, b)| a == b),
+                None => false,
+            };
+            if !same {
                 return Err(not_same());
             }
         } else {
-            write_whole(&self.home, old_text.as_bytes()).map_err(|e| not_written(&self.home, &e))?;
-            if text_of(&self.home)?.as_deref() != Some(old_text.as_str()) {
-                let _ = std::fs::remove_file(&self.home);
+            let taken = old.to_json();
+            self.write(&mut |mine| {
+                if mine.is_empty() {
+                    mine.pairs = old.pairs.iter().map(|(k, v)| (k.clone(), Cow::Owned(v.clone().into_owned()))).collect();
+                    mine.changed = true;
+                }
+                Ok(())
+            })?;
+            if self.at_home()?.as_deref() != Some(taken.as_str()) {
                 return Err(not_same());
             }
         }
@@ -790,15 +1138,15 @@ pub fn describe(store: &Store) -> Vec<String> {
     let home = || match &store.shared {
         Some(key) => {
             let folder = store.home.parent().unwrap_or(Path::new("")).display().to_string();
+            let rows = match store.rows_file().filter(|f| f.is_file()) {
+                Some(f) => format!("\n  the rows of the evidence: {} ({}): they are megabytes, and can be read again from the evidence, so they are kept out of the file every tool of the case rewrites", f.display(), bytes_said(std::fs::metadata(&f).map(|m| m.len() as usize).unwrap_or(0))),
+                None => String::new(),
+            };
             format!(
-                "Kept in: {}\n  under \"timelines\" -> \"{key}\" -> \"{TOOL}\"\n  why: the timeline is inside the agentc00pr case {folder} (that folder holds a {AGENT_CASE}); a case has ONE file for all its timelines and tools, and faramir writes nothing next to the timeline",
+                "Kept in: {}\n  under \"timelines\" -> \"{key}\" -> \"{TOOL}\"\n  why: the timeline is inside the agentc00pr case {folder} (that folder holds a {AGENT_CASE}); a case has ONE file for all its timelines and tools, and faramir writes nothing next to the timeline{rows}",
                 store.home.display()
             )
         }
-        None if case_folder_of(&store.home).is_some() => format!(
-            "Kept in: {}\n  why: it is a case of faramir that was run (--case): it holds the rows of its evidence, and stays its own file, out of the {AGENT_FILE} that every tool of the agentc00pr case rewrites",
-            store.home.display()
-        ),
         None => format!("Kept in: {}\n  why: no folder above the timeline holds a {AGENT_CASE}, so it is in no agentc00pr case: faramir's own file next to the timeline", store.home.display()),
     };
     let place = |from: &Path, place: Place| match place {
@@ -857,6 +1205,8 @@ fn summary(key: &str, object: &Object) -> String {
         "views" => format!("{} view(s) kept (--views, --save-view)", items(small().as_ref().and_then(|v| v.get("saved")))),
         "notes" => format!("the notes of the case, {} character(s) (--notes)", object.text(key).map_or(0, |t| t.chars().count())),
         "window" => "how the window was left: its filter, its order, its view".to_string(),
+        KEY_ROWS => format!("where the rows of the evidence are (not in this file): {}, {} row(s)", small().as_ref().and_then(|v| v.get("file")).and_then(|c| c.as_str()).unwrap_or("?"), small().as_ref().and_then(|v| v.get("rows")).and_then(|c| c.as_u64()).unwrap_or(0)),
+        KEY_CASE_FILE => format!("the case file it was given as (--case): {}", object.text(key).unwrap_or_default()),
         "marks_left" => format!("{} mark(s) of rows a later run no longer has: put back when the row is back", items(small().as_ref())),
         "agentc00pr" => format!("the agentc00pr case it was taken to: {}", small().as_ref().and_then(|v| v.get("case")).and_then(|c| c.as_str()).unwrap_or("?")),
         _ => match small() {
@@ -1061,7 +1411,7 @@ mod tests {
         assert_eq!(names(&case), ["case.agentc00pr", "case.json", "processed"]);
         assert_eq!(names(&dir), ["WS01.faramir.csv"], "nothing next to the timeline");
         let whole = json_of(&file);
-        assert_eq!(whole, json!({"agentc00pr_file": 2, "timelines": {KEY: {"faramir": {"faramir_case": 1, "timeline": "WS01.faramir.csv", "notes": "start here"}}}}));
+        assert_eq!(whole, json!({"agentc00pr_file": 2, "rev": 1, "timelines": {KEY: {"faramir": {"faramir_case": 1, "timeline": "WS01.faramir.csv", "notes": "start here"}}}}));
         let loaded = store.read().unwrap().unwrap();
         assert_eq!((loaded.place, loaded.from), (Place::Shared, file.clone()));
         // what the others keep there stays as the text it was: other top keys, other
@@ -1172,32 +1522,99 @@ mod tests {
     }
 
     #[test]
-    fn a_case_of_faramir_that_was_run_is_its_own_file_also_inside_a_case() {
-        let (case, tl) = agent_case("run_case");
-        let own = tl.with_file_name("WS01.faramir");
-        // with evidence, or with the figures of a run: its own file, and never moved
-        for body in [
-            "{\"faramir_case\": 1, \"timeline\": \"WS01.faramir.csv\", \"evidence\": [{\"path\": \"/e/a.E01\"}]}",
-            "{\"faramir_case\": 1, \"timeline\": \"WS01.faramir.csv\", \"evidence\": [], \"last_run\": {\"rows\": 0}}",
-        ] {
-            std::fs::write(&own, body).unwrap();
-            let store = Store::of_timeline(&tl).unwrap();
-            assert_eq!(store, Store { home: own.clone(), shared: None, older: None });
-            set(&store, "WS01.faramir.csv", "notes", json!("x")).unwrap();
-            assert!(!case.join(AGENT_FILE).exists(), "the rows of a case went into the file every tool rewrites");
-            assert!(describe(&store).join("\n").contains("a case of faramir that was run"), "{:?}", describe(&store));
-        }
-        assert_eq!(Store::of_case(&own), Store { home: own.clone(), shared: None, older: None });
-        // with neither, it is what is kept of a timeline: it goes into the file of the case
-        std::fs::write(&own, "{\"faramir_case\": 1, \"timeline\": \"WS01.faramir.csv\", \"evidence\": [], \"last_run\": null, \"notes\": \"n\"}").unwrap();
-        assert_eq!(Store::of_timeline(&tl).unwrap().older, Some(own.clone()));
-        // a case that is not there yet, and the doubled name an older version gave one
-        let dir = folder("of_case");
-        assert_eq!(Store::of_case(&dir.join("lab.faramir")), Store { home: dir.join("lab.faramir"), shared: None, older: None });
-        std::fs::write(dir.join("y.faramir.faramir"), "{\"faramir_case\": 1, \"timeline\": \"y.faramir.csv\"}").unwrap();
-        assert_eq!(Store::of_case(&dir.join("y.faramir")), Store { home: dir.join("y.faramir"), shared: None, older: Some(dir.join("y.faramir.faramir")) });
+    fn inside_a_case_the_rows_of_the_evidence_go_to_its_cache_and_the_object_stays_small() {
+        let (case, tl) = agent_case("rows");
+        let dir = tl.parent().unwrap().to_path_buf();
+        let named = dir.join("WS01.faramir");
+        // a case given as `--case WS01` whose timeline is WS01.faramir.csv... as a run writes it
+        let store = Store::for_case_write(&named, &tl);
+        assert_eq!(store, Store { home: case.join(AGENT_FILE), shared: Some(KEY.to_string()), older: None });
+        let evidence = json!([
+            {"path": "/e/a.E01", "status": "done", "rows": [["t", "WS01", "a", 0, 0, "u", "p", "c", null, "s", "", ""], ["t2", "WS01", "a", 0, 0, "u", "p", "c2", null, "s", "", ""]], "later": 1},
+            {"path": "/e/b.zip", "status": "done", "rows": []},
+            {"path": "/e/c.E01", "status": "failed", "rows": []},
+        ]);
+        let save = |evidence: &Value| {
+            store
+                .update(&mut |o| {
+                    o.set(CASE_MARK, &json!(1));
+                    o.set(KEY_TIMELINE, &json!("WS01.faramir.csv"));
+                    o.set(KEY_CASE_FILE, &json!(store.case_file_said(&named)));
+                    o.set_raw("evidence", evidence.to_string());
+                    Ok(())
+                })
+                .unwrap()
+        };
+        assert!(save(&evidence));
+        assert_eq!(names(&dir), ["WS01.faramir.csv"], "nothing next to the timeline");
+        let rows_file = store.rows_file().unwrap();
+        assert_eq!(rows_file, case.join("cache").join("faramir").join("processed_WS01_faramir_WS01.faramir.csv.rows.json"));
+        // the object in the file of the case has no row in it
+        let mine = json_of(&case.join(AGENT_FILE))["timelines"][KEY]["faramir"].clone();
+        assert_eq!(mine["evidence"], json!([{"path": "/e/a.E01", "status": "done", "rows": [], "later": 1, "rows_kept": 2}, {"path": "/e/b.zip", "status": "done", "rows": [], "rows_kept": 0}, {"path": "/e/c.E01", "status": "failed", "rows": [], "rows_kept": 0}]));
+        assert_eq!((mine[KEY_ROWS]["file"].as_str(), mine[KEY_ROWS]["rows"].as_u64()), (Some("cache/faramir/processed_WS01_faramir_WS01.faramir.csv.rows.json"), Some(2)));
+        assert_eq!(mine[KEY_CASE_FILE], "processed/WS01/faramir/WS01.faramir");
+        // read to be run: the rows are back in their pieces, and nothing else is added
+        let (loaded, lost) = store.read_with_rows().unwrap().unwrap();
+        assert_eq!(lost, None);
+        let whole: Value = serde_json::from_str(&loaded.text).unwrap();
+        assert_eq!(whole["evidence"], evidence);
+        assert!(whole.get(KEY_ROWS).is_none());
+        // the case is found again by the name it was given under
+        assert_eq!(Store::of_case(&named), store);
+        // a small key does not touch the rows: their file keeps its date
+        let before = std::fs::metadata(&rows_file).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        store.update(&mut |o| { o.set("notes", &json!("n")); Ok(()) }).unwrap();
+        assert_eq!(std::fs::metadata(&rows_file).unwrap().modified().unwrap(), before);
+        assert_eq!(store.read_with_rows().unwrap().unwrap().1, None);
+        // a run that writes the same rows again writes their file again, under another mark
+        save(&evidence);
+        assert_ne!(json_of(&case.join(AGENT_FILE))["timelines"][KEY]["faramir"][KEY_ROWS]["mark"], mine[KEY_ROWS]["mark"]);
+        assert_eq!(store.read_with_rows().unwrap().unwrap().1, None);
+        // the rows of another writing (a cache copied back from before): not taken for this one's
+        let cache = std::fs::read_to_string(&rows_file).unwrap();
+        std::fs::write(&rows_file, cache.replace(mine_mark(&case).as_str(), "another")).unwrap();
+        let (loaded, lost) = store.read_with_rows().unwrap().unwrap();
+        assert!(lost.as_deref().is_some_and(|l| l.contains("1 piece(s)") && l.contains("read again")), "{lost:?}");
+        let whole: Value = serde_json::from_str(&loaded.text).unwrap();
+        assert_eq!(whole["evidence"], json!([{"path": "/e/a.E01", "status": "pending", "rows": [], "later": 1}, {"path": "/e/b.zip", "status": "done", "rows": []}, {"path": "/e/c.E01", "status": "failed", "rows": []}]));
+        // the cache deleted: the same, and the timeline and what is remembered are untouched
+        std::fs::remove_dir_all(case.join("cache")).unwrap();
+        assert!(store.read_with_rows().unwrap().unwrap().1.is_some());
+        assert_eq!(get(&store, "notes"), Some(json!("n")));
+        // a case with no row left has no file of rows, and says none
+        save(&json!([{"path": "/e/b.zip", "status": "done", "rows": []}]));
+        assert!(!rows_file.exists());
+        assert!(json_of(&case.join(AGENT_FILE))["timelines"][KEY]["faramir"].get(KEY_ROWS).is_none());
+        // a case file an earlier version wrote next to the timeline, rows and all: taken in, its rows to the cache
+        std::fs::remove_file(case.join(AGENT_FILE)).unwrap();
+        std::fs::write(&named, json!({"faramir_case": 1, "timeline": "WS01.faramir.csv", "evidence": evidence, "notes": "old"}).to_string()).unwrap();
+        let store = Store::of_case(&named);
+        assert_eq!(store, Store { home: case.join(AGENT_FILE), shared: Some(KEY.to_string()), older: Some(named.clone()) });
+        store.settle().unwrap();
+        assert_eq!(names(&dir), ["WS01.faramir.csv"]);
+        let (loaded, lost) = store.read_with_rows().unwrap().unwrap();
+        let whole: Value = serde_json::from_str(&loaded.text).unwrap();
+        assert_eq!((lost, &whole["evidence"], whole["notes"].as_str()), (None, &evidence, Some("old")));
+        assert!(std::fs::read_to_string(case.join(AGENT_FILE)).unwrap().len() < 1024, "the rows are in the file of the case");
+        // outside an agentc00pr case the rows stay in the case file
+        let out = folder("rows_out");
+        let own = Store::of_case(&out.join("lab.faramir"));
+        assert_eq!(own, Store { home: out.join("lab.faramir"), shared: None, older: None });
+        assert_eq!(own.rows_file(), None);
+        own.update(&mut |o| { o.set_raw("evidence", evidence.to_string()); Ok(()) }).unwrap();
+        assert_eq!(json_of(&own.home)["evidence"], evidence);
+        assert_eq!(names(&out), ["lab.faramir"]);
+        std::fs::write(out.join("y.faramir.faramir"), "{\"faramir_case\": 1, \"timeline\": \"y.faramir.csv\"}").unwrap();
+        assert_eq!(Store::of_case(&out.join("y.faramir")), Store { home: out.join("y.faramir"), shared: None, older: Some(out.join("y.faramir.faramir")) });
         let _ = std::fs::remove_dir_all(&case);
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    /// The mark of the rows of the case of [`KEY`], as its object says it.
+    fn mine_mark(case: &Path) -> String {
+        json_of(&case.join(AGENT_FILE))["timelines"][KEY]["faramir"][KEY_ROWS]["mark"].as_str().unwrap().to_string()
     }
 
     #[test]
@@ -1349,60 +1766,148 @@ mod tests {
     }
 
     #[test]
-    fn a_file_written_by_someone_else_meanwhile_is_merged_again() {
-        let (case, tl) = agent_case("race");
+    fn a_writing_waits_for_the_lock_of_the_file_and_says_so_when_it_does_not_get_it() {
+        let (case, tl) = agent_case("lock");
         let file = case.join(AGENT_FILE);
         let store = Store::of_timeline(&tl).unwrap();
         set(&store, "WS01.faramir.csv", "notes", json!("first")).unwrap();
-        // another tool writes its object between faramir's reading and its writing
-        let mut n = 0;
-        store
-            .update(&mut |o| {
-                n += 1;
-                if n == 1 {
-                    other_tool_writes(&file, KEY, "caarea", json!({"procs": 3}));
-                    other_tool_writes(&file, "other.csv", "masstin", json!({"x": 1}));
-                }
-                o.set("notes", &json!("mine"));
-                Ok(())
-            })
-            .unwrap();
-        assert_eq!(n, 2, "the change was made again on what was there");
+        let before = std::fs::read_to_string(&file).unwrap();
+        // another program has the file locked: the writing waits its time, then says so with its code
+        let other = std::fs::File::open(&file).unwrap();
+        other.lock().unwrap();
+        let clock = std::time::Instant::now();
+        let e = store.write_within(&mut |o| { o.set("notes", &json!("second")); Ok(()) }, std::time::Duration::from_millis(120)).unwrap_err();
+        assert_eq!((e.code(), e.error_number()), ("ERR_CASE_STATE_BUSY", 8020));
+        assert!(clock.elapsed() >= std::time::Duration::from_millis(120));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before, "written without the lock");
+        assert_eq!(names(&case), ["case.agentc00pr", "case.json", "processed"], "no lock file, no temporary file");
+        // reading does not wait for anybody
+        assert_eq!(get(&store, "notes"), Some(json!("first")));
+        // the lock given back while it waits: the writing goes through
+        let waiting = {
+            let store = store.clone();
+            std::thread::spawn(move || store.write_within(&mut |o| { o.set("notes", &json!("second")); Ok(()) }, std::time::Duration::from_secs(5)))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        drop(other);
+        assert!(waiting.join().unwrap().unwrap());
+        assert_eq!(get(&store, "notes"), Some(json!("second")));
+        // a writer that waited holds the old file: it starts again on the one put in its place
+        let other = std::fs::File::open(&file).unwrap();
+        other.lock().unwrap();
+        let waiting = {
+            let store = store.clone();
+            std::thread::spawn(move || store.write_within(&mut |o| { o.set("window", &json!({"view": "timeline"})); Ok(()) }, std::time::Duration::from_secs(5)))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        // (the holder of the lock writes its own object of the file and puts the new file in place)
+        let mut whole = json_of(&file);
+        whole["timelines"][KEY]["caarea"] = json!({"procs": 3});
+        std::fs::write(case.join("new"), whole.to_string()).unwrap();
+        std::fs::rename(case.join("new"), &file).unwrap();
+        drop(other);
+        assert!(waiting.join().unwrap().unwrap());
         let whole = json_of(&file);
-        assert_eq!(whole["timelines"][KEY]["caarea"]["procs"], 3, "the other tool's object, written meanwhile, is kept");
-        assert_eq!(whole["timelines"]["other.csv"]["masstin"]["x"], 1);
-        assert_eq!(whole["timelines"][KEY]["faramir"]["notes"], "mine");
-        assert_eq!(names(&case), ["case.agentc00pr", "case.json", "processed"]);
-        // the same in faramir's own file: a key of faramir's object another writing set meanwhile
-        let dir = folder("race_own");
+        assert_eq!(whole["timelines"][KEY]["caarea"]["procs"], 3, "what the other program wrote while faramir waited was lost");
+        assert_eq!((whole["timelines"][KEY]["faramir"]["window"]["view"].as_str(), whole["timelines"][KEY]["faramir"]["notes"].as_str()), (Some("timeline"), Some("second")));
+        // the same routine keeps faramir's own file outside a case
+        let dir = folder("lock_own");
         let own = Store::of_timeline(&dir.join("SRV01.csv")).unwrap();
         set(&own, "SRV01.csv", "notes", json!("first")).unwrap();
-        let mut n = 0;
-        own.update(&mut |o| {
-            n += 1;
-            if n == 1 {
-                std::fs::write(&own.home, "{\"faramir_case\":1,\"timeline\":\"SRV01.csv\",\"notes\":\"first\",\"views\":{\"saved\":[1]}}").unwrap();
-            }
-            o.set("window", &json!({"view": "chronicle"}));
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!((n, get(&own, "views"), get(&own, "window")), (2, Some(json!({"saved": [1]})), Some(json!({"view": "chronicle"}))));
-        // a file that never stops changing: given up, with its code, and no temporary file left
-        let mut k = 0;
-        let e = store
-            .update(&mut |o| {
-                k += 1;
-                std::fs::write(&file, format!("{{\"agentc00pr_file\": 2, \"n\": {k}}}")).unwrap();
-                o.set("notes", &json!("again"));
-                Ok(())
-            })
-            .unwrap_err();
-        assert_eq!((e.code(), e.error_number(), k), ("ERR_CASE_STATE_BUSY", 8020, TRIES));
-        assert_eq!(names(&case), ["case.agentc00pr", "case.json", "processed"]);
+        let other = std::fs::File::open(&own.home).unwrap();
+        other.lock().unwrap();
+        assert_eq!(own.write_within(&mut |o| { o.set("notes", &json!("x")); Ok(()) }, std::time::Duration::from_millis(40)).unwrap_err().code(), "ERR_CASE_STATE_BUSY");
+        drop(other);
+        assert_eq!(names(&dir), ["SRV01.faramir"]);
+        // every writing of the file of the case adds one to its `rev`; one that changes nothing does not
+        let rev = || json_of(&file)["rev"].as_u64().unwrap();
+        let was = rev();
+        set(&store, "WS01.faramir.csv", "notes", json!("third")).unwrap();
+        set(&store, "WS01.faramir.csv", "notes", json!("third")).unwrap();
+        assert_eq!(rev(), was + 1);
+        // a file system with no locks to give: written all the same, read back, and nothing left behind
+        NO_LOCKS.set(true);
+        assert!(set(&store, "WS01.faramir.csv", "notes", json!("with no lock")).unwrap());
+        assert!(!set(&store, "WS01.faramir.csv", "notes", json!("with no lock")).unwrap());
+        let fresh = Store::of_timeline(&dir.join("fresh.csv")).unwrap();
+        assert!(set(&fresh, "fresh.csv", "notes", json!("made with no lock")).unwrap());
+        assert!(!Store::of_timeline(&dir.join("nothing.csv")).unwrap().update(&mut |_| Ok(())).unwrap());
+        NO_LOCKS.set(false);
+        assert_eq!((get(&store, "notes"), get(&fresh, "notes"), rev()), (Some(json!("with no lock")), Some(json!("made with no lock")), was + 2));
+        assert_eq!(names(&dir), ["SRV01.faramir", "fresh.faramir"]);
+        std::fs::remove_file(&fresh.home).unwrap();
+        assert!(no_locks_here(&std::io::Error::from(std::io::ErrorKind::Unsupported)) && !no_locks_here(&std::io::Error::from(std::io::ErrorKind::PermissionDenied)));
+        // a change that changes nothing where nothing is kept makes no file, not even for a moment's lock
+        let none = Store::of_timeline(&dir.join("none.csv")).unwrap();
+        assert!(!none.update(&mut |_| Ok(())).unwrap());
         assert_eq!(names(&dir), ["SRV01.faramir"]);
         let _ = std::fs::remove_dir_all(&case);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One of the processes of the test below: it adds one to a counter of
+    /// its own and to one they all share, as many times as it is told.
+    #[test]
+    fn a_writer_process_of_the_lossless_test() {
+        let (Ok(timeline), Ok(who), Ok(times)) = (std::env::var("FARAMIR_TEST_WRITER_TIMELINE"), std::env::var("FARAMIR_TEST_WRITER"), std::env::var("FARAMIR_TEST_WRITER_TIMES")) else { return };
+        let store = Store::of_timeline(Path::new(&timeline)).unwrap();
+        for _ in 0..times.parse::<usize>().unwrap() {
+            store
+                .update(&mut |o| {
+                    for key in ["shared", who.as_str()] {
+                        let n = o.value(key).and_then(|v| v.as_u64()).unwrap_or(0);
+                        o.set(key, &json!(n + 1));
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    /// Several PROCESSES, hundreds of writings each, in the file of a case
+    /// and in faramir's own file: not one is lost.
+    #[test]
+    fn several_processes_writing_hundreds_of_times_lose_nothing() {
+        const WRITERS: usize = 5;
+        const TIMES: usize = 200;
+        let (case, inside) = agent_case("lossless");
+        let out = folder("lossless_out");
+        let outside = out.join("WS01.csv");
+        // two timelines of the case, so that writers of different entries also meet
+        let second = case.join("processed").join("SRV01").join("faramir").join("SRV01.faramir.csv");
+        let exe = std::env::current_exe().unwrap();
+        let spawn = |timeline: &Path, who: String| {
+            std::process::Command::new(&exe)
+                .args(["statefile::tests::a_writer_process_of_the_lossless_test", "--exact", "--test-threads=1"])
+                .env("FARAMIR_TEST_WRITER_TIMELINE", timeline)
+                .env("FARAMIR_TEST_WRITER", who)
+                .env("FARAMIR_TEST_WRITER_TIMES", TIMES.to_string())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let mut children = Vec::new();
+        for i in 0..WRITERS {
+            children.push(spawn(&inside, format!("w{i}")));
+            children.push(spawn(&second, format!("w{i}")));
+            children.push(spawn(&outside, format!("w{i}")));
+        }
+        for child in children {
+            let done = child.wait_with_output().unwrap();
+            assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+        }
+        let whole = json_of(&case.join(AGENT_FILE));
+        for (said, mine) in [("inside", &whole["timelines"][KEY]["faramir"]), ("second", &whole["timelines"]["processed/SRV01/faramir/SRV01.faramir.csv"]["faramir"]), ("outside", &json_of(&out.join("WS01.faramir")))] {
+            assert_eq!(mine["shared"], json!(WRITERS * TIMES), "{said}: writings were lost");
+            for i in 0..WRITERS {
+                assert_eq!(mine[format!("w{i}")], json!(TIMES), "{said}: writer {i}");
+            }
+        }
+        assert_eq!(names(&case), ["case.agentc00pr", "case.json", "processed"], "a temporary file or a lock file was left");
+        assert_eq!(names(&out), ["WS01.faramir"]);
+        let _ = std::fs::remove_dir_all(&case);
+        let _ = std::fs::remove_dir_all(&out);
     }
 
     #[test]

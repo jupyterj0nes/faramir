@@ -173,7 +173,7 @@ impl App {
                 // (a timeline that is inside that case already has nothing to say: where it is says it)
                 let inside = self.loose.first().and_then(|t| crate::statefile::case_folder_of(t)).is_some_and(|f| crate::case::absolute(&f.to_string_lossy()).eq_ignore_ascii_case(&crate::case::absolute(&folder)));
                 if self.keeps() && !inside {
-                    self.keep(&[crate::case::Change::Fields(LINK_KEY, vec![("case", serde_json::json!(folder))])]);
+                    self.keep(vec![crate::case::Change::Fields(LINK_KEY, vec![("case", serde_json::json!(folder))])]);
                 }
                 if self.case.is_none() {
                     self.loose_link = Some(serde_json::json!({ "case": folder }));

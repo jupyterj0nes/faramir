@@ -529,6 +529,8 @@ fn test_err_case_ui_window() {
         (FaramirError::CaseStateOtherTimeline("x".into()), "ERR_CASE_STATE_OTHER_TIMELINE", 8022, "The file keeps another timeline: x"),
         (FaramirError::UiRestartFailed("x".into()), "ERR_CASE_UI_RESTART", 8023, "The window could not be started again drawn by the CPU: x"),
         (FaramirError::UiTimelineMemory("x".into()), "ERR_CASE_UI_TIMELINE_MEMORY", 8024, "The timeline does not fit in the memory that is free: x"),
+        (FaramirError::CaseRowsGone("x".into()), "ERR_CASE_ROWS_GONE", 8025, "The rows of the evidence of the case are gone from its cache: x"),
+        (FaramirError::CaseStateNoLock("x".into()), "ERR_CASE_STATE_NO_LOCK", 8026, "This folder gives no file locks: x"),
     ];
     for (err, code, number, said) in cases {
         assert_eq!((err.code(), err.error_number()), (code, number));

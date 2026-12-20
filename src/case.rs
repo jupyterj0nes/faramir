@@ -331,7 +331,7 @@ pub enum Change<'a> {
     /// there now (None when nothing is), it gives what to keep (a null takes
     /// the key out). A list is changed this way: what another writer added
     /// to it since it was read is still in it.
-    Edit(&'a str, Box<dyn Fn(Option<serde_json::Value>) -> serde_json::Value + 'a>),
+    Edit(&'a str, Box<dyn Fn(Option<serde_json::Value>) -> serde_json::Value + Send + 'a>),
 }
 
 impl Change<'_> {
@@ -423,6 +423,15 @@ pub fn set_key(path: &Path, key: &str, value: serde_json::Value) -> Result<(), F
     keep(Kept::Case(path), &[Change::Set(key, value)]).map(|_| ())
 }
 
+/// The rows of pieces of evidence that are gone from the cache of an
+/// agentc00pr case (`ERR_CASE_ROWS_GONE`, 8025): said once on stderr. The
+/// pieces come back as not read yet, and the next run reads them again.
+fn rows_gone_said(lost: Option<String>) {
+    if let Some(lost) = lost {
+        eprintln!("{}", FaramirError::CaseRowsGone(lost));
+    }
+}
+
 /// Now, UTC, as the case writes its dates.
 pub fn now() -> String {
     chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()
@@ -483,8 +492,11 @@ impl Case {
 
     /// The case given as `path`, read from its file.
     pub fn load(path: &Path) -> Result<Case, FaramirError> {
-        match Store::of_case(path).read()? {
-            Some(loaded) => Case::from_text(&loaded.text, &loaded.from),
+        match Store::of_case(path).read_with_rows()? {
+            Some((loaded, lost)) => {
+                rows_gone_said(lost);
+                Case::from_text(&loaded.text, &loaded.from)
+            }
             None => {
                 let why = std::fs::metadata(path).err().map(|e| e.to_string()).unwrap_or_else(|| "it is not a file".to_string());
                 Err(FaramirError::CaseUnreadable(format!("{}: {why}", path.display())))
@@ -513,8 +525,11 @@ impl Case {
 
     /// The case of `path`: read when it is there, new when it is not.
     pub fn open_or_new(path: &Path) -> Result<(Case, bool), FaramirError> {
-        match Store::of_case(path).read()? {
-            Some(loaded) => Case::from_text(&loaded.text, &loaded.from).map(|c| (c, false)),
+        match Store::of_case(path).read_with_rows()? {
+            Some((loaded, lost)) => {
+                rows_gone_said(lost);
+                Case::from_text(&loaded.text, &loaded.from).map(|c| (c, false))
+            }
             None => Ok((Case::new(path), true)),
         }
     }
@@ -534,6 +549,10 @@ impl Case {
     pub fn save(&self, path: &Path) -> Result<(), FaramirError> {
         let failed = |e: serde_json::Error| FaramirError::CaseWriteFailed(format!("{}: {e}", path.display()));
         let store = Store::for_case_write(path, &self.timeline_path(path));
+        // (in the file of an agentc00pr case: the case says which case file it was given as,
+        // and a timeline moved with -o leaves the entry it had)
+        let case_file = store.case_file_said(path);
+        let was = Store::of_case(path);
         let own = [
             (CASE_MARK, serde_json::json!(self.faramir_case)),
             ("name", serde_json::json!(self.name)),
@@ -552,6 +571,9 @@ impl Case {
                 }
                 object.set_raw("evidence", evidence.clone());
                 object.set("last_run", &last_run);
+                if let Some(case_file) = &case_file {
+                    object.set(crate::statefile::KEY_CASE_FILE, &serde_json::json!(case_file));
+                }
                 // what the case was read with goes into a file that is new; in one that
                 // is there, those keys are whoever wrote them last
                 if new {
@@ -561,7 +583,11 @@ impl Case {
                 }
                 Ok(())
             })
-            .map(|_| ())
+            .map(|_| ())?;
+        if was.shared.is_some() && was.shared != store.shared {
+            was.clear()?;
+        }
+        Ok(())
     }
 
     /// Where the timeline of the case at `case_path` is.
@@ -912,7 +938,9 @@ mod tests {
         let _ = get_key(&path, "notes");
         eprintln!("after, reading one key: {:.0} ms", ms(clock));
 
-        // the file of an agentc00pr case, with 40 timelines of which faramir keeps views, notes and the window
+        // The same case inside an agentc00pr case, with 40 other timelines of which faramir
+        // keeps views, notes and the window: what is in the one file of the case, and
+        // what it costs faramir and the other tools to write in it.
         let agent = dir.join("agent");
         std::fs::create_dir_all(agent.join("processed")).unwrap();
         std::fs::write(agent.join("case.json"), "{}").unwrap();
@@ -920,11 +948,22 @@ mod tests {
         for t in &timelines {
             keep(Kept::Timeline(t), &[Change::Set("notes", serde_json::json!("what is known of this host, a few lines of it")), Change::Fields("views", vec![("saved", serde_json::json!([{"name": "flagged", "filter": {"text": "powershell"}, "by_score": true}]))]), Change::Fields("window", vec![("view", serde_json::json!("timeline"))])]).unwrap();
         }
-        let file = agent.join("case.agentc00pr");
-        eprintln!("the file of the agentc00pr case, 40 timelines, no rows in it: {:.1} KB", std::fs::metadata(&file).unwrap().len() as f64 / 1024.0);
+        let inside = agent.join("lab.faramir");
         let clock = std::time::Instant::now();
-        keep(Kept::Timeline(&timelines[7]), &[Change::Set("notes", serde_json::json!("changed"))]).unwrap();
-        eprintln!("  faramir keeps a note in it: {:.1} ms", ms(clock));
+        case.save(&inside).unwrap();
+        eprintln!("inside an agentc00pr case: the run writes the case in {:.0} ms", ms(clock));
+        let file = agent.join("case.agentc00pr");
+        let whole: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let object = whole["timelines"]["lab.csv"]["faramir"].to_string();
+        let rows_file = Store::of_case(&inside).rows_file().unwrap();
+        eprintln!("  case.agentc00pr, 41 timelines: {:.1} KB; faramir's object of the case of 400,000 rows in it: {:.1} KB", std::fs::metadata(&file).unwrap().len() as f64 / 1024.0, object.len() as f64 / 1024.0);
+        eprintln!("  its rows, in cache/faramir of the case: {:.1} MB", std::fs::metadata(&rows_file).unwrap().len() as f64 / 1048576.0);
+        let clock = std::time::Instant::now();
+        keep(Kept::Case(&inside), &[Change::Set("notes", serde_json::json!("changed"))]).unwrap();
+        eprintln!("  faramir keeps a note of the case: {:.1} ms", ms(clock));
+        let clock = std::time::Instant::now();
+        let read = Case::load(&inside).unwrap();
+        eprintln!("  the case read to be run, rows and all ({} rows): {:.0} ms", read.evidence.iter().map(|e| e.rows.len()).sum::<usize>(), ms(clock));
         let other = |file: &Path| {
             let clock = std::time::Instant::now();
             let mut whole: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
@@ -938,7 +977,7 @@ mod tests {
         let with_rows = format!("{{\"agentc00pr_file\": 2, \"timelines\": {{\"lab.csv\": {{\"faramir\": {rows}}}}}}}");
         let heavy = dir.join("heavy.agentc00pr");
         std::fs::write(&heavy, with_rows).unwrap();
-        eprintln!("the same file with the rows of the case in it: {:.1} MB", std::fs::metadata(&heavy).unwrap().len() as f64 / 1048576.0);
+        eprintln!("the same file if the rows were in it: {:.1} MB", std::fs::metadata(&heavy).unwrap().len() as f64 / 1048576.0);
         eprintln!("  another tool writes its own object in it (parse, set, write): {:.0} ms", other(&heavy));
         let _ = std::fs::remove_dir_all(&dir);
     }
