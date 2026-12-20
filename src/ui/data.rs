@@ -190,6 +190,20 @@ impl Row {
     }
 }
 
+/// What is said of a timeline some of whose lines did not have the 19 columns
+/// (`ERR_CASE_TIMELINE_ROWS`); nothing when every line had them.
+pub fn odd_rows_said(odd: usize) -> Option<String> {
+    (odd > 0).then(|| {
+        format!(
+            "{odd} line{} of the timeline {} not have its 19 columns (cut short, a quote left open, or edited by hand). {} read all the same, with what is missing left empty; look at the file before trusting {}. A mark written from here writes every line with its 19 columns again",
+            if odd == 1 { "" } else { "s" },
+            if odd == 1 { "does" } else { "do" },
+            if odd == 1 { "It is" } else { "They are" },
+            if odd == 1 { "that row" } else { "those rows" }
+        )
+    })
+}
+
 /// What the window writes where a row has no date.
 pub const NO_DATE: &str = "no date";
 
@@ -258,6 +272,9 @@ pub struct Timeline {
     pub users: Vec<(String, usize)>,
     pub found: Vec<(String, usize)>,
     pub systems: Vec<(String, usize)>,
+    /// Lines of the file that did not have the 19 columns (cut short, a quote
+    /// left open, edited by hand): read all the same, counted here to be said.
+    pub odd_rows: usize,
 }
 
 fn counted<'a>(values: impl Iterator<Item = &'a str>) -> Vec<(String, usize)> {
@@ -307,12 +324,36 @@ impl Timeline {
         let users = counted(rows.iter().map(|r| r.user()));
         let found = counted(rows.iter().map(|r| r.cols[col::STATE].as_str()));
         let systems = counted(rows.iter().map(|r| r.os));
-        Timeline { rows, hosts, techniques, span, states, marked, users, found, systems }
+        Timeline { rows, hosts, techniques, span, states, marked, users, found, systems, odd_rows: 0 }
     }
 
     /// Reads a faramir CSV. A file that is not one (another header) is refused.
     pub fn load(path: &Path) -> Result<Timeline, String> {
-        Ok(Timeline::from_rows(Timeline::read_rows(path)?))
+        let (rows, odd_rows) = Timeline::read_rows(path)?;
+        Ok(Timeline { odd_rows, ..Timeline::from_rows(rows) })
+    }
+
+    /// Whether the file is there and starts as a timeline faramir wrote: its
+    /// first line and nothing else is read. What `load` would refuse, said
+    /// before anything is opened on it.
+    pub fn check_header(path: &Path) -> Result<(), String> {
+        let mut reader = csv::ReaderBuilder::new().has_headers(true).flexible(true).from_path(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Timeline::header_of(&mut reader, path).map(|_| ())
+    }
+
+    /// The first line of the file, checked: faramir's 19 columns, as written now
+    /// or before. A byte order mark before them (a file saved by a spreadsheet)
+    /// is not part of the first name.
+    fn header_of(reader: &mut csv::Reader<std::fs::File>, path: &Path) -> Result<(), String> {
+        let header = reader.byte_headers().map_err(|e| format!("{}: {e}", path.display()))?.iter().map(|f| String::from_utf8_lossy(f).into_owned()).collect::<Vec<_>>().join(",");
+        let header = header.trim_start_matches('\u{feff}');
+        if header.trim().is_empty() {
+            return Err(format!("{}: the file is empty: not a faramir timeline (its first line is faramir's 19 columns)", path.display()));
+        }
+        if !csv_out::is_header(header.trim_end()) {
+            return Err(format!("{}: not a faramir timeline (its first line is not faramir's 19 columns)", path.display()));
+        }
+        Ok(())
     }
 
     /// Reads several faramir CSVs as one timeline (the timelines of a case of
@@ -320,36 +361,49 @@ impl Timeline {
     /// without a date first, each knowing the file it came from.
     pub fn load_many(paths: &[std::path::PathBuf]) -> Result<Timeline, String> {
         let mut rows = Vec::new();
+        let mut odd_rows = 0;
         for (i, p) in paths.iter().enumerate() {
-            let mut of_file = Timeline::read_rows(p)?;
+            let (mut of_file, odd) = Timeline::read_rows(p)?;
             for r in of_file.iter_mut() {
                 r.file = i as u16;
             }
             rows.append(&mut of_file);
+            odd_rows += odd;
         }
         if paths.len() > 1 {
             rows.sort_by_key(|r| r.time.unwrap_or(0));
         }
-        Ok(Timeline::from_rows(rows))
+        Ok(Timeline { odd_rows, ..Timeline::from_rows(rows) })
     }
 
-    fn read_rows(path: &Path) -> Result<Vec<Row>, String> {
+    /// The rows of the file, and how many of its lines did not have the 19
+    /// columns. Nothing in a line stops the reading: bytes that are not UTF-8
+    /// (a file saved in another encoding) are read as the replacement
+    /// character, a line cut short has its missing columns empty, and what a
+    /// line has past the 19th is not read.
+    fn read_rows(path: &Path) -> Result<(Vec<Row>, usize), String> {
         let mut reader = csv::ReaderBuilder::new().has_headers(true).flexible(true).from_path(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let header = reader.headers().map_err(|e| format!("{}: {e}", path.display()))?.iter().collect::<Vec<_>>().join(",");
-        if !csv_out::is_header(&header) {
-            return Err(format!("{}: not a faramir timeline (its first line is not faramir's 19 columns)", path.display()));
-        }
-        let mut rows = Vec::new();
-        for rec in reader.records() {
-            let rec = rec.map_err(|e| format!("{}: {e}", path.display()))?;
+        Timeline::header_of(&mut reader, path)?;
+        let (mut rows, mut odd) = (Vec::new(), 0);
+        let mut rec = csv::ByteRecord::new();
+        loop {
+            match reader.read_byte_record(&mut rec) {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(e) => return Err(format!("{}: {e}", path.display())),
+            }
+            if rec.len() != COLUMNS {
+                odd += 1;
+            }
             let mut cols: [String; COLUMNS] = Default::default();
             for (i, f) in rec.iter().take(COLUMNS).enumerate() {
+                let f = String::from_utf8_lossy(f);
                 // (save() escapes again: reading the escaped value would add a `'` on every save)
-                cols[i] = csv_out::undefuse(f).to_string();
+                cols[i] = csv_out::undefuse(&f).to_string();
             }
             rows.push(Row::new(cols));
         }
-        Ok(rows)
+        Ok((rows, odd))
     }
 
     /// Writes the timeline back, as faramir writes it (the analyst's marks changed).
@@ -1249,6 +1303,59 @@ mod tests {
         assert_eq!((w[0][10], w[2][3], w[3][8]), (2, 1, 1));
         assert_eq!(top(&t, &shown, 2), vec![3, 1], "significant by score, then candidates");
         assert_eq!(top(&t, &shown, 10).len(), 3);
+    }
+
+    /// A timeline that passed through other hands is read: a byte order mark, the
+    /// line ends of Windows, a line cut short, a quote left open, bytes that are
+    /// not UTF-8. What is not a timeline at all is refused, and said.
+    #[test]
+    fn a_timeline_that_passed_through_other_hands_is_read() {
+        let dir = std::env::temp_dir().join(format!("faramir_ui_odd_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.csv");
+        let line = |host: &str, cmd: &str| format!("2026-01-03 00:00:00.000,{host},windows:persistence:registry_run_key,0,live,alice,,,,,,,{cmd},HKLM,habitual,0,,,");
+        let load = |bytes: Vec<u8>| {
+            std::fs::write(&path, bytes).unwrap();
+            Timeline::load(&path)
+        };
+        // as a spreadsheet saves it: a byte order mark, CRLF
+        let t = load(format!("\u{feff}{}\r\n{}\r\n{}\r\n", csv_out::HEADER, line("A", "a.exe"), line("B", "b.exe")).into_bytes()).unwrap();
+        assert_eq!((t.rows.len(), t.odd_rows), (2, 0));
+        assert_eq!((t.rows[0].cols[col::TIME].as_str(), t.rows[1].cols[col::COMMAND].as_str()), ("2026-01-03 00:00:00.000", "b.exe"));
+        assert!(Timeline::check_header(&path).is_ok());
+        // the header of before, and only a header
+        assert_eq!(load(format!("{}\n", csv_out::LEGACY_HEADER).into_bytes()).unwrap().rows.len(), 0);
+        // a line cut short, one with a column too many, and an empty one between them
+        let t = load(format!("{}\n{}\n2026-01-04 00:00:00.000,C,windows:persistence:windows_service\n\n{},extra\n", csv_out::HEADER, line("A", "a.exe"), line("D", "d.exe")).into_bytes()).unwrap();
+        assert_eq!((t.rows.len(), t.odd_rows), (3, 2));
+        assert_eq!((t.rows[1].cols[col::HOST].as_str(), t.rows[1].cols[col::COMMAND].as_str(), t.rows[2].cols[col::COMMAND].as_str()), ("C", "", "d.exe"));
+        // a quote left open takes what follows into one field: read, and counted
+        let t = load(format!("{}\n{}\n2026-01-04 00:00:00.000,C,\"open,and,never,closed\n{}\n", csv_out::HEADER, line("A", "a.exe"), line("D", "d.exe")).into_bytes()).unwrap();
+        assert_eq!((t.rows.len(), t.odd_rows), (2, 1));
+        // bytes that are not UTF-8 (Latin-1 from another program): the row is read
+        let mut bytes = format!("{}\n", csv_out::HEADER).into_bytes();
+        bytes.extend_from_slice(b"2026-01-03 00:00:00.000,A,windows:persistence:registry_run_key,0,live,jos\xe9,,,,,,,C:\\caf\xe9.exe,HKLM,habitual,0,,,\n");
+        let t = load(bytes).unwrap();
+        assert_eq!((t.rows.len(), t.odd_rows), (1, 0));
+        assert_eq!(t.rows[0].cols[col::COMMAND], "C:\\caf\u{fffd}.exe");
+        // written back, every line has its 19 columns again
+        let t = load(format!("{}\n2026-01-04 00:00:00.000,C,windows:persistence:windows_service\n", csv_out::HEADER).into_bytes()).unwrap();
+        t.save(&path).unwrap();
+        let back = Timeline::load(&path).unwrap();
+        assert_eq!((back.rows.len(), back.odd_rows, back.rows[0].cols[col::HOST].as_str()), (1, 0, "C"));
+        // what is not a timeline: empty, another table, a file that is not there
+        assert!(load(Vec::new()).unwrap_err().contains("the file is empty"));
+        assert!(load(b"\n\n".to_vec()).unwrap_err().contains("the file is empty"));
+        assert!(load(b"a,b,c\n1,2,3\n".to_vec()).unwrap_err().contains("not a faramir timeline"));
+        assert!(Timeline::check_header(&path).unwrap_err().contains("not a faramir timeline"));
+        assert!(Timeline::load(&dir.join("none.csv")).is_err() && Timeline::check_header(&dir.join("none.csv")).is_err());
+        // several files: the lines that are not whole are counted over all of them
+        let (a, b) = (dir.join("a.csv"), dir.join("b.csv"));
+        std::fs::write(&a, format!("{}\n{}\nshort\n", csv_out::HEADER, line("A", "a.exe"))).unwrap();
+        std::fs::write(&b, format!("{}\nshort,too\n", csv_out::HEADER)).unwrap();
+        assert_eq!(Timeline::load_many(&[a, b]).unwrap().odd_rows, 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -327,10 +327,54 @@ fn the_options_agentc00pr_opens_the_window_with_are_checked() {
 fn a_row_badly_named_to_the_window_is_refused() {
     let (code, _, err) = run(&["--ui", "--ui-event", "nope"]);
     assert_eq!(code, 2);
-    assert!(err.contains("TIME,USER,ORIGIN,HOST"), "{err}");
+    assert!(err.starts_with("[ERR_CASE_UI_EVENT - 8015] ") && err.contains("TIME,USER,ORIGIN,HOST"), "{err}");
     let (code, _, err) = run(&["--ui", "--ui-events-file", "no/such/rows.txt"]);
     assert_eq!(code, 2);
-    assert!(err.contains("--ui-events-file"), "{err}");
+    assert!(err.starts_with("[ERR_CASE_UI_EVENT - 8015] ") && err.contains("--ui-events-file"), "{err}");
+}
+
+/// A timeline the window is asked to open that is not there, or is not one of
+/// faramir's, is said to whoever started it (a terminal, agentc00pr), with its
+/// code, and no window opens on nothing.
+#[cfg(feature = "ui")]
+#[test]
+fn a_timeline_the_window_cannot_open_is_said_before_any_window() {
+    let d = TempDir::new("ui_timeline_bad");
+    let (code, _, err) = run(&["--ui", "--ui-timeline", &s(&d.join("none.csv"))]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.starts_with("[ERR_CASE_UI_TIMELINE - 8012] ") && err.contains("--ui-timeline") && err.contains("none.csv"), "{err}");
+    let other = d.join("other.csv");
+    std::fs::write(&other, "a,b,c\n1,2,3\n").unwrap();
+    let (code, _, err) = run(&["--ui", "--ui-timeline", &s(&other)]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("ERR_CASE_UI_TIMELINE") && err.contains("not a faramir timeline"), "{err}");
+    let empty = d.join("empty.csv");
+    std::fs::write(&empty, "").unwrap();
+    let (code, _, err) = run(&["--ui", "--ui-timeline", &s(&empty)]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("ERR_CASE_UI_TIMELINE") && err.contains("the file is empty"), "{err}");
+}
+
+/// A timeline with lines that are not whole is read from the command line all
+/// the same, and said on stderr with its code; the table is not touched by it.
+#[test]
+fn lines_of_the_timeline_that_are_not_whole_are_said_from_the_command_line() {
+    let d = TempDir::new("case_odd_rows");
+    let a = host(&d, "WS01", r"C:\Users\Public\a.exe");
+    let case = s(&d.join("lab.faramir"));
+    let (code, out, err) = run(&["--case", &case, "-d", &s(&a)]);
+    assert_eq!(code, 0, "{out}{err}");
+    let (code, whole, err) = run(&["--case", &case, "--rows"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(!err.contains("ERR_CASE_TIMELINE_ROWS"), "{err}");
+    let csv = d.join("lab.csv");
+    let mut text = std::fs::read_to_string(&csv).unwrap_or_else(|e| panic!("{}: {e}", csv.display()));
+    text.push_str("2026-02-02 00:00:00.000,WS09,windows:persistence:windows_service\n");
+    std::fs::write(&csv, text).unwrap();
+    let (code, table, err) = run(&["--case", &case, "--rows"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("[ERR_CASE_TIMELINE_ROWS - 8017] ") && err.contains("1 line of the timeline does not have its 19 columns"), "{err}");
+    assert!(table.lines().count() == whole.lines().count() + 1 && table.contains("WS09"), "{table}");
 }
 
 /// A technique is explained from the command line, by the name a timeline

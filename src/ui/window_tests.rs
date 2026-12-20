@@ -510,3 +510,110 @@ fn an_error_stays_on_screen_longer_than_a_plain_message() {
     assert!(toast_seconds(&long, theme::ACCENT) > 15.0 && toast_seconds(&long, theme::ACCENT) <= 20.0);
     assert!(toast_seconds(&long, theme::EMBER) > 20.0 && toast_seconds(&long, theme::EMBER) <= 30.0);
 }
+
+/// Rows named from outside (agentc00pr names them) that are not in the
+/// timeline are said with their code, and the ones that are, are shown.
+#[test]
+fn rows_named_that_are_not_in_the_timeline_are_said() {
+    use super::agent::Named;
+    let dir = scratch("named");
+    let csv = dir.join("t.csv");
+    Timeline::from_rows(rows(12)).save(&csv).unwrap();
+    let t = on_disk(&csv);
+    let there = super::agent::event_of_row(&t.rows[4]).unwrap();
+    let gone = "2031-05-05 05:05:05.000000,alice,,WS77,windows:persistence:registry_run_key,C:\\gone.exe";
+    let named = |lines: &[&str]| lines.iter().map(|l| Named::parse(l).unwrap()).collect::<Vec<_>>();
+    // every one found: nothing is said
+    assert_eq!(super::named_not_found(&named(&[&there]), &t), None);
+    // one of two is not there
+    let said = super::named_not_found(&named(&[&there, gone]), &t).unwrap();
+    assert!(said.starts_with("1 of the 2 rows named was not found (2031-05-05 05:05 · WS77 · windows:persistence:registry_run_key · C:\\gone.exe): the others are shown"), "{said}");
+    // none is: what to do is said
+    let said = super::named_not_found(&named(&[gone, gone, gone]), &t).unwrap();
+    assert!(said.starts_with("3 of the 3 rows named were not found (") && said.contains(" and 1 more") && said.contains("none of them is shown") && said.contains("Esc"), "{said}");
+    // in the window: the row that is there is the one shown, open, and the other is said with its code
+    let mut w = Win::open(dir.clone(), StartOptions { timelines: vec![csv.clone()], events: named(&[&there, gone]), ..Default::default() });
+    w.frames(2);
+    assert_eq!(w.app.shown.len(), 1);
+    assert_eq!(w.selected_command(), Some(t.rows[4].cols[col::COMMAND].clone()));
+    let toast = w.app.toast.clone().unwrap().0;
+    assert!(toast.starts_with("[ERR_CASE_UI_EVENT_NOT_FOUND - 8016] ") && toast.contains("WS77"), "{toast}");
+    // none there: the table is empty, it is said, and Esc brings the rows back
+    let mut w = Win::open(dir, StartOptions { timelines: vec![csv], events: named(&[gone]), ..Default::default() });
+    w.frames(2);
+    assert!(w.app.shown.is_empty() && w.app.toast.clone().unwrap().0.contains("ERR_CASE_UI_EVENT_NOT_FOUND"));
+    w.key(egui::Key::Escape);
+    assert_eq!(w.app.shown.len(), 12);
+}
+
+/// A timeline with lines that are not whole opens, with every row, and says so.
+#[test]
+fn a_timeline_with_lines_that_are_not_whole_opens_and_says_so() {
+    let dir = scratch("odd");
+    let csv = dir.join("t.csv");
+    Timeline::from_rows(rows(6)).save(&csv).unwrap();
+    let mut text = std::fs::read_to_string(&csv).unwrap();
+    text.push_str("2026-02-02 00:00:00.000,WS09,windows:persistence:windows_service\n");
+    std::fs::write(&csv, format!("\u{feff}{text}")).unwrap();
+    let mut w = Win::open(dir, StartOptions { timelines: vec![csv.clone()], view: Some("timeline".into()), ..Default::default() });
+    w.frames(2);
+    assert_eq!(w.app.timeline.rows.len(), 7);
+    let toast = w.app.toast.clone().unwrap().0;
+    assert!(toast.starts_with("[ERR_CASE_TIMELINE_ROWS - 8017] ") && toast.contains("1 line of the timeline does not have its 19 columns"), "{toast}");
+    assert_eq!(super::data::odd_rows_said(0), None);
+    assert!(super::data::odd_rows_said(3).unwrap().starts_with("3 lines of the timeline do not have"));
+    // a mark writes the file whole: read again, nothing is odd
+    w.click(w.row_spot(0));
+    w.key(egui::Key::B);
+    assert!(on_disk(&csv).rows.iter().any(|r| r.is_marked()), "{:?} {:?}", w.app.selected, w.app.toast);
+    assert_eq!(on_disk(&csv).odd_rows, 0);
+    assert_eq!(on_disk(&csv).rows.len(), 7);
+}
+
+/// The verdict and the notes of the row being read without leaving the
+/// keyboard: S, C, B, Enter into the notes, Ctrl+Enter writes them.
+#[test]
+fn a_row_is_marked_and_noted_from_the_keyboard() {
+    let mut w = Win::on_rows("mark_keys", rows(40));
+    let csv = w.csv();
+    let verdict = |n: usize| on_disk(&csv).rows[n].cols[col::VERDICT].clone();
+    // no row open: a letter marks nothing
+    w.key(egui::Key::S);
+    assert!(on_disk(&csv).rows.iter().all(|r| !r.is_marked()));
+    // Enter opens the first row in sight
+    w.key(egui::Key::Enter);
+    assert_eq!(w.app.selected, Some(0));
+    w.key(egui::Key::J);
+    w.key(egui::Key::S);
+    assert_eq!(verdict(1), "suspicious");
+    w.key(egui::Key::C);
+    assert_eq!(verdict(1), "confirmed");
+    w.key(egui::Key::B);
+    assert_eq!(verdict(1), "benign");
+    // the same letter again takes the verdict off; the row stays open all along
+    w.key(egui::Key::B);
+    assert_eq!(verdict(1), "");
+    assert_eq!(w.app.selected, Some(1));
+    // with Ctrl the letters are somebody else's (Ctrl+C copies, Ctrl+S saves elsewhere)
+    for key in [egui::Key::S, egui::Key::C, egui::Key::B] {
+        w.key_with(egui::Modifiers::COMMAND, key);
+        w.key_with(egui::Modifiers::CTRL, key);
+    }
+    assert_eq!(verdict(1), "");
+    // Enter: the caret is in the notes, and what is typed there marks nothing
+    w.key(egui::Key::S);
+    w.key(egui::Key::Enter);
+    assert!(w.ctx.text_edit_focused());
+    w.type_text("seen by bcs");
+    w.key(egui::Key::B);
+    assert_eq!(verdict(1), "suspicious");
+    assert_eq!(on_disk(&csv).rows[1].cols[col::NOTES], "");
+    // Ctrl+Enter writes the notes with the verdict as it was, with no line added, and gives the keys back
+    w.key_with(egui::Modifiers::COMMAND, egui::Key::Enter);
+    let t = on_disk(&csv);
+    assert_eq!((t.rows[1].cols[col::VERDICT].as_str(), t.rows[1].cols[col::NOTES].as_str()), ("suspicious", "seen by bcs"));
+    assert!(!w.ctx.text_edit_focused());
+    w.key(egui::Key::J);
+    assert_eq!(w.app.selected, Some(2));
+    assert_eq!(w.app.notes, "");
+}

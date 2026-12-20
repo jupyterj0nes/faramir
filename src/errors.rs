@@ -371,6 +371,12 @@ pub enum FaramirError {
     UiMarkNotWritten(String),
     /// The window: the row a mark was for is not in the timeline any more (a run, or another program, wrote it again without it) (8014)
     UiMarkRowGone(String),
+    /// A `--ui-event` that names no row (fewer than four fields, a time that is not one, every field empty), or a `--ui-events-file` that cannot be read (8015)
+    UiEventInvalid(String),
+    /// The window: rows named with `--ui-event` / `--ui-events-file` that are not in the timelines opened (8016)
+    UiEventNotFound(String),
+    /// Lines of a timeline that do not have its 19 columns: cut short, a quote left open, edited by hand. They are read all the same (8017)
+    CaseTimelineRowsOdd(String),
     // ─── 9000..9999: The machine faramir runs on (`--live`) ────────────────
     /// `--live` on a system faramir cannot read while it runs (9001)
     LiveUnsupported(String),
@@ -588,6 +594,9 @@ impl FaramirError {
             Self::UiTimelineUnreadable(_) => "ERR_CASE_UI_TIMELINE",
             Self::UiMarkNotWritten(_) => "ERR_CASE_UI_MARK_WRITE",
             Self::UiMarkRowGone(_) => "ERR_CASE_UI_MARK_ROW_GONE",
+            Self::UiEventInvalid(_) => "ERR_CASE_UI_EVENT",
+            Self::UiEventNotFound(_) => "ERR_CASE_UI_EVENT_NOT_FOUND",
+            Self::CaseTimelineRowsOdd(_) => "ERR_CASE_TIMELINE_ROWS",
             Self::LiveUnsupported(_) => "ERR_LIVE_UNSUPPORTED",
             Self::LiveNotElevated(_) => "ERR_LIVE_NOT_ELEVATED",
             Self::LiveSnapshotFailed(_) => "ERR_LIVE_SNAPSHOT",
@@ -785,6 +794,9 @@ impl FaramirError {
             Self::UiTimelineUnreadable(_) => 8012,
             Self::UiMarkNotWritten(_) => 8013,
             Self::UiMarkRowGone(_) => 8014,
+            Self::UiEventInvalid(_) => 8015,
+            Self::UiEventNotFound(_) => 8016,
+            Self::CaseTimelineRowsOdd(_) => 8017,
             Self::LiveUnsupported(_) => 9001,
             Self::LiveNotElevated(_) => 9002,
             Self::LiveSnapshotFailed(_) => 9003,
@@ -810,7 +822,7 @@ impl FaramirError {
     /// Severity of the condition. Everything is an `Error` unless listed here.
     pub fn severity(&self) -> Severity {
         match self {
-            Self::CaseEvidenceMissing(_) | Self::ResourceWait(_) | Self::UiMarkRowGone(_) => Severity::Warning,
+            Self::CaseEvidenceMissing(_) | Self::ResourceWait(_) | Self::UiMarkRowGone(_) | Self::UiEventNotFound(_) | Self::CaseTimelineRowsOdd(_) => Severity::Warning,
             Self::StaleRunsCleaned(_) => Severity::Info,
             Self::HiveDirtyNoLogs(_)
             | Self::TxLogReplayFailed(_)
@@ -1078,6 +1090,9 @@ impl FaramirError {
             | Self::UiTimelineUnreadable(s)
             | Self::UiMarkNotWritten(s)
             | Self::UiMarkRowGone(s)
+            | Self::UiEventInvalid(s)
+            | Self::UiEventNotFound(s)
+            | Self::CaseTimelineRowsOdd(s)
             | Self::LiveUnsupported(s)
             | Self::LiveNotElevated(s)
             | Self::LiveSnapshotFailed(s)
@@ -1271,6 +1286,9 @@ impl FaramirError {
             Self::UiTimelineUnreadable(e()),
             Self::UiMarkNotWritten(e()),
             Self::UiMarkRowGone(e()),
+            Self::UiEventInvalid(e()),
+            Self::UiEventNotFound(e()),
+            Self::CaseTimelineRowsOdd(e()),
             Self::LiveUnsupported(e()),
             Self::LiveNotElevated(e()),
             Self::LiveSnapshotFailed(e()),
@@ -1470,6 +1488,9 @@ impl fmt::Display for FaramirError {
             Self::UiTimelineUnreadable(s) => write!(f, "The timeline could not be read: {}", s),
             Self::UiMarkNotWritten(s) => write!(f, "The mark was not written to the timeline: {}", s),
             Self::UiMarkRowGone(s) => write!(f, "The row is not in the timeline any more: {}", s),
+            Self::UiEventInvalid(s) => write!(f, "Not a row named to the window: {}", s),
+            Self::UiEventNotFound(s) => write!(f, "Rows named to the window are not in its timelines: {}", s),
+            Self::CaseTimelineRowsOdd(s) => write!(f, "Lines of the timeline without its 19 columns: {}", s),
             Self::LiveUnsupported(s) => write!(f, "This machine cannot be read while it runs: {}", s),
             Self::LiveNotElevated(s) => write!(f, "Administrator rights are needed: {}", s),
             Self::LiveSnapshotFailed(s) => write!(f, "No shadow copy of this machine: {}", s),

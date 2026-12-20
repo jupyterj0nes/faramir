@@ -141,7 +141,7 @@ const ANALYSE_HINT: &str = "Reads the pieces of evidence that are new, then hunt
 const ADD_FILES_HINT: &str = "Choose evidence files to add: disk images (E01, VMDK, VHDX, QCOW2, raw) or triage packages (zip, tar).";
 const ADD_FOLDER_HINT: &str = "Choose a folder to add as evidence: a mounted volume, or a triage that was extracted.";
 const OPEN_CASE_HINT: &str = "Open another case (Ctrl+O).";
-const ROW_KEYS: &str = "Click: open the details of the row; they stay open until Esc or Close. Right click: copy, filter or mark.";
+const ROW_KEYS: &str = "Click: open the details of the row; they stay open until Esc or Close. With a row open: S, C, B set its verdict, Enter goes to its notes. Right click: copy, filter or mark.";
 
 const AGENT_HINT: &str = "On to agentc00pr, the case workbench of the family: this timeline into a case of it, next to what the other tools say of the same evidence. A row is taken there from its detail, the rows shown from the bar over the table.";
 
@@ -1697,9 +1697,9 @@ fn detail(app: &mut App, ui: &mut Ui, row: u32, actions: &mut Vec<Action>) {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 for v in data::VERDICTS {
                     let tip = match v {
-                        "suspicious" => "Suspicious: this entry needs more looking into. Click to set it; click again to remove it.",
-                        "confirmed" => "Confirmed: this entry is part of the intrusion. Click to set it; click again to remove it.",
-                        "benign" => "Benign: this entry is legitimate. Click to set it; click again to remove it.",
+                        "suspicious" => "Suspicious: this entry needs more looking into. Click to set it; click again to remove it. Key: S.",
+                        "confirmed" => "Confirmed: this entry is part of the intrusion. Click to set it; click again to remove it. Key: C.",
+                        "benign" => "Benign: this entry is legitimate. Click to set it; click again to remove it. Key: B.",
                         _ => "Click to set this verdict; click again to remove it.",
                     };
                     if chip_r(ui, v, current == v, theme::verdict_color(v)).on_hover_text(tip).clicked() {
@@ -1709,14 +1709,23 @@ fn detail(app: &mut App, ui: &mut Ui, row: u32, actions: &mut Vec<Action>) {
                 }
             });
             ui.add_space(2.0);
-            ui.label(RichText::new("NOTES").font(theme::font(10.5)).color(theme::DIM)).on_hover_text("Your notes on this row. They are saved in the timeline when you press Save notes.");
+            ui.label(RichText::new("NOTES").font(theme::font(10.5)).color(theme::DIM)).on_hover_text("Your notes on this row. They are saved in the timeline when you press Save notes, or Ctrl+Enter while typing (Cmd+Enter on a Mac). Enter, with the row open, puts the caret here.");
             let edit = ui.add(egui::TextEdit::multiline(&mut app.notes).desired_rows(4).desired_width(f32::INFINITY).hint_text(RichText::new("What you found. Kept in the timeline, and carried onto the next one written.").color(theme::FAINT)));
             app.notes_box = Some(edit.rect);
+            if std::mem::take(&mut app.focus_notes) {
+                edit.request_focus();
+            }
+            // Ctrl+Enter (Cmd on a Mac) while typing: the notes are written, and the keys are the table's again
+            let write_now = edit.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
+            if write_now {
+                edit.surrender_focus();
+                actions.push(Action::Mark(row, current.clone(), app.notes.clone()));
+            }
             ui.horizontal(|ui| {
                 let changed = app.notes != r.cols[col::NOTES];
                 if ui
                     .add_enabled(changed, egui::Button::new(RichText::new("Save notes").color(if changed { theme::BG_DEEP } else { theme::FAINT })).fill(if changed { theme::ACCENT } else { theme::CARD_HI }).corner_radius(8))
-                    .on_hover_text("Write these notes to the timeline, with the verdict of the row.")
+                    .on_hover_text("Write these notes to the timeline, with the verdict of the row. Ctrl+Enter while typing does the same (Cmd+Enter on a Mac).")
                     .on_disabled_hover_text("Nothing to save: the notes have not changed.")
                     .clicked()
                 {
@@ -2259,6 +2268,9 @@ pub(super) fn about(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action
                 ("PgUp  PgDn", "a page of rows at a time"),
                 ("Home  End", "the first row · the last"),
                 ("N  ·  Shift+N", "the next · the previous flagged row"),
+                ("S  C  B", "suspicious · confirmed · benign, on the open row"),
+                ("Enter", "open the row, then write its notes"),
+                ("Ctrl+Enter", "in the notes: save them"),
                 ("Esc", "close the row, then clear the filter"),
                 ("right click", "copy, filter or mark a row"),
                 ("F5", "present the rows, one by one"),

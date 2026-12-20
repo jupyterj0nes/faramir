@@ -65,6 +65,10 @@ pub fn timeline_of(case_path: &Path, case: &Case) -> Result<(PathBuf, Timeline),
         return Err(FaramirError::CaseUnreadable(format!("{}: the case has no timeline yet (its evidence has not been read: run `faramir --case` on it first)", path.display())));
     }
     let timeline = Timeline::load(&path).map_err(|e| FaramirError::CaseUnreadable(format!("the timeline of the case: {e}")))?;
+    // (lines that are not whole are read all the same, and said: what is printed of them may miss a column)
+    if let Some(said) = rows::odd_rows_said(timeline.odd_rows) {
+        eprintln!("{}", FaramirError::CaseTimelineRowsOdd(format!("{}: {said}", path.display())));
+    }
     Ok((path, timeline))
 }
 

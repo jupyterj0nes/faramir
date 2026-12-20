@@ -519,6 +519,9 @@ fn test_err_case_ui_window() {
         (FaramirError::UiTimelineUnreadable("t.csv: not a faramir timeline".into()), "ERR_CASE_UI_TIMELINE", 8012, "The timeline could not be read: t.csv"),
         (FaramirError::UiMarkNotWritten("t.csv: Permission denied".into()), "ERR_CASE_UI_MARK_WRITE", 8013, "The mark was not written to the timeline: t.csv"),
         (FaramirError::UiMarkRowGone("WS01 · a.exe".into()), "ERR_CASE_UI_MARK_ROW_GONE", 8014, "The row is not in the timeline any more: WS01"),
+        (FaramirError::UiEventInvalid("--ui-event 'nope': at least four fields".into()), "ERR_CASE_UI_EVENT", 8015, "Not a row named to the window: --ui-event 'nope'"),
+        (FaramirError::UiEventNotFound("1 of the 2 rows named was not found".into()), "ERR_CASE_UI_EVENT_NOT_FOUND", 8016, "Rows named to the window are not in its timelines: 1 of the 2"),
+        (FaramirError::CaseTimelineRowsOdd("t.csv: 2 lines".into()), "ERR_CASE_TIMELINE_ROWS", 8017, "Lines of the timeline without its 19 columns: t.csv: 2 lines"),
     ];
     for (err, code, number, said) in cases {
         assert_eq!((err.code(), err.error_number()), (code, number));
@@ -528,6 +531,9 @@ fn test_err_case_ui_window() {
     // a row that is gone is a warning (nothing was lost but the mark); the other two are errors
     use faramir::errors::Severity;
     assert_eq!(FaramirError::UiMarkRowGone(String::new()).severity(), Severity::Warning);
+    assert_eq!(FaramirError::UiEventNotFound(String::new()).severity(), Severity::Warning);
+    assert_eq!(FaramirError::CaseTimelineRowsOdd(String::new()).severity(), Severity::Warning);
+    assert_eq!(FaramirError::UiEventInvalid(String::new()).severity(), Severity::Error);
     assert_eq!(FaramirError::UiMarkNotWritten(String::new()).severity(), Severity::Error);
     assert_eq!(FaramirError::UiTimelineUnreadable(String::new()).severity(), Severity::Error);
 }

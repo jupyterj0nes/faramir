@@ -275,6 +275,7 @@ The number of a row is its place in the timeline of the case, 1 for the first ro
 | A `--view` or `--delete-view` the case does not have | `ERR_CASE_VIEW_NOT_FOUND` (8010) |
 | `--to-agentc00pr` without agentc00pr, or a timeline agentc00pr did not take | `ERR_CASE_AGENTC00PR` (8011) |
 | A case with no timeline yet | `ERR_CASE_UNREADABLE` (8001) |
+| Lines of the timeline without its 19 columns (cut short, a quote left open, edited by hand): a warning on stderr, the rows are read all the same with what is missing left empty, and the command goes on | `ERR_CASE_TIMELINE_ROWS` (8017) |
 
 Nothing is written when one of these is said: everything a command asks for is checked first (the filter, the view, the rows and the verdict of a mark, the name of a view to keep or to forget, that the case has a timeline when one is needed), and only then are the notes, the views and the marks written. `--set-notes "x" --mark 99999 --verdict benign` on a timeline of 50 rows writes no notes. These end with exit code 2, except the last two of the table (1): see [Exit codes](#exit-codes).
 

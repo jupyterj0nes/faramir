@@ -1982,10 +1982,18 @@ fn main() -> Result<()> {
             let events = match faramir::ui::agent::named_rows(&args.ui_event, args.ui_events_file.as_deref()) {
                 Ok(e) => e,
                 Err(e) => {
-                    eprintln!("{e}");
+                    eprintln!("{}", faramir::errors::FaramirError::UiEventInvalid(e));
                     std::process::exit(2);
                 }
             };
+            // a timeline that is not there, or is not one of faramir's, is said here: whoever
+            // started the window (a terminal, agentc00pr) is told, and no empty window opens
+            for timeline in &args.ui_timeline {
+                if let Err(e) = faramir::ui::data::Timeline::check_header(timeline) {
+                    eprintln!("{}", faramir::errors::FaramirError::UiTimelineUnreadable(format!("--ui-timeline {e}")));
+                    std::process::exit(1);
+                }
+            }
             let mut filter = None;
             for part in &args.ui_filter {
                 if let Err(e) = filter.get_or_insert_with(faramir::ui::data::Filter::default).set(part) {

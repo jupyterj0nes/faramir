@@ -336,6 +336,8 @@ pub(crate) enum Action {
     OpenAbout,
     Copy(String, &'static str),
     FocusSearch,
+    /// The caret into the notes of the row being read.
+    FocusNotes,
     /// The selection moves this many rows; `i32::MIN` and `i32::MAX` go to the first and the last.
     Step(i32),
     NextFlagged,
@@ -413,6 +415,8 @@ pub struct App {
     /// from a box on Esc before the frame starts: the Esc that leaves a box is
     /// told from the Esc of the window by this.
     was_typing: bool,
+    /// The caret goes to the box of notes of the open row at the next frame (Enter).
+    pub(crate) focus_notes: bool,
     /// Counts the times the timeline was read again under the window: a row
     /// number taken before is of the rows that were.
     reloads: u64,
@@ -559,6 +563,7 @@ impl App {
             notes: String::new(),
             owed: Vec::new(),
             was_typing: false,
+            focus_notes: false,
             reloads: 0,
             queued: Vec::new(),
             run: None,
@@ -633,6 +638,14 @@ impl App {
         }
         if start.agent && !app.timeline.rows.is_empty() {
             app.open_agent(Vec::new());
+        }
+        // rows named from outside that are in none of the timelines: said, not an empty table left to be guessed
+        if named && !app.timeline.rows.is_empty() {
+            if let Some(said) = named_not_found(&app.named, &app.timeline) {
+                // (after what was said of the reading of the timeline, not in its place)
+                let before = app.toast.take().map(|(text, _, _)| format!("{text}\n")).unwrap_or_default();
+                app.say(format!("{before}{}", crate::errors::FaramirError::UiEventNotFound(said)), theme::AMBER);
+            }
         }
         // one row named and found: its detail open
         if named && app.shown.len() == 1 && app.start_select.is_none() && app.view == View::Timeline {
@@ -865,6 +878,9 @@ impl App {
         match Timeline::load_many(&paths) {
             Ok(t) => {
                 self.loose_rows = (0..paths.len()).map(|n| t.rows.iter().filter(|r| r.file as usize == n).count()).collect();
+                if let Some(said) = data::odd_rows_said(t.odd_rows) {
+                    self.say(crate::errors::FaramirError::CaseTimelineRowsOdd(said).to_string(), theme::AMBER);
+                }
                 self.timeline = t;
                 self.loose = paths;
                 self.remember_stamps();
@@ -957,7 +973,12 @@ impl App {
         let clock = std::time::Instant::now();
         if let Some(path) = self.timeline_path().filter(|p| p.is_file()) {
             match Timeline::load(&path) {
-                Ok(t) => self.timeline = t,
+                Ok(t) => {
+                    if let Some(said) = data::odd_rows_said(t.odd_rows) {
+                        self.say(crate::errors::FaramirError::CaseTimelineRowsOdd(said).to_string(), theme::AMBER);
+                    }
+                    self.timeline = t;
+                }
                 Err(e) => self.say(crate::errors::FaramirError::UiTimelineUnreadable(e).to_string(), theme::EMBER),
             }
         }
@@ -1154,6 +1175,26 @@ impl App {
             }
             if i.key_pressed(egui::Key::N) {
                 actions.push(if i.modifiers.shift { Action::PrevFlagged } else { Action::NextFlagged });
+            }
+            // the verdict of the row being read, by its first letter; the same letter again takes it off
+            if let Some(row) = self.selected.filter(|_| rows) {
+                let current = self.timeline.rows.get(row as usize).map(|r| r.cols[data::col::VERDICT].clone()).unwrap_or_default();
+                for (key, verdict) in [(egui::Key::S, "suspicious"), (egui::Key::C, "confirmed"), (egui::Key::B, "benign")] {
+                    if i.key_pressed(key) && !i.modifiers.shift {
+                        actions.push(Action::Mark(row, if current == verdict { String::new() } else { verdict.to_string() }, self.notes.clone()));
+                    }
+                }
+            }
+            // Enter: into the notes of the row being read; with no row open, the first row in sight is opened
+            if rows && i.key_pressed(egui::Key::Enter) {
+                actions.push(if self.selected.is_some() && self.view == View::Timeline {
+                    Action::FocusNotes
+                } else if self.selected.is_some() {
+                    Action::Select(self.selected)
+                } else {
+                    let top = if self.table.pitch > 0.0 && self.view == View::Timeline { (self.table.offset / self.table.pitch).ceil() as usize } else { 0 };
+                    Action::Select(self.shown.get(top.min(self.shown.len().saturating_sub(1))).copied())
+                });
             }
             if i.key_pressed(egui::Key::F5) {
                 actions.push(Action::Present);
@@ -1849,6 +1890,7 @@ impl App {
                 self.say(format!("{what} copied"), theme::ACCENT);
             }
             Action::FocusSearch => self.focus_search = true,
+            Action::FocusNotes => self.focus_notes = true,
             Action::Step(by) => self.step(by),
             Action::NextFlagged => self.next_flagged(1),
             Action::PrevFlagged => self.next_flagged(-1),
@@ -2243,6 +2285,24 @@ fn reveal(path: &Path) {
             let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
         }
     }
+}
+
+/// The rows named from outside (`--ui-event`, `--ui-events-file`) that no row
+/// of the timeline answers, said: how many of how many, and the first of them
+/// as they were named. None when every one of them was found.
+pub(crate) fn named_not_found(named: &[agent::Named], timeline: &Timeline) -> Option<String> {
+    let missing: Vec<&agent::Named> = named.iter().filter(|n| !timeline.rows.iter().any(|r| n.answers(r))).collect();
+    if missing.is_empty() {
+        return None;
+    }
+    let said = |n: &agent::Named| {
+        let time = n.time.map(|t| data::format_time(t, true)).unwrap_or_default();
+        [time.as_str(), n.host.as_str(), n.artifact.as_str(), n.command.chars().take(50).collect::<String>().as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ")
+    };
+    let first: Vec<String> = missing.iter().take(2).map(|n| said(n)).collect();
+    let more = if missing.len() > first.len() { format!(" and {} more", missing.len() - first.len()) } else { String::new() };
+    let what = if missing.len() == named.len() { "none of them is shown. The timeline was written again since they were picked, or they are rows of another timeline. \"named\", over the table, or Esc, brings every row back" } else { "the others are shown" };
+    Some(format!("{} of the {} named {} not found ({}{more}): {what}", missing.len(), views::plural(named.len() as u64, "row"), if missing.len() == 1 { "was" } else { "were" }, first.join("; ")))
 }
 
 /// What became of the marks made while a run went on, for the line that says
