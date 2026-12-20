@@ -547,19 +547,60 @@ pub fn key_in(case_folder: &Path, timeline: &Path) -> Option<String> {
 /// Whether the open file `handle` is still the file at `path`: a writer
 /// that waited for the lock holds the file as it was, and the one that had
 /// the lock has put a new file in its place.
+#[cfg(unix)]
 fn still_at(handle: &std::fs::File, path: &Path) -> bool {
-    let (Ok(held), Ok(there)) = (handle.metadata(), std::fs::metadata(path)) else { return false };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        held.dev() == there.dev() && held.ino() == there.ino()
+    use std::os::unix::fs::MetadataExt;
+    match (handle.metadata(), std::fs::metadata(path)) {
+        (Ok(held), Ok(there)) => held.dev() == there.dev() && held.ino() == there.ino(),
+        _ => false,
     }
-    #[cfg(not(unix))]
-    {
-        // (the volume serial and the file index are not in the standard library yet:
-        // a file put in place of another has another creation time, or another length)
-        held.created().ok() == there.created().ok() && held.modified().ok() == there.modified().ok() && held.len() == there.len()
+}
+
+/// On Windows: the same volume serial number and file index
+/// (`GetFileInformationByHandle`, declared here because the standard
+/// library's accessors for the two numbers are not stable). The creation
+/// time cannot stand in for them: NTFS gives a file renamed over another the
+/// creation time of the one it replaced.
+///
+/// Written on a Mac and never compiled or run on Windows: to be checked
+/// there (the test of many processes writing one file is the check).
+#[cfg(windows)]
+fn still_at(handle: &std::fs::File, path: &Path) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    #[repr(C)]
+    #[derive(Default)]
+    struct Info {
+        attributes: u32,
+        creation: [u32; 2],
+        access: [u32; 2],
+        write: [u32; 2],
+        volume: u32,
+        size_high: u32,
+        size_low: u32,
+        links: u32,
+        index_high: u32,
+        index_low: u32,
     }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileInformationByHandle(file: *mut std::ffi::c_void, info: *mut Info) -> i32;
+    }
+    let id = |f: &std::fs::File| {
+        let mut info = Info::default();
+        // SAFETY: a documented Win32 call that fills the struct it is given, for a
+        // handle that is open for as long as `f` is borrowed.
+        let ok = unsafe { GetFileInformationByHandle(f.as_raw_handle() as *mut std::ffi::c_void, &mut info) };
+        (ok != 0).then_some((info.volume, info.index_high, info.index_low))
+    };
+    match (id(handle), std::fs::File::open(path).ok().as_ref().and_then(id)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn still_at(_handle: &std::fs::File, path: &Path) -> bool {
+    path.is_file()
 }
 
 /// The rows of each piece of the evidence of a case taken out of it:
