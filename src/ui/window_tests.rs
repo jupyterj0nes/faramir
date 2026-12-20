@@ -850,3 +850,25 @@ fn the_notes_of_the_case_typed_and_not_saved_are_kept_by_esc() {
     w.key(egui::Key::Escape);
     assert!(!w.app.notes_open);
 }
+
+/// Esc with a list open inside a dialog closes the list; the dialog stays
+/// until the next Esc.
+#[test]
+fn esc_closes_a_list_inside_a_dialog_before_the_dialog() {
+    let mut w = Win::on_case("esc_list", rows(5));
+    let ctx = w.ctx.clone();
+    w.app.do_action(Action::OpenOptions, &ctx);
+    w.frames(2);
+    assert!(w.app.options_open);
+    // a list of the window open over the dialog (as the one of a combo box is)
+    let list = egui::Id::new("a_list_of_the_test");
+    egui::Popup::open_id(&ctx, list);
+    assert!(egui::Popup::is_any_open(&ctx));
+    w.events.push(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::default() });
+    w.frame();
+    assert!(w.app.options_open, "the dialog closed with its list");
+    egui::Popup::close_id(&ctx, list);
+    w.frames(2);
+    w.key(egui::Key::Escape);
+    assert!(!w.app.options_open);
+}

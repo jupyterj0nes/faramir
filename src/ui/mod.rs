@@ -420,6 +420,9 @@ pub struct App {
     /// Counts the times the timeline was read again under the window: a row
     /// number taken before is of the rows that were.
     pub(crate) reloads: u64,
+    /// Esc was pressed in this frame and is a dialog's to take: no list or menu was open
+    /// inside it (Esc closes the list first, and the dialog at the next Esc).
+    pub(crate) esc: bool,
     /// What the command of the row being read carries encoded, worked out once for the row: (row, timeline read, text).
     pub(crate) decoded_of: Option<(u32, u64, String)>,
     pub(crate) queued: Vec<Queued>,
@@ -569,6 +572,7 @@ impl App {
             was_typing: false,
             focus_notes: false,
             reloads: 0,
+            esc: false,
             decoded_of: None,
             queued: Vec::new(),
             run: None,
@@ -2137,6 +2141,7 @@ impl App {
         self.safeguard();
         let building = std::time::Instant::now();
         let mut actions: Vec<Action> = Vec::new();
+        self.esc = ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !egui::Popup::is_any_open(&ctx);
         self.keys(&ctx, &mut actions);
 
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());

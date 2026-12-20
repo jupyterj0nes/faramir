@@ -500,7 +500,7 @@ impl Timeline {
         let mut tmp = path.as_os_str().to_os_string();
         tmp.push(".tmp");
         let tmp = std::path::PathBuf::from(tmp);
-        {
+        let write = || -> std::io::Result<()> {
             let mut w = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
             writeln!(w, "{}", csv_out::HEADER)?;
             for r in self.rows.iter().filter(|r| only.is_none_or(|f| r.file == f)) {
@@ -509,8 +509,15 @@ impl Timeline {
                 writeln!(w, "{}{}", base.join(","), csv_out::tail(&c[col::HUNT], &c[col::SCORE], &c[col::WHY], &c[col::VERDICT], &c[col::NOTES]))?;
             }
             w.flush()?;
-        }
-        std::fs::rename(&tmp, path)
+            // (dropped here: on Windows a file that is open is not renamed)
+            drop(w);
+            std::fs::rename(&tmp, path)
+        };
+        // a write that fails (the disk is full, the timeline is open in another program)
+        // leaves the timeline as it was, and no half-written file beside it
+        write().inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
     }
 
     /// Sets the verdict and notes of a row.
@@ -1497,6 +1504,28 @@ mod tests {
         assert_eq!(base64("aGk==="), None);
         assert_eq!(base64("aG k="), None);
         assert_eq!(base64("_-8="), Some(vec![0xff, 0xef]));
+    }
+
+    /// A timeline that cannot be written stays as it was, with no half-written file beside it.
+    #[test]
+    fn a_save_that_fails_leaves_nothing_beside_the_timeline() {
+        let dir = std::env::temp_dir().join(format!("faramir_ui_save_fails_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let t = Timeline::from_rows(vec![Row::from_fields("2026-01-03 00:00:00.000", "A", "windows:persistence:registry_run_key", "a.exe", "habitual", "0")]);
+        // where the timeline should go there is a folder with something in it: the rename fails
+        let path = dir.join("t.csv");
+        std::fs::create_dir_all(path.join("inside")).unwrap();
+        assert!(t.save(&path).is_err());
+        assert!(!dir.join("t.csv.tmp").exists(), "the half-written file was left");
+        assert!(path.join("inside").is_dir());
+        // and a folder that is not there
+        assert!(t.save(&dir.join("none").join("t.csv")).is_err());
+        // written where it can be: only the timeline is there
+        let good = dir.join("good.csv");
+        t.save(&good).unwrap();
+        assert!(good.is_file() && !dir.join("good.csv.tmp").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The count of the rows marked follows each mark, whatever it does to the row.

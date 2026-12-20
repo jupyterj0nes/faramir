@@ -295,7 +295,7 @@ impl App {
         if go {
             actions.push(Action::AgentGo);
         }
-        if close || (!busy && ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
+        if close || (!busy && self.esc) {
             self.agent = None;
         }
     }

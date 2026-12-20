@@ -1932,7 +1932,7 @@ pub(super) fn options(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Acti
             }
         });
     });
-    if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if close || app.esc {
         app.options_open = false;
     }
 }
@@ -1965,7 +1965,7 @@ pub(super) fn notes(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action
             }
         });
     });
-    if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if close || app.esc {
         app.notes_open = false;
         if app.case_notes_unsaved() {
             app.say("the notes typed are not saved: they are kept until the window closes. Notes opens them again", theme::AMBER);
@@ -2066,7 +2066,7 @@ pub(super) fn score(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action
             }
         });
     });
-    if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if close || app.esc {
         actions.push(Action::CloseScore);
     }
 }
@@ -2151,7 +2151,7 @@ pub(super) fn rules(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action
             ui.label(RichText::new("Kept with the case when its options are saved; the hunt then runs again over the rows already read.").font(theme::font(11.5)).color(theme::FAINT));
         });
     });
-    if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if close || app.esc {
         actions.push(Action::CloseRules);
     }
 }
@@ -2277,7 +2277,7 @@ pub(super) fn removal(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Acti
             }
         }
     });
-    if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if close || app.esc {
         actions.push(Action::CloseRemoval);
     }
 }
@@ -2369,7 +2369,7 @@ pub(super) fn about(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action
         });
     });
     let _ = actions;
-    if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if close || app.esc {
         app.about_open = false;
     }
 }
