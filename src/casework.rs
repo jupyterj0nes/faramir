@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::case::Case;
+use crate::case::{Case, Change, Kept};
 use crate::errors::FaramirError;
 use crate::hunt::Hunt;
 use crate::rows::{self, col, Filter, SavedView, Timeline};
@@ -43,16 +43,101 @@ pub fn case_of(given: &Path) -> Result<(PathBuf, Case), FaramirError> {
     Ok((path, case))
 }
 
+/// What the work of an analyst is on: a case (`--case`), or a timeline that
+/// was written without one (`--timeline`). Both have rows to narrow and to
+/// mark, and both keep views, notes and the way on to agentc00pr: a case in
+/// its file, a timeline in the one file next to it (see [`crate::statefile`]).
+#[derive(Debug, Clone)]
+pub struct Subject {
+    /// The case file as it was given (`x.faramir`), when the work is on a case.
+    pub case_path: Option<PathBuf>,
+    /// The timeline: the one of the case, or the one given.
+    pub timeline_path: PathBuf,
+    /// The case, or what is kept of the timeline (a case with no evidence:
+    /// empty when nothing is kept of it yet).
+    pub case: Case,
+}
+
+impl Subject {
+    /// The case at `given`.
+    pub fn of_case(given: &Path) -> Result<Subject, FaramirError> {
+        let (path, case) = case_of(given)?;
+        Ok(Subject { timeline_path: case.timeline_path(&path), case_path: Some(path), case })
+    }
+
+    /// The timeline at `csv`, and what is kept of it. It must be a faramir
+    /// timeline (its first line the 19 columns).
+    pub fn of_timeline(csv: &Path) -> Result<Subject, FaramirError> {
+        match Subject::of_timeline_rows(csv)? {
+            (_, Some(e)) => Err(e),
+            (subject, None) => Ok(subject),
+        }
+    }
+
+    /// The timeline at `csv` for work that needs its rows only (`--rows`,
+    /// `--mark`, `--summary`, `--export`, `--why`): when what is kept of it
+    /// cannot be read (a file next to it that is damaged, or is of another
+    /// timeline), the rows are still there to work on. The error is given
+    /// back to be said, and the subject then has nothing kept.
+    pub fn of_timeline_rows(csv: &Path) -> Result<(Subject, Option<FaramirError>), FaramirError> {
+        Timeline::check_header(csv).map_err(|e| FaramirError::CaseUnreadable(format!("--timeline {e}")))?;
+        let kept = crate::statefile::Store::of_timeline(csv).and_then(|store| match store.read()? {
+            Some(loaded) => Case::from_text(&loaded.text, &loaded.from).map(Some),
+            None => Ok(None),
+        });
+        let (case, error) = match kept {
+            Ok(case) => (case, None),
+            Err(e) => (None, Some(e)),
+        };
+        let case = case.unwrap_or_else(|| Case {
+            name: crate::statefile::base_of(&crate::statefile::name_of(csv)).to_string(),
+            timeline: csv.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+            ..Default::default()
+        });
+        Ok((Subject { case_path: None, timeline_path: csv.to_path_buf(), case }, error))
+    }
+
+    /// Whose object the views, the notes and the like are kept in.
+    pub fn kept(&self) -> Kept<'_> {
+        match &self.case_path {
+            Some(path) => Kept::Case(path),
+            None => Kept::Timeline(&self.timeline_path),
+        }
+    }
+
+    /// The same subject, read again (something was kept in it).
+    pub fn again(&self) -> Result<Subject, FaramirError> {
+        match &self.case_path {
+            Some(path) => Subject::of_case(path),
+            None => Subject::of_timeline(&self.timeline_path),
+        }
+    }
+
+    /// Its timeline, read.
+    pub fn timeline(&self) -> Result<Timeline, FaramirError> {
+        match &self.case_path {
+            Some(path) => timeline_of(path, &self.case).map(|(_, t)| t),
+            None => {
+                let timeline = Timeline::load(&self.timeline_path).map_err(|e| FaramirError::CaseUnreadable(format!("the timeline: {e}")))?;
+                if let Some(said) = rows::odd_rows_said(timeline.odd_rows) {
+                    eprintln!("{}", FaramirError::CaseTimelineRowsOdd(format!("{}: {said}", self.timeline_path.display())));
+                }
+                Ok(timeline)
+            }
+        }
+    }
+}
+
 /// A file that is JSON and has no `faramir_case` in it is not a case: `{}`,
 /// or the file of another tool that happens to end in `.faramir`. Every key
 /// of a case has a default, so reading it alone would take such a file for
 /// an empty case. (A file that is not there, or is not JSON, is said by
 /// [`Case::load`].)
 pub fn says_it_is_a_case(path: &Path) -> Result<(), FaramirError> {
-    let Ok(text) = std::fs::read_to_string(path) else { return Ok(()) };
-    match serde_json::from_str::<serde_json::Value>(&text) {
-        Ok(v) if v.get("faramir_case").is_none() => {
-            Err(FaramirError::CaseUnreadable(format!("{}: not a faramir case (it has no \"faramir_case\" in it); a case is the file `faramir --case` writes", path.display())))
+    let Ok(Some(loaded)) = crate::statefile::Store::of_case(path).read() else { return Ok(()) };
+    match crate::statefile::Object::parse(&loaded.text) {
+        Ok(object) if !object.keys().any(|k| k == crate::statefile::CASE_MARK) => {
+            Err(FaramirError::CaseUnreadable(format!("{}: not a faramir case (it has no \"faramir_case\" in it); a case is the file `faramir --case` writes", loaded.from.display())))
         }
         _ => Ok(()),
     }
@@ -81,7 +166,56 @@ pub fn row_numbered(timeline: &Timeline, number: usize) -> Option<&rows::Row> {
 
 /// The views the analyst kept in the case.
 pub fn saved_views(case: &Case) -> Vec<SavedView> {
-    case.other.get(KEY_VIEWS).and_then(|v| v.get("saved")).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default()
+    read_views(case.other.get(KEY_VIEWS).and_then(|v| v.get("saved"))).0
+}
+
+/// The views kept in a case, read one by one: one that this faramir cannot
+/// read (another version wrote it) does not take the others with it, and is
+/// kept as it is to be written back.
+pub fn read_views(saved: Option<&serde_json::Value>) -> (Vec<SavedView>, Vec<serde_json::Value>) {
+    let (mut views, mut unread) = (Vec::new(), Vec::new());
+    match saved {
+        Some(serde_json::Value::Array(all)) => {
+            for v in all {
+                match serde_json::from_value::<SavedView>(v.clone()) {
+                    Ok(view) => views.push(view),
+                    Err(_) => unread.push(v.clone()),
+                }
+            }
+        }
+        Some(serde_json::Value::Null) | None => {}
+        Some(other) => unread.push(other.clone()),
+    }
+    (views, unread)
+}
+
+/// The views as they are written to the case: those read, and after them
+/// the ones that could not be read, untouched.
+pub fn views_to_write(views: &[SavedView], unread: &[serde_json::Value]) -> serde_json::Value {
+    let mut all: Vec<serde_json::Value> = views.iter().filter_map(|v| serde_json::to_value(v).ok()).collect();
+    all.extend(unread.iter().cloned());
+    serde_json::Value::Array(all)
+}
+
+/// A change of the views kept: `edit` is given the list as it is in the file
+/// at the writing (a view another window or command kept since this one read
+/// the case is in it) and changes it. The `saved` list of the `views` key is
+/// written; whatever else that key holds, and a view this faramir cannot
+/// read, stay as they are.
+pub fn views_edit<'a>(edit: impl Fn(&mut Vec<SavedView>) + 'a) -> Change<'a> {
+    Change::Edit(
+        KEY_VIEWS,
+        Box::new(move |now| {
+            let mut whole = match now {
+                Some(serde_json::Value::Object(o)) => o,
+                _ => serde_json::Map::new(),
+            };
+            let (mut views, unread) = read_views(whole.get("saved"));
+            edit(&mut views);
+            whole.insert("saved".to_string(), views_to_write(&views, &unread));
+            serde_json::Value::Object(whole)
+        }),
+    )
 }
 
 /// The filter and the order the command line asks for: the view named, then
@@ -370,10 +504,10 @@ pub fn notes(case: &Case) -> String {
 }
 
 /// `--set-notes`: the notes of the case, written (an empty text takes them off).
-pub fn set_notes(case_path: &Path, text: &str) -> Result<String, FaramirError> {
+pub fn set_notes(kept: Kept, text: &str) -> Result<String, FaramirError> {
     let text = text.trim_end();
     let value = if text.is_empty() { serde_json::Value::Null } else { serde_json::Value::String(text.to_string()) };
-    crate::case::set_key(case_path, KEY_NOTES, value)?;
+    crate::case::keep(kept, &[Change::Set(KEY_NOTES, value)])?;
     Ok(if text.is_empty() { "The notes of the case were taken off.\n".to_string() } else { format!("Notes kept in the case ({} character(s)).\n", text.chars().count()) })
 }
 
@@ -398,14 +532,15 @@ pub fn views_text(case: &Case) -> String {
 
 /// `--save-view NAME`: what is asked for, kept in the case under a name (a
 /// view of that name is replaced).
-pub fn save_view(case_path: &Path, case: &Case, name: &str, filter: Filter, by_score: bool) -> Result<String, FaramirError> {
+pub fn save_view(kept: Kept, case: &Case, name: &str, filter: Filter, by_score: bool) -> Result<String, FaramirError> {
     let name = view_name(name)?;
-    let mut views = saved_views(case);
-    let replaced = views.iter().any(|v| v.name == name);
-    views.retain(|v| v.name != name);
+    let replaced = saved_views(case).iter().any(|v| v.name == name);
     let said = asked_said(&filter, by_score);
-    views.push(SavedView { name: name.clone(), filter, by_score });
-    crate::case::set_key(case_path, KEY_VIEWS, serde_json::json!({ "saved": views }))?;
+    let view = SavedView { name: name.clone(), filter, by_score, ..Default::default() };
+    crate::case::keep(kept, &[views_edit(|views| {
+        views.retain(|v| v.name != view.name);
+        views.push(view.clone());
+    })])?;
     Ok(format!("View \"{name}\" {} in the case: {said}\n", if replaced { "replaced" } else { "kept" }))
 }
 
@@ -430,11 +565,10 @@ pub fn view_kept(case: &Case, name: &str) -> Result<usize, FaramirError> {
 }
 
 /// `--delete-view NAME`: a view of the case, forgotten.
-pub fn delete_view(case_path: &Path, case: &Case, name: &str) -> Result<String, FaramirError> {
-    let mut views = saved_views(case);
+pub fn delete_view(kept: Kept, case: &Case, name: &str) -> Result<String, FaramirError> {
     let at = view_kept(case, name)?;
-    let gone = views.remove(at);
-    crate::case::set_key(case_path, KEY_VIEWS, serde_json::json!({ "saved": views }))?;
+    let gone = saved_views(case).remove(at);
+    crate::case::keep(kept, &[views_edit(|views| views.retain(|v| v.name != gone.name))])?;
     Ok(format!("View \"{}\" forgotten.\n", gone.name))
 }
 
@@ -547,7 +681,7 @@ pub fn summary(name: &str, timeline: &Timeline, shown: &[u32], asked: Option<&st
 /// agentc00pr in that folder (made when it is not one yet, under `name` or
 /// the name of the folder) and agentc00pr's window opens on it, on the rows
 /// shown when something narrows them. The case of faramir remembers it.
-pub fn to_agent(case_path: &Path, timeline_path: &Path, timeline: &Timeline, shown: Option<&[u32]>, folder: &str, name: Option<&str>) -> Result<String, FaramirError> {
+pub fn to_agent(kept: Kept, timeline_path: &Path, timeline: &Timeline, shown: Option<&[u32]>, folder: &str, name: Option<&str>) -> Result<String, FaramirError> {
     use crate::agentlink as link;
     let failed = FaramirError::CaseAgentFailed;
     let exe = link::find_agentc00pr().ok_or_else(|| failed("agentc00pr was not found next to faramir nor on the PATH (AGENTC00PR_EXE names it otherwise)".to_string()))?;
@@ -576,7 +710,7 @@ pub fn to_agent(case_path: &Path, timeline_path: &Path, timeline: &Timeline, sho
     }
     let file = crate::case::absolute(&timeline_path.to_string_lossy());
     let (folder, said) = link::take(&exe, &folder, new_name.as_deref(), &[file], &events).map_err(failed)?;
-    crate::case::set_key(case_path, link::LINK_KEY, serde_json::json!({ "case": folder }))?;
+    crate::case::keep(kept, &[Change::Fields(link::LINK_KEY, vec![("case", serde_json::json!(folder))])])?;
     Ok(format!("{said}{left}\n"))
 }
 
@@ -717,31 +851,31 @@ mod tests {
         let dir = scratch("views");
         let (path, case) = case_in(&dir);
         assert!(notes(&case).starts_with("The case has no notes"));
-        set_notes(&path, "first seen on the 27th\n").unwrap();
+        set_notes(Kept::Case(&path), "first seen on the 27th\n").unwrap();
         let (_, case) = case_of(&path).unwrap();
         assert_eq!(notes(&case), "first seen on the 27th\n");
         assert_eq!(crate::case::get_key(&path, KEY_NOTES), Some(serde_json::json!("first seen on the 27th")));
 
         let (f, by_score) = narrowing(&Asked { filters: vec!["host=SRV02".into()], search: Some("curl".into()), by_score: true, ..Default::default() }, &case).unwrap();
-        let said = save_view(&path, &case, " night shift ", f.clone(), by_score).unwrap();
+        let said = save_view(Kept::Case(&path), &case, " night shift ", f.clone(), by_score).unwrap();
         assert_eq!(said, "View \"night shift\" kept in the case: --filter host=SRV02 --search \"curl\" --by-score\n");
         let (_, case) = case_of(&path).unwrap();
-        assert_eq!(saved_views(&case), vec![SavedView { name: "night shift".into(), filter: f, by_score: true }]);
+        assert_eq!(saved_views(&case), vec![SavedView { name: "night shift".into(), filter: f, by_score: true, ..Default::default() }]);
         // it is asked for by name, and is listed
         let (again, order) = narrowing(&Asked { view: Some("Night Shift".into()), ..Default::default() }, &case).unwrap();
         assert_eq!((shown(&timeline(), &again, order), order), (vec![3], true));
         let listed = views_text(&case);
         assert!(listed.contains("\"What the hunt flagged\"") && listed.contains("\"night shift\"") && listed.contains("--filter host=SRV02"), "{listed}");
         // kept again under the same name it is replaced, not doubled
-        assert!(save_view(&path, &case, "night shift", Filter::flagged(), false).unwrap().contains("replaced"));
+        assert!(save_view(Kept::Case(&path), &case, "night shift", Filter::flagged(), false).unwrap().contains("replaced"));
         let (_, case) = case_of(&path).unwrap();
         assert_eq!(saved_views(&case).len(), 1);
-        assert_eq!(delete_view(&path, &case, "nothing").unwrap_err().code(), "ERR_CASE_VIEW_NOT_FOUND");
-        assert_eq!(delete_view(&path, &case, "NIGHT SHIFT").unwrap(), "View \"night shift\" forgotten.\n");
+        assert_eq!(delete_view(Kept::Case(&path), &case, "nothing").unwrap_err().code(), "ERR_CASE_VIEW_NOT_FOUND");
+        assert_eq!(delete_view(Kept::Case(&path), &case, "NIGHT SHIFT").unwrap(), "View \"night shift\" forgotten.\n");
         let (_, case) = case_of(&path).unwrap();
         assert!(saved_views(&case).is_empty());
         // the notes taken off
-        set_notes(&path, "").unwrap();
+        set_notes(Kept::Case(&path), "").unwrap();
         assert_eq!(crate::case::get_key(&path, KEY_NOTES), None);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -47,7 +47,7 @@ use crate::event::Event;
 use crate::windows::diag;
 
 pub use known_good::KnownGood;
-pub use marks::Marks;
+pub use marks::{Left, Marks};
 pub use normalize::{normalize, Row, State};
 pub use rules::{Level, Rule, RULES};
 

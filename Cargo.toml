@@ -32,7 +32,8 @@ dirtyhive = { version = "0.2.1", features = ["mmap"] }
 csv = "1"
 chrono = { version = "0.4", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# raw_value: a case is written back a key at a time without parsing the rows it holds (src/statefile.rs)
+serde_json = { version = "1", features = ["raw_value"] }
 walkdir = "2"
 anyhow = "1"
 blockcarve = "0.1.4"

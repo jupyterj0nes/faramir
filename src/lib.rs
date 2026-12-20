@@ -9,6 +9,8 @@ pub mod browser_ext;
 pub mod carve;
 pub mod hunt;
 pub mod jobs;
+/// Where what faramir keeps of a case or of a timeline is written: one file.
+pub mod statefile;
 pub mod case;
 pub mod resources;
 pub mod progress;

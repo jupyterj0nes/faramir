@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 use egui::Color32;
 
-use crate::case::{Case, Settings};
+use crate::case::{Case, Change, Kept, Settings};
 use data::{Filter, SavedView, Timeline};
 
 /// The keys of the case file the window keeps: the analyst's views, the notes
@@ -273,10 +273,13 @@ pub(crate) struct Figures {
 
 /// A mark made while a run was writing the timeline. The run writes the file
 /// again, so the mark waits, and is put on its row (found by what the row is,
-/// its first 14 columns) once the run has ended.
+/// its first 14 columns) once the run has ended. Rows that are the same in
+/// those columns (one entry read twice) are told apart by their order: `nth`
+/// is which of them this one is, counted from 0.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Owed {
     pub what: Vec<String>,
+    pub nth: usize,
     pub verdict: String,
     pub notes: String,
 }
@@ -512,6 +515,8 @@ pub struct App {
     pub(crate) notes_open: bool,
     /// How the window was when the case was opened: written back only when it changed.
     left_as: Option<serde_json::Value>,
+    /// The agentc00pr case timelines opened without a case were taken to, as the file next to the first of them says.
+    pub(crate) loose_link: Option<serde_json::Value>,
     /// The command line asked for a view: the one the case was left in is not put back.
     asked_view: bool,
     shot: Option<PathBuf>,
@@ -627,6 +632,7 @@ impl App {
             case_notes_edit: String::new(),
             notes_open: start.notes,
             left_as: None,
+            loose_link: None,
             asked_view: start.view.is_some() || start.host.is_some() || start.flagged || start.filter.is_some() || start.search.is_some() || start.select.is_some() || named,
             shot: start.shot,
             shot_after: start.shot_after,
@@ -680,6 +686,12 @@ impl App {
             if app.case.is_none() && !app.queued.is_empty() && !app.start_analyse {
                 app.options_open = true;
             }
+        }
+        // Timelines opened without a case, of which nothing is kept yet: how the
+        // window opens (the view and the filter it was asked for) is not a change
+        // to keep. A file is made next to them only when the analyst changes it.
+        if app.case_path.is_none() && app.left_as.is_none() {
+            app.left_as = Some(app.window_state());
         }
         app
     }
@@ -747,6 +759,8 @@ impl App {
     /// they are put on the one of the run before.
     pub(crate) fn closing(&mut self) {
         self.keep_note();
+        // (notes of the case typed and not saved are kept with how the window was left, in one writing)
+        let notes = self.case_notes_unsaved().then(|| self.case_notes_edit.trim_end().to_string());
         if !self.owed.is_empty() {
             let ended = match self.run.as_mut() {
                 Some(run) => run.end(std::time::Duration::from_secs(5)),
@@ -760,7 +774,7 @@ impl App {
                 self.pay_owed();
             }
         }
-        self.remember();
+        self.remember_with(notes);
     }
 
     /// Whether the box of the notes of the case holds a text that is not the one saved.
@@ -781,26 +795,78 @@ impl App {
         serde_json::json!({ "filter": self.filter, "by_score": self.by_score, "view": self.view.name() })
     }
 
+    /// Whether there is somewhere to keep views, notes and how the window was
+    /// left: a case that is written, or timelines opened without one (the
+    /// first of them keeps it, in the one file next to it).
+    pub(crate) fn keeps(&self) -> bool {
+        match &self.case_path {
+            Some(_) => self.case.is_some(),
+            None => !self.loose.is_empty(),
+        }
+    }
+
+    /// What the window says of where things are kept: "the case", the file
+    /// next to the timeline, or the file of the agentc00pr case it is in.
+    pub(crate) fn kept_where(&self) -> String {
+        match (&self.case_path, self.loose.first()) {
+            (None, Some(t)) => match crate::statefile::Store::of_timeline(t) {
+                Ok(store) if store.shared.is_some() => format!("the file of the agentc00pr case ({})", store.home.display()),
+                Ok(store) => store.home.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "the file next to the timeline".to_string()),
+                Err(_) => "the file next to the timeline".to_string(),
+            },
+            _ => "the case".to_string(),
+        }
+    }
+
     /// The case remembers how the window was left: its filter, its order, its
-    /// view. Written when it changed, and never while a run is writing the case.
+    /// view. Written when it changed: once when the window closes or another
+    /// case is opened, never at each click (the file can hold the rows of all
+    /// the evidence). A run that is going on does not stop it: every writing
+    /// reads the file again and changes its own keys only.
     pub(crate) fn remember(&mut self) {
-        let (Some(path), Some(_)) = (self.case_path.clone(), self.case.as_ref()) else { return };
-        let now = self.window_state();
-        if self.busy() || self.left_as.as_ref() == Some(&now) {
+        self.remember_with(None);
+    }
+
+    /// [`App::remember`], and the notes of the case with it when given: all
+    /// in one writing of the file.
+    fn remember_with(&mut self, notes: Option<String>) {
+        if !self.keeps() {
             return;
         }
-        if crate::case::set_key(&path, KEY_WINDOW, now.clone()).is_ok() {
+        let now = self.window_state();
+        let mut changes: Vec<Change> = Vec::new();
+        if self.left_as.as_ref() != Some(&now) {
+            // (the fields are set one by one: what another version keeps beside them stays)
+            changes.push(Change::Fields(KEY_WINDOW, vec![("filter", now["filter"].clone()), ("by_score", now["by_score"].clone()), ("view", now["view"].clone())]));
+        }
+        if let Some(text) = &notes {
+            changes.push(Change::Set(KEY_NOTES, serde_json::Value::String(text.clone())));
+        }
+        if changes.is_empty() {
+            return;
+        }
+        if self.keep(&changes) {
             self.left_as = Some(now);
+            if let Some(text) = notes {
+                self.case_notes = text;
+            }
         }
     }
 
     /// What the window keeps in the case, read from it.
     fn window_from_case(&mut self) {
         let Some(c) = self.case.as_ref() else { return };
-        (self.views, self.views_unread) = read_views(c.other.get(KEY_VIEWS).and_then(|v| v.get("saved")));
-        self.case_notes = c.other.get(KEY_NOTES).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let other = c.other.clone();
+        self.window_from(&other);
+    }
+
+    /// What the window keeps (views, notes, how it was left), read from the
+    /// keys of a case or of what is kept of a timeline.
+    fn window_from(&mut self, other: &serde_json::Map<String, serde_json::Value>) {
+        (self.views, self.views_unread) = read_views(other.get(KEY_VIEWS).and_then(|v| v.get("saved")));
+        self.case_notes = other.get(KEY_NOTES).and_then(|v| v.as_str()).unwrap_or("").to_string();
         self.case_notes_edit = self.case_notes.clone();
-        let left = c.other.get(KEY_WINDOW).cloned();
+        let left = other.get(KEY_WINDOW).cloned();
         if let (Some(w), false) = (&left, self.asked_view) {
             if let Some(f) = w.get("filter").and_then(|f| serde_json::from_value::<Filter>(f.clone()).ok()) {
                 self.filter = f;
@@ -808,19 +874,48 @@ impl App {
             self.by_score = w.get("by_score").and_then(|b| b.as_bool()).unwrap_or(false);
             self.view = View::named(w.get("view").and_then(|v| v.as_str()).unwrap_or(""));
         }
-        self.left_as = left;
+        // (compared with how the window is now by its three fields: what else the key holds is not the window's)
+        self.left_as = left.map(|w| serde_json::json!({ "filter": w.get("filter").and_then(|f| serde_json::from_value::<Filter>(f.clone()).ok()).unwrap_or_default(), "by_score": w.get("by_score").and_then(|b| b.as_bool()).unwrap_or(false), "view": View::named(w.get("view").and_then(|v| v.as_str()).unwrap_or("")).name() }));
     }
 
-    fn write_key(&mut self, key: &str, value: serde_json::Value) -> bool {
-        let Some(path) = self.case_path.clone() else { return false };
-        if self.busy() {
-            self.say("a run is writing the case: do this when it ends", theme::AMBER);
+    /// Keeps keys in the case, or in the file next to the first timeline
+    /// opened without one: one writing for all of them, which reads the file
+    /// again and leaves every other key as it is (so it is safe while a run
+    /// goes on: the run writes its own keys the same way).
+    fn keep(&mut self, changes: &[Change]) -> bool {
+        if !self.keeps() {
             return false;
         }
-        match crate::case::set_key(&path, key, value.clone()) {
-            Ok(()) => {
+        let (case, loose) = (self.case_path.clone(), self.loose.first().cloned());
+        let kept = match (&case, &loose) {
+            (Some(p), _) => Kept::Case(p),
+            (None, Some(t)) => Kept::Timeline(t),
+            _ => return false,
+        };
+        match crate::case::keep(kept, changes) {
+            Ok(_) => {
                 if let Some(c) = self.case.as_mut() {
-                    c.other.insert(key.to_string(), value);
+                    for change in changes {
+                        match change {
+                            Change::Set(key, value) if value.is_null() => {
+                                c.other.remove(*key);
+                            }
+                            Change::Set(key, value) => {
+                                c.other.insert(key.to_string(), value.clone());
+                            }
+                            Change::Fields(key, fields) => {
+                                let mut inner = c.other.get(*key).and_then(|v| v.as_object()).cloned().unwrap_or_default();
+                                for (field, value) in fields {
+                                    inner.insert(field.to_string(), value.clone());
+                                }
+                                c.other.insert(key.to_string(), serde_json::Value::Object(inner));
+                            }
+                            Change::Edit(key, edit) => {
+                                let now = edit(c.other.get(*key).cloned());
+                                c.other.insert(key.to_string(), now);
+                            }
+                        }
+                    }
                 }
                 true
             }
@@ -861,7 +956,7 @@ impl App {
         self.score_row = None;
         self.removal = None;
         self.present = None;
-        if path.is_file() {
+        if Case::is_there(path) {
             match Case::load(path) {
                 Ok(c) => {
                     self.case = Some(c);
@@ -890,14 +985,22 @@ impl App {
     /// case of faramir (`x.csv` beside `x.faramir`) opens that case.
     pub(crate) fn open_timelines(&mut self, paths: Vec<PathBuf>) {
         if let [one] = paths.as_slice() {
-            let beside = one.with_extension(crate::case::CASE_EXTENSION);
-            let is_its = |c: &Case| crate::case::absolute(&c.timeline_path(&beside).to_string_lossy()).eq_ignore_ascii_case(&crate::case::absolute(&one.to_string_lossy()));
-            if beside.is_file() && Case::load(&beside).is_ok_and(|c| is_its(&c)) {
-                self.open_case(&beside);
-                return;
+            // (the case of `x.csv` and of `x.faramir.csv` is `x.faramir`, wherever it is kept)
+            if let Some(dir) = one.parent() {
+                let beside = dir.join(format!("{}.{}", crate::statefile::base_of(&crate::statefile::name_of(one)), crate::case::CASE_EXTENSION));
+                let is_its = |c: &Case| !c.is_state_only() && crate::case::absolute(&c.timeline_path(&beside).to_string_lossy()).eq_ignore_ascii_case(&crate::case::absolute(&one.to_string_lossy()));
+                if Case::is_there(&beside) && Case::load(&beside).is_ok_and(|c| is_its(&c)) {
+                    self.open_case(&beside);
+                    return;
+                }
             }
         }
         self.case_path = None;
+        self.loose_link = None;
+        self.views.clear();
+        self.case_notes.clear();
+        self.case_notes_edit.clear();
+        self.left_as = None;
         self.case = None;
         self.chronicle.span = None;
         self.views_unread.clear();
@@ -922,6 +1025,17 @@ impl App {
                 self.timeline = t;
                 self.loose = paths;
                 self.remember_stamps();
+                // what is kept of the first of them: its views, its notes, how the window was left
+                match self.loose.first().map(|t| crate::casework::Subject::of_timeline(t)) {
+                    Some(Ok(kept)) => {
+                        // (a timeline inside an agentc00pr case is of that case, said or not)
+                        let inside = crate::statefile::case_folder_of(&kept.timeline_path).map(|folder| serde_json::json!({ "case": folder.to_string_lossy() }));
+                        self.loose_link = kept.case.other.get(agent::LINK_KEY).cloned().or(inside);
+                        self.window_from(&kept.case.other);
+                    }
+                    Some(Err(e)) => self.say(e.to_string(), theme::AMBER),
+                    None => {}
+                }
             }
             Err(e) => {
                 self.timeline = Timeline::default();
@@ -1484,7 +1598,7 @@ impl App {
             self.reading = Default::default();
             self.run_phase.clear();
             let path = self.case_path.clone();
-            if let Some(p) = path.filter(|p| p.is_file()) {
+            if let Some(p) = path.filter(|p| Case::is_there(p)) {
                 // what was read is in the case now: nothing is waiting any more
                 if !stopped && code != Some(1) {
                     self.queued.clear();
@@ -1565,11 +1679,17 @@ impl App {
         let typing = self.selected.and_then(|s| self.timeline.rows.get(s as usize)).is_some_and(|r| r.cols[data::col::NOTES] != self.notes);
         let (mut paid, mut gone) = (0, Vec::new());
         // (one pass over the rows for all the marks: a run can leave many behind)
-        let mut places: HashMap<&[String], u32> = HashMap::new();
+        let wanted: std::collections::HashSet<&[String]> = owed.iter().map(|o| o.what.as_slice()).collect();
+        let mut places: HashMap<&[String], Vec<u32>> = HashMap::new();
         for (i, r) in self.timeline.rows.iter().enumerate() {
-            places.entry(&r.cols[..data::BASE_COLUMNS]).or_insert(i as u32);
+            let what = &r.cols[..data::BASE_COLUMNS];
+            if wanted.contains(what) {
+                places.entry(what).or_default().push(i as u32);
+            }
         }
-        let found: Vec<Option<u32>> = owed.iter().map(|o| places.get(o.what.as_slice()).copied()).collect();
+        // (the same row of the ones that are alike; when the run left fewer of them, the last there is)
+        let found: Vec<Option<u32>> = owed.iter().map(|o| places.get(o.what.as_slice()).and_then(|all| all.get(o.nth).or(all.last())).copied()).collect();
+        drop(wanted);
         drop(places);
         for (o, at) in owed.iter().zip(found) {
             match at {
@@ -1863,7 +1983,7 @@ impl App {
                 self.refilter();
                 self.scroll_to = Some(0);
             }
-            Action::SaveView(_) if self.case.is_none() => self.say("a view is kept in a case: these timelines were opened without one", theme::AMBER),
+            Action::SaveView(_) if !self.keeps() => self.say("a view is kept with a case or a timeline: open one first", theme::AMBER),
             Action::SaveView(name) => {
                 let name = name.trim().to_string();
                 if name.is_empty() {
@@ -1872,17 +1992,23 @@ impl App {
                 }
                 let mut views = self.views.clone();
                 views.retain(|v| v.name != name);
-                views.push(SavedView { name: name.clone(), filter: self.filter.clone(), by_score: self.by_score });
-                if self.write_key(KEY_VIEWS, serde_json::json!({ "saved": views_to_write(&views, &self.views_unread) })) {
+                let view = SavedView { name: name.clone(), filter: self.filter.clone(), by_score: self.by_score, ..Default::default() };
+                views.push(view.clone());
+                // (on the list as the file has it now: a view kept meanwhile by a command or another window stays)
+                let kept = self.keep(&[crate::casework::views_edit(|all| {
+                    all.retain(|v| v.name != view.name);
+                    all.push(view.clone());
+                })]);
+                if kept {
                     self.views = views;
                     self.view_name.clear();
-                    self.say(format!("view \"{name}\" kept in the case"), theme::ACCENT);
+                    self.say(format!("view \"{name}\" kept in {}", self.kept_where()), theme::ACCENT);
                 }
             }
             Action::DeleteView(name) => {
                 let mut views = self.views.clone();
                 views.retain(|v| v.name != name);
-                if self.write_key(KEY_VIEWS, serde_json::json!({ "saved": views_to_write(&views, &self.views_unread) })) {
+                if self.keep(&[crate::casework::views_edit(|all| all.retain(|v| v.name != name))]) {
                     self.views = views;
                 }
             }
@@ -1896,15 +2022,10 @@ impl App {
             Action::SaveNotes => {
                 let text = self.case_notes_edit.trim_end().to_string();
                 let value = if text.is_empty() { serde_json::Value::Null } else { serde_json::Value::String(text.clone()) };
-                if self.write_key(KEY_NOTES, value) {
-                    if text.is_empty() {
-                        if let Some(c) = self.case.as_mut() {
-                            c.other.remove(KEY_NOTES);
-                        }
-                    }
+                if self.keep(&[Change::Set(KEY_NOTES, value)]) {
                     self.case_notes = text;
                     self.notes_open = false;
-                    self.say("notes kept in the case", theme::ACCENT);
+                    self.say(format!("notes kept in {}", self.kept_where()), theme::ACCENT);
                 }
             }
             Action::OpenAbout => self.about_open = !self.about_open,
@@ -1952,8 +2073,9 @@ impl App {
         {
             if self.busy() {
                 let Some(what) = self.timeline.rows.get(row as usize).map(|r| r.cols[..data::BASE_COLUMNS].to_vec()) else { return };
-                self.owed.retain(|o| o.what != what);
-                self.owed.push(Owed { what, verdict: verdict.clone(), notes: notes.clone() });
+                let nth = self.timeline.rows[..row as usize].iter().filter(|r| r.cols[..data::BASE_COLUMNS] == what[..]).count();
+                self.owed.retain(|o| !(o.what == what && o.nth == nth));
+                self.owed.push(Owed { what, nth, verdict: verdict.clone(), notes: notes.clone() });
                 self.timeline.mark(row as usize, &verdict, &notes);
                 self.say("a run is writing the timeline: the mark is kept, and written when the run ends", theme::AMBER);
                 let grown = self.grown_from;
@@ -2370,33 +2492,9 @@ fn place_of(timeline: &Timeline, what: &[String]) -> Option<u32> {
     timeline.rows.iter().position(|r| r.cols[..data::BASE_COLUMNS] == *what).map(|n| n as u32)
 }
 
-/// The views kept in a case, read one by one: one that this faramir cannot
-/// read (another version wrote it) does not take the others with it, and is
-/// kept as it is to be written back.
-fn read_views(saved: Option<&serde_json::Value>) -> (Vec<SavedView>, Vec<serde_json::Value>) {
-    let (mut views, mut unread) = (Vec::new(), Vec::new());
-    match saved {
-        Some(serde_json::Value::Array(all)) => {
-            for v in all {
-                match serde_json::from_value::<SavedView>(v.clone()) {
-                    Ok(view) => views.push(view),
-                    Err(_) => unread.push(v.clone()),
-                }
-            }
-        }
-        Some(serde_json::Value::Null) | None => {}
-        Some(other) => unread.push(other.clone()),
-    }
-    (views, unread)
-}
-
-/// The views as they are written to the case: those of the window, and after
-/// them the ones it could not read, untouched.
-fn views_to_write(views: &[SavedView], unread: &[serde_json::Value]) -> serde_json::Value {
-    let mut all: Vec<serde_json::Value> = views.iter().filter_map(|v| serde_json::to_value(v).ok()).collect();
-    all.extend(unread.iter().cloned());
-    serde_json::Value::Array(all)
-}
+use crate::casework::read_views;
+#[cfg(test)]
+use crate::casework::views_to_write;
 
 fn window_options(renderer: eframe::Renderer, cpu: bool, shot: bool) -> eframe::NativeOptions {
     let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
@@ -2558,7 +2656,7 @@ mod kept_tests {
     /// back as it was with the others.
     #[test]
     fn a_view_that_cannot_be_read_does_not_take_the_others_with_it() {
-        let good = SavedView { name: "mine".into(), filter: Filter::flagged(), by_score: true };
+        let good = SavedView { name: "mine".into(), filter: Filter::flagged(), by_score: true, ..Default::default() };
         let odd = serde_json::json!({ "name": 7, "filter": "of another version" });
         let saved = serde_json::json!([serde_json::to_value(&good).unwrap(), odd.clone()]);
         let (views, unread) = read_views(Some(&saved));

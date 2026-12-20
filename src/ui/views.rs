@@ -260,10 +260,10 @@ pub(super) fn header(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
                     if ghost(ui, "Options").on_hover_text("How the case is hunted: the baseline date, carving, clean hosts to compare with, the rate of false alarms and the rules.").clicked() {
                         actions.push(Action::OpenOptions);
                     }
-                    if app.case.is_some() {
+                    if app.keeps() {
                         let has = !app.case_notes.is_empty();
                         let b = ui.add(egui::Button::new(RichText::new("Notes").color(if has { theme::ACCENT } else { theme::SILVER })).fill(tint(theme::CARD_HI, 0.85)).stroke(Stroke::new(1.0, if has { tint(theme::ACCENT, 0.6) } else { theme::BORDER })).corner_radius(8));
-                        if b.on_hover_text("What you know of the case, kept in its file.").clicked() {
+                        if b.on_hover_text("What you know of the case, or of these timelines: kept in the file of the case, or in the one file next to the first timeline.").clicked() {
                             actions.push(Action::OpenNotes);
                         }
                     }
@@ -969,7 +969,7 @@ fn text_in_column(ui: &mut Ui, column: &str, typed: &mut String, actions: &mut V
         }
     });
     if let (Some(without), false) = (ask, typed.is_empty()) {
-        actions.push(Action::Pick(Pick::Holds(data::Holds { column: column.to_string(), text: std::mem::take(typed), without })));
+        actions.push(Action::Pick(Pick::Holds(data::Holds { column: column.to_string(), text: std::mem::take(typed), without, ..Default::default() })));
         ui.close();
     }
 }

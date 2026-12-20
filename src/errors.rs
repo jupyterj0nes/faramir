@@ -377,6 +377,20 @@ pub enum FaramirError {
     UiEventNotFound(String),
     /// Lines of a timeline that do not have its 19 columns: cut short, a quote left open, edited by hand. They are read all the same (8017)
     CaseTimelineRowsOdd(String),
+    /// The file of agentc00pr next to a timeline (`NAME.agentc00pr`), where faramir keeps its part under the `faramir` key, is there and is not a JSON object with agentc00pr's mark, or its `faramir` key is not an object. It is never written over (8018)
+    CaseStateUnreadable(String),
+    /// A file an older faramir left (the doubled name `X.faramir.faramir`, or faramir's own file next to agentc00pr's) could not be taken into its place: it did not read back the same, or could not be removed (8019)
+    CaseStateAdopt(String),
+    /// Another program kept writing the file faramir keeps its part in while faramir tried to: after eight tries nothing was written (8020)
+    CaseStateBusy(String),
+    /// `--state-part` names a part that is not kept, or nothing is kept yet, or `--state-to` is missing or cannot be written (8021)
+    CaseStatePart(String),
+    /// The file that would keep what is remembered of a timeline keeps another timeline (two timelines of one folder whose names give the same file), or `--case` names a file that keeps a timeline no case wrote (8022)
+    CaseStateOtherTimeline(String),
+    /// The window: OpenGL could not open it, and faramir could not be started again to draw it with the CPU (8023)
+    UiRestartFailed(String),
+    /// The window: a timeline that needs more memory than the machine has free is not opened whole (8024)
+    UiTimelineMemory(String),
     // ─── 9000..9999: The machine faramir runs on (`--live`) ────────────────
     /// `--live` on a system faramir cannot read while it runs (9001)
     LiveUnsupported(String),
@@ -597,6 +611,13 @@ impl FaramirError {
             Self::UiEventInvalid(_) => "ERR_CASE_UI_EVENT",
             Self::UiEventNotFound(_) => "ERR_CASE_UI_EVENT_NOT_FOUND",
             Self::CaseTimelineRowsOdd(_) => "ERR_CASE_TIMELINE_ROWS",
+            Self::CaseStateUnreadable(_) => "ERR_CASE_STATE_UNREADABLE",
+            Self::CaseStateAdopt(_) => "ERR_CASE_STATE_ADOPT",
+            Self::CaseStateBusy(_) => "ERR_CASE_STATE_BUSY",
+            Self::CaseStatePart(_) => "ERR_CASE_STATE_PART",
+            Self::CaseStateOtherTimeline(_) => "ERR_CASE_STATE_OTHER_TIMELINE",
+            Self::UiRestartFailed(_) => "ERR_CASE_UI_RESTART",
+            Self::UiTimelineMemory(_) => "ERR_CASE_UI_TIMELINE_MEMORY",
             Self::LiveUnsupported(_) => "ERR_LIVE_UNSUPPORTED",
             Self::LiveNotElevated(_) => "ERR_LIVE_NOT_ELEVATED",
             Self::LiveSnapshotFailed(_) => "ERR_LIVE_SNAPSHOT",
@@ -797,6 +818,13 @@ impl FaramirError {
             Self::UiEventInvalid(_) => 8015,
             Self::UiEventNotFound(_) => 8016,
             Self::CaseTimelineRowsOdd(_) => 8017,
+            Self::CaseStateUnreadable(_) => 8018,
+            Self::CaseStateAdopt(_) => 8019,
+            Self::CaseStateBusy(_) => 8020,
+            Self::CaseStatePart(_) => 8021,
+            Self::CaseStateOtherTimeline(_) => 8022,
+            Self::UiRestartFailed(_) => 8023,
+            Self::UiTimelineMemory(_) => 8024,
             Self::LiveUnsupported(_) => 9001,
             Self::LiveNotElevated(_) => 9002,
             Self::LiveSnapshotFailed(_) => 9003,
@@ -822,7 +850,7 @@ impl FaramirError {
     /// Severity of the condition. Everything is an `Error` unless listed here.
     pub fn severity(&self) -> Severity {
         match self {
-            Self::CaseEvidenceMissing(_) | Self::ResourceWait(_) | Self::UiMarkRowGone(_) | Self::UiEventNotFound(_) | Self::CaseTimelineRowsOdd(_) => Severity::Warning,
+            Self::CaseEvidenceMissing(_) | Self::ResourceWait(_) | Self::UiMarkRowGone(_) | Self::UiEventNotFound(_) | Self::CaseTimelineRowsOdd(_) | Self::CaseStateAdopt(_) | Self::CaseStateOtherTimeline(_) => Severity::Warning,
             Self::StaleRunsCleaned(_) => Severity::Info,
             Self::HiveDirtyNoLogs(_)
             | Self::TxLogReplayFailed(_)
@@ -1093,6 +1121,13 @@ impl FaramirError {
             | Self::UiEventInvalid(s)
             | Self::UiEventNotFound(s)
             | Self::CaseTimelineRowsOdd(s)
+            | Self::CaseStateUnreadable(s)
+            | Self::CaseStateAdopt(s)
+            | Self::CaseStateBusy(s)
+            | Self::CaseStatePart(s)
+            | Self::CaseStateOtherTimeline(s)
+            | Self::UiRestartFailed(s)
+            | Self::UiTimelineMemory(s)
             | Self::LiveUnsupported(s)
             | Self::LiveNotElevated(s)
             | Self::LiveSnapshotFailed(s)
@@ -1289,6 +1324,13 @@ impl FaramirError {
             Self::UiEventInvalid(e()),
             Self::UiEventNotFound(e()),
             Self::CaseTimelineRowsOdd(e()),
+            Self::CaseStateUnreadable(e()),
+            Self::CaseStateAdopt(e()),
+            Self::CaseStateBusy(e()),
+            Self::CaseStatePart(e()),
+            Self::CaseStateOtherTimeline(e()),
+            Self::UiRestartFailed(e()),
+            Self::UiTimelineMemory(e()),
             Self::LiveUnsupported(e()),
             Self::LiveNotElevated(e()),
             Self::LiveSnapshotFailed(e()),
@@ -1491,6 +1533,13 @@ impl fmt::Display for FaramirError {
             Self::UiEventInvalid(s) => write!(f, "Not a row named to the window: {}", s),
             Self::UiEventNotFound(s) => write!(f, "Rows named to the window are not in its timelines: {}", s),
             Self::CaseTimelineRowsOdd(s) => write!(f, "Lines of the timeline without its 19 columns: {}", s),
+            Self::CaseStateUnreadable(s) => write!(f, "The file of agentc00pr next to the timeline cannot be read: {}", s),
+            Self::CaseStateAdopt(s) => write!(f, "A file an older faramir left could not be taken into its place: {}", s),
+            Self::CaseStateBusy(s) => write!(f, "The file was being written by another program: {}", s),
+            Self::CaseStatePart(s) => write!(f, "No such part is kept: {}", s),
+            Self::CaseStateOtherTimeline(s) => write!(f, "The file keeps another timeline: {}", s),
+            Self::UiRestartFailed(s) => write!(f, "The window could not be started again drawn by the CPU: {}", s),
+            Self::UiTimelineMemory(s) => write!(f, "The timeline does not fit in the memory that is free: {}", s),
             Self::LiveUnsupported(s) => write!(f, "This machine cannot be read while it runs: {}", s),
             Self::LiveNotElevated(s) => write!(f, "Administrator rights are needed: {}", s),
             Self::LiveSnapshotFailed(s) => write!(f, "No shadow copy of this machine: {}", s),

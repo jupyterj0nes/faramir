@@ -872,3 +872,185 @@ fn esc_closes_a_list_inside_a_dialog_before_the_dialog() {
     w.key(egui::Key::Escape);
     assert!(!w.app.options_open);
 }
+
+/// The names of what is in the folder of the test, sorted.
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+    names.sort();
+    names
+}
+
+fn json_of(path: &Path) -> serde_json::Value {
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// A whole session on a timeline opened without a case: opened, narrowed,
+/// a row marked, a view and the notes kept, closed. Next to the timeline
+/// there is then one file and no other, and the next window finds it all.
+#[test]
+fn a_session_on_a_timeline_leaves_the_timeline_and_one_file() {
+    let mut w = Win::on_rows("session", rows(60));
+    let (dir, csv) = (w.dir.clone(), w.csv());
+    assert_eq!(names(&dir), ["t.csv"]);
+    // opened and closed with nothing done: nothing is made
+    w.app.closing();
+    assert_eq!(names(&dir), ["t.csv"], "a window that only looked made a file");
+
+    // narrowed, a row marked, a view kept, notes typed and NOT saved, closed
+    let ctx = w.ctx.clone();
+    w.app.filter = Filter::flagged();
+    w.app.refilter();
+    w.frames(2);
+    w.app.do_action(Action::Mark(5, "confirmed".into(), "the lead".into()), &ctx);
+    assert_eq!(names(&dir), ["t.csv"], "a mark is written in the timeline itself, and its temporary file is gone");
+    w.app.do_action(Action::SaveView("the flagged ones".into()), &ctx);
+    assert_eq!(names(&dir), ["t.csv", "t.faramir"]);
+    assert!(w.app.toast.as_ref().is_some_and(|t| t.0.contains("kept in t.faramir")), "{:?}", w.app.toast);
+    w.app.do_action(Action::OpenNotes, &ctx);
+    w.app.case_notes_edit = "typed and never saved".into();
+    w.key(egui::Key::Escape);
+    w.app.by_score = true;
+    w.app.closing();
+    assert_eq!(names(&dir), ["t.csv", "t.faramir"], "the timeline and one file");
+    let kept = json_of(&dir.join("t.faramir"));
+    assert_eq!((kept["faramir_case"].as_u64(), kept["timeline"].as_str()), (Some(1), Some("t.csv")));
+    assert_eq!(kept["views"]["saved"][0]["name"], "the flagged ones");
+    assert_eq!(kept["notes"], "typed and never saved", "notes typed and not saved were lost when the window closed");
+    assert_eq!((kept["window"]["by_score"].as_bool(), kept["window"]["view"].as_str()), (Some(true), Some("timeline")));
+    assert_eq!(on_disk(&csv).rows[5].cols[col::VERDICT], "confirmed");
+    // closing again writes nothing: the file is the same, to its date
+    let before = std::fs::metadata(dir.join("t.faramir")).unwrap().modified().unwrap();
+    w.app.closing();
+    assert_eq!(std::fs::metadata(dir.join("t.faramir")).unwrap().modified().unwrap(), before, "written again with nothing changed");
+    drop(w);
+
+    // the next window on the same timeline: as it was left
+    let dir = scratch("session");
+    let csv = dir.join("t.csv");
+    Timeline::from_rows(rows(60)).save(&csv).unwrap();
+    std::fs::write(dir.join("t.faramir"), serde_json::to_string(&kept).unwrap()).unwrap();
+    let mut w = Win::open(dir.clone(), StartOptions { timelines: vec![csv], ..Default::default() });
+    assert!(w.app.case.is_none(), "what is kept of a timeline is not a case to run");
+    assert_eq!((w.app.by_score, w.app.view, w.app.filter.clone()), (true, View::Timeline, Filter::flagged()));
+    assert_eq!(w.app.views.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["the flagged ones"]);
+    assert_eq!(w.app.case_notes, "typed and never saved");
+    w.app.closing();
+    assert_eq!(names(&dir), ["t.csv", "t.faramir"]);
+}
+
+/// A whole session on a timeline inside an agentc00pr case (a folder above
+/// it holds a `case.json`): next to the timeline there is exactly the CSV,
+/// and what the window keeps is in the one file of the case, where what
+/// agentc00pr and the other tools keep is not touched.
+#[test]
+fn a_session_on_a_timeline_of_an_agentc00pr_case_leaves_only_the_csv_next_to_it() {
+    let case = scratch("session_agent");
+    std::fs::write(case.join("case.json"), r#"{"name": "lab"}"#).unwrap();
+    let dir = case.join("processed").join("WS01").join("faramir");
+    std::fs::create_dir_all(&dir).unwrap();
+    let csv = dir.join("WS01.faramir.csv");
+    Timeline::from_rows(rows(30)).save(&csv).unwrap();
+    let file = case.join("case.agentc00pr");
+    let key = "processed/WS01/faramir/WS01.faramir.csv";
+    std::fs::write(&file, format!(r#"{{"agentc00pr_file": 2, "later": {{"x": true}}, "timelines": {{"{key}": {{"masstin": {{"views": [1, 2]}}}}, "other.csv": {{"caarea": {{"n": 1}}}}}}}}"#)).unwrap();
+    let mut w = Win::open(case.clone(), StartOptions { timelines: vec![csv.clone()], view: Some("timeline".into()), ..Default::default() });
+    // (the window knows which agentc00pr case the timeline is of by where it is)
+    assert_eq!(w.app.loose_link.as_ref().and_then(|l| l["case"].as_str()).map(PathBuf::from), Some(case.clone()));
+    // opened and closed with nothing done: nothing is written
+    let before = std::fs::read(&file).unwrap();
+    w.app.closing();
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    // narrowed, a row marked, a view kept, notes saved, the order changed, closed
+    let ctx = w.ctx.clone();
+    w.app.filter = Filter::flagged();
+    w.app.refilter();
+    w.frames(2);
+    w.app.do_action(Action::Mark(5, "confirmed".into(), "the lead".into()), &ctx);
+    w.app.do_action(Action::SaveView("mine".into()), &ctx);
+    assert!(w.app.toast.as_ref().is_some_and(|t| t.0.contains("kept in the file of the agentc00pr case")), "{:?}", w.app.toast);
+    w.app.case_notes_edit = "from the window".into();
+    w.app.do_action(Action::SaveNotes, &ctx);
+    w.app.by_score = true;
+    w.app.closing();
+    assert_eq!(names(&dir), ["WS01.faramir.csv"], "something was left next to a timeline of a case");
+    assert_eq!(names(&case), ["case.agentc00pr", "case.json", "processed"]);
+    let whole = json_of(&file);
+    assert_eq!((whole["agentc00pr_file"].as_u64(), whole["later"]["x"].as_bool()), (Some(2), Some(true)));
+    assert_eq!(whole["timelines"][key]["masstin"], serde_json::json!({"views": [1, 2]}));
+    assert_eq!(whole["timelines"]["other.csv"], serde_json::json!({"caarea": {"n": 1}}));
+    let mine = &whole["timelines"][key]["faramir"];
+    assert_eq!(mine["views"]["saved"][0]["name"], "mine");
+    assert_eq!(mine["notes"], "from the window");
+    assert_eq!((mine["window"]["by_score"].as_bool(), mine["faramir_case"].as_u64(), mine["timeline"].as_str()), (Some(true), Some(1), Some("WS01.faramir.csv")));
+    assert_eq!(std::fs::read_to_string(case.join("case.json")).unwrap(), r#"{"name": "lab"}"#, "case.json is agentc00pr's");
+    assert_eq!(on_disk(&csv).rows[5].cols[col::VERDICT], "confirmed");
+    // the next window finds it all
+    let again = Win::open(case.clone(), StartOptions { timelines: vec![csv], ..Default::default() });
+    assert_eq!((again.app.by_score, again.app.case_notes.as_str(), again.app.views.len(), again.app.filter.clone()), (true, "from the window", 1, Filter::flagged()));
+    // (the two windows share the folder of the test: it is removed once)
+    std::mem::forget(again);
+}
+
+/// What the window keeps while a run goes on is not refused and not lost:
+/// the run, when it ends, writes its own keys and leaves the window's.
+#[test]
+fn what_is_kept_during_a_run_stays_when_the_run_writes_the_case() {
+    let mut w = Win::on_case("keep_run", rows(20));
+    let case = w.dir.join("c.faramir");
+    let (run, _said) = runner::Run::scripted();
+    w.app.run = Some(run);
+    let ctx = w.ctx.clone();
+    w.app.do_action(Action::SaveView("kept meanwhile".into()), &ctx);
+    assert_eq!(w.app.views.len(), 1, "{:?}", w.app.toast);
+    // the run ends: it read the case before the view was kept, and writes it now
+    let mut of_the_run = crate::case::Case::new(&case);
+    of_the_run.settings.alpha = 0.01;
+    of_the_run.save(&case).unwrap();
+    let after = crate::case::Case::load(&case).unwrap();
+    assert_eq!(after.settings.alpha, 0.01);
+    assert_eq!(crate::casework::saved_views(&after).iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["kept meanwhile"]);
+}
+
+/// Two rows that are the same in their 14 event columns (one entry read
+/// twice), marked while a run goes on: each mark goes onto its own row.
+#[test]
+fn marks_made_during_a_run_on_rows_that_are_alike_go_each_to_its_row() {
+    let mut all = rows(10);
+    let twin = all[4].clone();
+    all.insert(5, twin);
+    let mut w = Win::on_case("twins", all.clone());
+    let csv = w.csv();
+    let (run, said) = runner::Run::scripted();
+    w.app.run = Some(run);
+    let ctx = w.ctx.clone();
+    w.app.do_action(Action::Mark(5, "benign".into(), "the second of the two".into()), &ctx);
+    w.app.do_action(Action::Mark(4, "confirmed".into(), "the first".into()), &ctx);
+    w.app.do_action(Action::Mark(5, "suspicious".into(), "the second, again".into()), &ctx);
+    assert_eq!(w.app.owed.iter().map(|o| o.nth).collect::<Vec<_>>(), [0, 1], "one mark a row, each with its place among the alike");
+    // the run writes the timeline anew with a row before them
+    all.insert(0, Row::from_fields("2026-10-27 01:00:00.000", "WS01", RUN_KEY, r"C:\new.exe", "candidate", "20"));
+    Timeline::from_rows(all).save(&csv).unwrap();
+    said.send(runner::Msg::Ended(Some(0))).unwrap();
+    w.frames(3);
+    let disk = on_disk(&csv);
+    assert_eq!((disk.rows[5].cols[col::VERDICT].as_str(), disk.rows[5].cols[col::NOTES].as_str()), ("confirmed", "the first"));
+    assert_eq!((disk.rows[6].cols[col::VERDICT].as_str(), disk.rows[6].cols[col::NOTES].as_str()), ("suspicious", "the second, again"));
+    assert_eq!(disk.rows.iter().filter(|r| r.is_marked()).count(), 2);
+    // when the run left one of the two only, the marks go onto the one there is
+    let mut w = Win::on_case("twins_one", {
+        let mut all = rows(10);
+        let twin = all[4].clone();
+        all.insert(5, twin);
+        all
+    });
+    let csv = w.csv();
+    let (run, said) = runner::Run::scripted();
+    w.app.run = Some(run);
+    let ctx = w.ctx.clone();
+    w.app.do_action(Action::Mark(5, "benign".into(), "the second".into()), &ctx);
+    Timeline::from_rows(rows(10)).save(&csv).unwrap();
+    said.send(runner::Msg::Ended(Some(0))).unwrap();
+    w.frames(3);
+    assert_eq!(on_disk(&csv).rows[4].cols[col::VERDICT], "benign");
+    assert!(w.app.owed.is_empty());
+}

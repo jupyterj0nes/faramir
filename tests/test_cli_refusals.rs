@@ -248,8 +248,8 @@ fn a_timeline_written_over_keeps_what_the_analyst_marked() {
     let now = rows(&out);
     assert_eq!((now[at][17].as_str(), now[at][18].as_str()), ("confirmed", "seen on the wire"));
     assert_eq!(now.iter().filter(|r| !r[17].is_empty()).count(), 1);
-    // every mark found its row: nothing is kept aside
-    assert!(!d.join("out.csv.bak").exists());
+    // every mark found its row: nothing is kept aside, and no file is made to say so
+    assert_eq!(names_in(&d.path).iter().filter(|n| n.starts_with("out")).collect::<Vec<_>>(), ["out.csv"]);
     assert!(!err.contains("does not have"), "{err}");
 
     // a timeline nobody marked is replaced without a word of it
@@ -259,16 +259,25 @@ fn a_timeline_written_over_keeps_what_the_analyst_marked() {
     assert!(!said.contains("is replaced"), "{said}");
 }
 
+/// The names of what is in a folder, sorted.
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+    names.sort();
+    names
+}
+
 /// Marks of rows the case no longer has cannot go onto the new timeline: how
-/// many is said, and the timeline that held them is kept as `.bak`.
+/// many is said, and they are kept in the case (its `marks_left` part), not
+/// in a file of their own; a run that has the row again puts the mark back.
 #[test]
-fn marks_of_rows_that_are_gone_are_said_and_the_timeline_that_held_them_is_kept() {
+fn marks_of_rows_that_are_gone_are_said_and_kept_in_the_case_until_the_row_is_back() {
     let d = TempDir::new("marks_gone");
     let a = host(&d, "WS01", r"C:\Users\Public\a.exe");
     let b = host(&d, "WS02", r"C:\Users\Public\b.exe");
     let case = s(&d.join("lab"));
     let timeline = d.join("lab.csv");
     let bak = d.join("lab.csv.bak");
+    let left = || faramir::case::get_key(&d.join("lab.faramir"), "marks_left");
     assert_eq!(run(&["--case", &case, "-d", &s(&a), "-d", &s(&b), "--silent"]).0, 0);
     let of = |host: &str, exe: &str| (rows(&timeline).iter().position(|r| r[1] == host && r[12].contains(exe)).expect("the row") + 1).to_string();
     assert_eq!(run(&["--case", &case, "--mark", &of("WS01", "a.exe"), "--verdict", "confirmed", "--note", "the lead"]).0, 0);
@@ -277,15 +286,22 @@ fn marks_of_rows_that_are_gone_are_said_and_the_timeline_that_held_them_is_kept(
     // a run that loses no row keeps every mark, and keeps nothing aside
     let (code, _, err) = run(&["--case", &case]);
     assert_eq!(code, 0, "{err}");
-    assert!(!err.contains("does not have") && !bak.exists(), "{err}");
+    assert!(!err.contains("does not have") && !bak.exists() && left().is_none(), "{err}");
 
     // the host of one of the marks is taken out: its mark is of no row any more
     let (code, _, err) = run(&["--case", &case, "--remove", "WS01"]);
     assert_eq!(code, 0, "{err}");
-    assert!(err.contains("ERR_HUNT_MARKS_LOADED") && err.contains("7013") && err.contains("1 of 2 marked row(s) are of rows the new timeline does not have"), "{err}");
-    assert!(err.contains("lab.csv.bak"), "{err}");
-    let kept = rows(&bak);
-    assert!(kept.iter().any(|r| r[1] == "WS01" && r[17] == "confirmed" && r[18] == "the lead"), "the timeline as it was");
+    assert!(err.contains("ERR_HUNT_MARKS_LOADED") && err.contains("7013") && err.contains("1 marked row(s) are of rows the new timeline does not have"), "{err}");
+    assert!(err.contains("lab.faramir (`marks_left`") && !err.contains(".bak"), "{err}");
+    // kept in the case with the 14 event columns of its row: no file beside the timeline
+    let kept = left().expect("the marks left");
+    assert_eq!(kept.as_array().map(|a| a.len()), Some(1));
+    assert_eq!((kept[0]["verdict"].as_str(), kept[0]["notes"].as_str(), kept[0]["row"][1].as_str(), kept[0]["row"].as_array().map(|r| r.len())), (Some("confirmed"), Some("the lead"), Some("WS01"), Some(14)));
+    assert!(kept[0]["left"].as_str().is_some_and(|w| w.len() == 19), "when it was found gone");
+    assert_eq!(names_in(&d.path).iter().filter(|n| n.starts_with("lab.")).collect::<Vec<_>>(), ["lab.csv", "lab.faramir"], "the timeline and the case, nothing else");
+    // --state names the part, and --state-part writes it out
+    let (_, state, _) = run(&["--case", &case, "--state"]);
+    assert!(state.contains("marks_left") && state.contains("1 mark(s) of rows a later run no longer has"), "{state}");
     let now = rows(&timeline);
     assert!(now.iter().all(|r| r[1] == "WS02"));
     assert_eq!(now.iter().filter(|r| !r[17].is_empty()).map(|r| r[17].as_str()).collect::<Vec<_>>(), vec!["benign"]);
@@ -298,7 +314,63 @@ fn marks_of_rows_that_are_gone_are_said_and_the_timeline_that_held_them_is_kept(
     let (code, out, _) = run(&["--case", &case, "--remove", "WS02", "-d", &s(&a), "--progress-json"]);
     assert_eq!(code, 0, "{out}");
     let written: serde_json::Value = out.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).find(|v| v["event"] == "written").expect("the written line");
-    assert_eq!((written["marks"].as_u64(), written["marks_unmatched"].as_u64()), (Some(1), Some(1)), "{written}");
+    assert_eq!(written["marks_unmatched"].as_u64(), Some(1), "{written}");
+    // WS01 is back: the mark that was kept of it is on its row again, and is kept no more;
+    // the one of WS02, gone now, is kept in its place
+    let now = rows(&timeline);
+    assert!(now.iter().any(|r| r[1] == "WS01" && r[12].contains("a.exe") && r[17] == "confirmed" && r[18] == "the lead"), "the mark did not go back onto its row");
+    let kept = left().expect("the mark of WS02");
+    assert_eq!(kept.as_array().map(|a| a.len()), Some(1));
+    assert_eq!((kept[0]["row"][1].as_str(), kept[0]["verdict"].as_str()), (Some("WS02"), Some("suspicious")));
+    // and when it is back too, nothing is left and the part is gone
+    let (code, _, err) = run(&["--case", &case, "-d", &s(&b)]);
+    assert_eq!(code, 0, "{err}");
+    assert!(left().is_none() && !err.contains("does not have"), "{err}");
+    assert_eq!(rows(&timeline).iter().filter(|r| !r[17].is_empty()).count(), 2);
+    assert_eq!(names_in(&d.path).iter().filter(|n| n.starts_with("lab.")).collect::<Vec<_>>(), ["lab.csv", "lab.faramir"]);
+}
+
+/// The same for a timeline written without a case (`-o`): the marks of rows
+/// that are gone are kept in the one file next to it, made for that; the
+/// timeline and that file are all there is.
+#[test]
+fn marks_of_rows_that_are_gone_from_a_timeline_without_a_case_are_kept_next_to_it() {
+    let d = TempDir::new("marks_gone_output");
+    let a = host(&d, "WS01", r"C:\Users\Public\a.exe");
+    let b = host(&d, "WS02", r"C:\Users\Public\b.exe");
+    let out = d.join("out.faramir.csv");
+    assert_eq!(run(&["-d", &s(&a), "-o", &s(&out), "--silent"]).0, 0);
+    let at = rows(&out).iter().position(|r| r[12].contains("a.exe")).expect("the row");
+    let mut timeline = faramir::rows::Timeline::load(&out).unwrap();
+    timeline.mark(at, "confirmed", "the lead");
+    timeline.save(&out).unwrap();
+    let ours = || names_in(&d.path).into_iter().filter(|n| n.starts_with("out")).collect::<Vec<_>>();
+    assert_eq!(ours(), ["out.faramir.csv"]);
+
+    // another host is written over it: the mark has no row
+    let (code, _, err) = run(&["-d", &s(&b), "-o", &s(&out)]);
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("1 marked row(s) are of rows the new timeline does not have") && err.contains("out.faramir (`marks_left`"), "{err}");
+    // one file, named without the doubled `.faramir.faramir`
+    assert_eq!(ours(), ["out.faramir", "out.faramir.csv"]);
+    let (code, state, _) = run(&["--timeline", &s(&out), "--state"]);
+    assert_eq!(code, 0);
+    assert!(state.starts_with(&format!("Kept in: {}", d.join("out.faramir").display())) && state.contains("marks_left"), "{state}");
+    let to = d.join("left.json");
+    let (code, said, err) = run(&["--timeline", &s(&out), "--state-part", "marks_left", "--state-to", &s(&to)]);
+    assert_eq!(code, 0, "{err}");
+    assert!(said.contains("`marks_left`") && said.contains("written to"), "{said}");
+    let left: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&to).unwrap()).unwrap();
+    assert_eq!((left[0]["verdict"].as_str(), left[0]["notes"].as_str()), (Some("confirmed"), Some("the lead")));
+    std::fs::remove_file(&to).unwrap();
+
+    // the first host again: the mark is back on its row, and the file with nothing to keep says nothing of it
+    let (code, _, err) = run(&["-d", &s(&a), "-o", &s(&out)]);
+    assert_eq!(code, 0, "{err}");
+    let now = rows(&out);
+    assert!(now.iter().any(|r| r[12].contains("a.exe") && r[17] == "confirmed" && r[18] == "the lead"));
+    assert!(faramir::case::kept_value(faramir::case::Kept::Timeline(&out), "marks_left").is_none());
+    assert_eq!(ours(), ["out.faramir", "out.faramir.csv"]);
 }
 
 /// `--carve-unallocated` is of the run it is given to: the evidence is read
@@ -516,7 +588,12 @@ fn the_help_says_the_action_the_defaults_and_the_values() {
         "get-linux-persistence",
         "Default: `faramir.output.csv` in the current folder",
         "A file already there is REPLACED",
-        "`<OUTPUT>.bak`",
+        "no `.bak` is written",
+        "--timeline <CSV>",
+        "--state Where faramir keeps what it remembers",
+        "--state-part <PART>",
+        "--state-to <FILE>",
+        "`host.faramir.csv` and `host.csv` are both kept in `host.faramir`",
         "--csv-output <FILE>",
         "--source-evidence <DIR>",
         "`--baseline none`: no baseline date",

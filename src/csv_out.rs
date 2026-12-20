@@ -253,11 +253,11 @@ pub fn export_timeline(events: &[Event], verdicts: &[Verdict], marks: &Marks, ou
     Ok(())
 }
 
-/// The file a timeline is written to before it takes the place of `output_file`.
+/// The file a timeline is written to before it takes the place of
+/// `output_file`: beside it, under a name no other writing has (two runs, or
+/// a run and the window, never write the same temporary file).
 fn beside_of(output_file: &Path) -> std::path::PathBuf {
-    let mut name = output_file.as_os_str().to_os_string();
-    name.push(".writing");
-    std::path::PathBuf::from(name)
+    crate::statefile::tmp_beside(output_file)
 }
 
 fn write_rows(events: &[Event], verdicts: &[Verdict], marks: &Marks, to: &Path) -> std::io::Result<()> {
@@ -301,15 +301,23 @@ mod whole_or_not_at_all_tests {
         let dir = std::env::temp_dir().join(format!("faramir-whole-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let out = dir.join("t.csv");
-        std::fs::write(&out, "kept").unwrap();
-        // the place of the file beside it is taken by a folder: the write fails
-        std::fs::create_dir_all(beside_of(&out)).unwrap();
+        let names = || {
+            let mut n: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+            n.sort();
+            n
+        };
+        // what is there cannot be replaced by a file (it is a folder with something in it): the write fails
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("kept"), "kept").unwrap();
         assert!(export_timeline(&[], &[], &Marks::default(), &out, true).is_err());
-        assert_eq!(std::fs::read_to_string(&out).unwrap(), "kept");
-        std::fs::remove_dir_all(beside_of(&out)).unwrap();
+        assert_eq!(std::fs::read_to_string(out.join("kept")).unwrap(), "kept");
+        assert_eq!(names(), ["t.csv"], "the file it was being written to is taken away");
+        std::fs::remove_dir_all(&out).unwrap();
         export_timeline(&[], &[], &Marks::default(), &out, true).unwrap();
         assert!(std::fs::read_to_string(&out).unwrap().starts_with(HEADER));
-        assert!(!beside_of(&out).exists());
+        assert_eq!(names(), ["t.csv"]);
+        // two writings never share the file beside it: each has a name of its own
+        assert_ne!(beside_of(&out), beside_of(&out));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

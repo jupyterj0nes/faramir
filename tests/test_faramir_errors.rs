@@ -522,6 +522,13 @@ fn test_err_case_ui_window() {
         (FaramirError::UiEventInvalid("--ui-event 'nope': at least four fields".into()), "ERR_CASE_UI_EVENT", 8015, "Not a row named to the window: --ui-event 'nope'"),
         (FaramirError::UiEventNotFound("1 of the 2 rows named was not found".into()), "ERR_CASE_UI_EVENT_NOT_FOUND", 8016, "Rows named to the window are not in its timelines: 1 of the 2"),
         (FaramirError::CaseTimelineRowsOdd("t.csv: 2 lines".into()), "ERR_CASE_TIMELINE_ROWS", 8017, "Lines of the timeline without its 19 columns: t.csv: 2 lines"),
+        (FaramirError::CaseStateUnreadable("x".into()), "ERR_CASE_STATE_UNREADABLE", 8018, "The file of agentc00pr next to the timeline cannot be read: x"),
+        (FaramirError::CaseStateAdopt("x".into()), "ERR_CASE_STATE_ADOPT", 8019, "A file an older faramir left could not be taken into its place: x"),
+        (FaramirError::CaseStateBusy("x".into()), "ERR_CASE_STATE_BUSY", 8020, "The file was being written by another program: x"),
+        (FaramirError::CaseStatePart("x".into()), "ERR_CASE_STATE_PART", 8021, "No such part is kept: x"),
+        (FaramirError::CaseStateOtherTimeline("x".into()), "ERR_CASE_STATE_OTHER_TIMELINE", 8022, "The file keeps another timeline: x"),
+        (FaramirError::UiRestartFailed("x".into()), "ERR_CASE_UI_RESTART", 8023, "The window could not be started again drawn by the CPU: x"),
+        (FaramirError::UiTimelineMemory("x".into()), "ERR_CASE_UI_TIMELINE_MEMORY", 8024, "The timeline does not fit in the memory that is free: x"),
     ];
     for (err, code, number, said) in cases {
         assert_eq!((err.code(), err.error_number()), (code, number));

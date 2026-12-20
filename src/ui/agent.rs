@@ -47,7 +47,11 @@ impl App {
     }
 
     fn agent_link(&self) -> Option<Link> {
-        link_of(self.case.as_ref().and_then(|c| c.other.get(LINK_KEY)), std::env::var(ENV_CASE).ok())
+        let said = match &self.case {
+            Some(c) => c.other.get(LINK_KEY),
+            None => self.loose_link.as_ref(),
+        };
+        link_of(said, std::env::var(ENV_CASE).ok())
     }
 
     /// The dialog: agentc00pr found or not, its cases, a name for a new one.
@@ -165,8 +169,14 @@ impl App {
             Some(Ok((folder, said))) => {
                 self.agent = None;
                 // the case of faramir says from now on which case its timeline is in
-                if self.case.is_some() {
-                    self.write_key(LINK_KEY, serde_json::json!({ "case": folder }));
+                // (timelines opened without a case say it too, in the one file next to the first)
+                // (a timeline that is inside that case already has nothing to say: where it is says it)
+                let inside = self.loose.first().and_then(|t| crate::statefile::case_folder_of(t)).is_some_and(|f| crate::case::absolute(&f.to_string_lossy()).eq_ignore_ascii_case(&crate::case::absolute(&folder)));
+                if self.keeps() && !inside {
+                    self.keep(&[crate::case::Change::Fields(LINK_KEY, vec![("case", serde_json::json!(folder))])]);
+                }
+                if self.case.is_none() {
+                    self.loose_link = Some(serde_json::json!({ "case": folder }));
                 }
                 self.say(said, theme::ACCENT);
                 return;

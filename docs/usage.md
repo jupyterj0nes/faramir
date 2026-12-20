@@ -16,7 +16,7 @@ faramir [OPTIONS] [ACTION]
 |---|---|
 | `-d, --directory <DIR>` | Directory to process: mounted volume, extracted collection, folder of images or packages. Repeatable. |
 | `-f, --file <FILE>` | File to process: disk image, archive, single hive or Linux artifact. Repeatable. |
-| `-o, --output <FILE>` | The CSV the timeline is written to. Default `faramir.output.csv` in the current folder (with `--case`: `<CASE>.csv` beside the case). A folder that exists is the folder to write that file in. A file already there is **replaced**: when it is a faramir timeline with verdicts or notes, they are carried onto the same rows of the new one as `--carry-marks` does, and the run says so; when some are of rows the new timeline does not have, how many is said (`ERR_HUNT_MARKS_LOADED`, 7013) and the file as it was is kept as `<FILE>.bak`. Whether the file can be written is checked before the evidence is read (`ERR_OUT_CSV_WRITE`, 5002). |
+| `-o, --output <FILE>` | The CSV the timeline is written to. Default `faramir.output.csv` in the current folder (with `--case`: `<CASE>.csv` beside the case). A folder that exists is the folder to write that file in. A file already there is **replaced**: when it is a faramir timeline with verdicts or notes, they are carried onto the same rows of the new one as `--carry-marks` does, and the run says so; when some are of rows the new timeline does not have, how many is said (`ERR_HUNT_MARKS_LOADED`, 7013) and they are kept in the one file of the timeline (its `marks_left` part, see [One file, and where it is](cases.md#one-file-and-where-it-is)) until a run has the row again; no `.bak` is written. Whether the file can be written is checked before the evidence is read (`ERR_OUT_CSV_WRITE`, 5002). |
 | `--verbose` | Also print informational diagnostics (companion files skipped, logs matched outside the hive folder, hives rebuilt). |
 | `--silent` | No console output. |
 | `--carve` | Also scan the raw bytes of every disk image, and of any `-f` file that is not a hive, for registry hives, and for event log chunks that are in no log any more (their persistence events: services, tasks, WMI subscriptions), for hive bins and `$MFT` records that are on their own, and in the free space for the text of Linux units, crontabs and SSH keys. Reads the whole image, so it is opt-in. Findings are tagged `carved`. |
@@ -50,6 +50,10 @@ faramir [OPTIONS] [ACTION]
 | `--temp <DIR>` | Folder for the temporary files of the run (what is copied out of the evidence to be read). Default: the system's temporary folder, or `faramir-temp` beside the timeline when the system's disk is short of room. The same as `FARAMIR_TEMP`. See [What a run takes from the machine](#what-a-run-takes-from-the-machine). |
 | `--explain <TECHNIQUE>` | Explain a persistence technique and exit: the mechanism in short with an example, then where it is configured, what is written there, when it runs and as whom. `--explain list` names them all. The name is the `artifact` of a timeline (`windows:persistence:windows_service`) or words (`windows service`). Nothing is read. |
 | `--case <CASE>` | Work on a case: the file `<CASE>.faramir` remembers the evidence given so far, the rows of each piece and how the timeline is hunted, and the timeline is `<CASE>.csv` beside it (or where `-o` says). Evidence given with `-d` / `-f` is added; only what was not read yet is read. See [Cases](cases.md). |
+| `--timeline <CSV>` | Work on a timeline that was written without a case (`-o`, or by agentc00pr). It takes the place of `--case` for the options that read no evidence: `--rows`, `--summary`, `--export`, `--filter`, `--search`, `--view`, `--by-score`, `--mark`, `--why`, `--notes`, `--set-notes`, `--views`, `--save-view`, `--delete-view`, `--to-agentc00pr`, `--state`, `--state-part`. Given alone, it prints the rows. What is kept goes in one file: `BASE.faramir` next to the timeline, or the `case.agentc00pr` of the agentc00pr case the timeline is in (then nothing is written next to the timeline). Not with `--case`, evidence or the options of a run. See [One file, and where it is](cases.md#one-file-and-where-it-is). |
+| `--state` | With `--case` or `--timeline`: which file faramir keeps what it remembers in, why that one (inside an agentc00pr case or not), and one line for each part kept (`settings`, `evidence` with its size, `last_run`, `views`, `notes`, `window`, `marks_left`, `agentc00pr`, and parts another version wrote), and exit. Nothing is written. |
+| `--state-part <PART>` | With `--case` or `--timeline`, and `--state-to`: write one part of what is kept, as JSON, to the file `--state-to` names, and exit. `PART` is a name `--state` prints, or `all`. A part that is not kept is refused and the ones that are kept are listed (`ERR_CASE_STATE_PART`, 8021). |
+| `--state-to <FILE>` | The file `--state-part` writes to. A file already there is replaced; it cannot be the case, its timeline or the file the state is kept in. |
 | `--remove <EVIDENCE>` | With `--case`: take a piece of evidence, and its rows, out of the case. Named by its path, or by its file name when one piece alone has it. Repeatable. The evidence itself is not touched. |
 | `--reanalyse` | With `--case`: read every piece of evidence of the case again, not only the new ones. |
 | `--no-carve` | With `--case`: stop carving (undoes a `--carve` the case remembers). Not with `--carve` or `--carve-unallocated`. A case remembers `--carve`; `--carve-unallocated` counts for the run it is given to, which reads again what was not carved, and is not remembered. |
@@ -223,7 +227,7 @@ In a case, this machine is read again each time `--live` is given: it is not wha
 
 ## Working a case from the command line
 
-Everything the window does with a case that was read, the command line does too, on the same case file and the same timeline: a mark made here is the one the window shows, and a view kept there is one `--view` takes. None of these options reads evidence or hunts again; each does its work and exits.
+Everything the window does with a case that was read, the command line does too, on the same case file and the same timeline (`--case`), or on a timeline that has no case (`--timeline`): a mark made here is the one the window shows, and a view kept there is one `--view` takes. None of these options reads evidence or hunts again; each does its work and exits.
 
 | In the window | On the command line |
 |---|---|
@@ -242,6 +246,8 @@ Everything the window does with a case that was read, the command line does too,
 | Remove from this computer… | `--live-remove ROW --yes` |
 | in agentc00pr, agentc00pr | `--to-agentc00pr FOLDER` |
 | Show timeline file, copy the row | `--export CSV` (or the timeline itself, beside the case) |
+| Timelines opened without a case (`--ui-timeline`): their views, notes and how the window was left | `--timeline CSV` with the same options |
+| Where it is all kept | `--state`, `--state-part PART --state-to FILE` |
 
 Present (the slides) and About are for the eyes and have nothing to print; what a slide says of a technique is `--explain`.
 
@@ -277,6 +283,12 @@ The number of a row is its place in the timeline of the case, 1 for the first ro
 | `--to-agentc00pr` without agentc00pr, or a timeline agentc00pr did not take | `ERR_CASE_AGENTC00PR` (8011) |
 | A case with no timeline yet | `ERR_CASE_UNREADABLE` (8001) |
 | Lines of the timeline without its 19 columns (cut short, a quote left open, edited by hand): a warning on stderr, the rows are read all the same with what is missing left empty, and the command goes on | `ERR_CASE_TIMELINE_ROWS` (8017) |
+| The file of the agentc00pr case the timeline is in (`case.agentc00pr`) is not a JSON object, has no `agentc00pr_file` in it, or holds a `timelines`, an entry or a `faramir` object that is not an object. It is never written over, and no file is made next to the timeline instead; `--rows`, `--mark`, `--summary`, `--export` and `--why` say it on stderr and go on, what needs the file (`--notes`, `--views`, `--view`, `--save-view`…) is refused | `ERR_CASE_STATE_UNREADABLE` (8018) |
+| What an older faramir left (`X.faramir.faramir`, a file next to a timeline of an agentc00pr case, faramir's key of a `NAME.agentc00pr`) did not read back the same once copied to its place, or could not be removed. Both are left as they are | `ERR_CASE_STATE_ADOPT` (8019) |
+| Another program kept writing the file while faramir tried to: after eight tries nothing was written. Ask again | `ERR_CASE_STATE_BUSY` (8020) |
+| `--state-part` names a part that is not kept (the parts kept are listed), nothing is kept yet, or `--state-to` cannot be written or names the case, its timeline or the state file | `ERR_CASE_STATE_PART` (8021) |
+| The file that would keep this timeline keeps another one and there is no second name for it; or `--case` alone on a file that keeps a timeline no case wrote | `ERR_CASE_STATE_OTHER_TIMELINE` (8022) |
+| The file cannot be written (a read-only folder, a full disk): reading still works, and nothing is left beside it | `ERR_CASE_WRITE_FAILED` (8002) |
 
 Nothing is written when one of these is said: everything a command asks for is checked first (the filter, the view, the rows and the verdict of a mark, the name of a view to keep or to forget, that the case has a timeline when one is needed), and only then are the notes, the views and the marks written. `--set-notes "x" --mark 99999 --verdict benign` on a timeline of 50 rows writes no notes. These end with exit code 2, except the last two of the table (1): see [Exit codes](#exit-codes).
 

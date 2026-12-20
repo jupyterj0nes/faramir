@@ -212,7 +212,7 @@ struct Args {
     #[arg(short = 'f', long = "file", value_name = "FILE")]
     file: Vec<String>,
 
-    /// The CSV file the timeline is written to. Default: `faramir.output.csv` in the current folder (with --case: `<CASE>.csv` beside the case, and the case remembers what -o says). A folder that exists is taken as the folder to write that file in. A file already there is REPLACED; when it is a faramir timeline with verdicts or notes of an analyst, they are carried onto the rows of the new one that are the same (as --carry-marks does, and the run says so), and when some of them are of rows the new timeline does not have, the file as it was is kept as `<OUTPUT>.bak`. The folder is checked to be writable before the evidence is read
+    /// The CSV file the timeline is written to. Default: `faramir.output.csv` in the current folder (with --case: `<CASE>.csv` beside the case, and the case remembers what -o says). A folder that exists is taken as the folder to write that file in. A file already there is REPLACED; when it is a faramir timeline with verdicts or notes of an analyst, they are carried onto the rows of the new one that are the same (as --carry-marks does, and the run says so), and when some of them are of rows the new timeline does not have, they are kept in the one file of the timeline (the `marks_left` part: see --state) and go back onto their rows when a later run has them again; no `.bak` is written. The folder is checked to be writable before the evidence is read
     #[arg(short = 'o', long = "output", value_name = "OUTPUT")]
     output: Option<PathBuf>,
 
@@ -297,39 +297,39 @@ struct Args {
     rules: bool,
 
     /// Why a row has its hunt_score, and exit: ROW is the number of the row in the timeline of the case (1 is the first row under the header). First the row: its time, host, artifact and command, and under `decoded:` what the command carries encoded when it does (the script of PowerShell's -EncodedCommand, the text given to FromBase64String, what a shell pipes into `base64 -d`), as the window shows it in the details of the row. Then each rule that fired with the points it added, the rules that count once because they read the same fact, what the statistical test gave, and how the score comes out of the two (the larger, never the sum). Nothing is read or hunted again: it is worked out from the hunt columns of the row
-    #[arg(long = "why", value_name = "ROW", requires = "case", conflicts_with_all = ASK_APART.iter().copied().chain(["rule", "rules"]))]
+    #[arg(long = "why", value_name = "ROW", requires = "subject", conflicts_with_all = ASK_APART.iter().copied().chain(["rule", "rules"]))]
     why: Option<usize>,
 
     /// The rows of the timeline of the case, as a table, and exit: ROW (the number --why, --mark and --live-remove take), time, host, what the hunt said, score, technique, how it was found, user, verdict and the whole command. Narrowed by --filter, --search and --view, ordered by --by-score: what the table of the window shows with the same filter. Given --filter, --search, --view or --by-score and nothing else to do, the rows are printed too. Nothing is read or hunted again
-    #[arg(long = "rows", requires = "case", conflicts_with_all = WORK_APART)]
+    #[arg(long = "rows", requires = "subject", conflicts_with_all = WORK_APART)]
     rows: bool,
 
     /// Write the rows of the timeline of the case that --filter, --search and --view let through (every row without them) to this CSV, and exit: a timeline as faramir writes one, the same 19 columns, in the order asked (--by-score). It opens with --ui-timeline and is taken by --carry-marks
-    #[arg(long = "export", value_name = "CSV", requires = "case", conflicts_with_all = WORK_APART)]
+    #[arg(long = "export", value_name = "CSV", requires = "subject", conflicts_with_all = WORK_APART)]
     export: Option<PathBuf>,
 
     /// The figures of the case, and exit: rows by what the hunt said, rows marked, and rows, flagged rows and significant rows by host, by technique, by how the entry was found, by user, by score and by day (the 15 days with most flagged rows). What Overview, Chronicle and Explorer draw in the window. Narrowed by --filter, --search and --view
-    #[arg(long = "summary", requires = "case", conflicts_with_all = WORK_APART)]
+    #[arg(long = "summary", requires = "subject", conflicts_with_all = WORK_APART)]
     summary: bool,
 
     /// Narrow the rows --rows, --export, --summary, --mark shown, --save-view and --to-agentc00pr work on. Repeatable; the parts add up. `host=NAME`, `technique=NAME` (as --rows writes it: `scheduled task`), `found=STATE` (live, deleted, carved…), `user=NAME`, `system=windows|linux`, `hunt=significant|candidate|habitual|baseline|not-evaluated` (several add), `score=N` (N or more) or `score=N-M`, `hosts=N`, `hosts=N-M` or `hosts=N+` (the entry is on that many hosts of the case: `hosts=1` is what only one machine has), `hour=DAY,HOUR` (`hour=sat,03`, UTC), `contains=COLUMN:TEXT` and `not-contains=COLUMN:TEXT` (COLUMN: command, host, technique, user, process, source, state, why, verdict, notes, time; any case), `from=DATE`, `to=DATE` (`2026-10-26` or `"2026-10-26 14:00:00"`, UTC), `not-host=NAME`, `not-technique=NAME`, `marked` (the rows you marked), `gone` (no longer on the live system). The same parts --ui-filter takes. What is not a part is ERR_CASE_FILTER_INVALID
-    #[arg(long = "filter", value_name = "PART", requires = "case", conflicts_with_all = WORK_APART)]
+    #[arg(long = "filter", value_name = "PART", requires = "subject", conflicts_with_all = WORK_APART)]
     filter: Vec<String>,
 
     /// Narrow the rows to the ones that hold every one of these words, in any case, in the host, artifact, users, process, command, source, hunt_why, verdict or notes: the search box of the window
-    #[arg(long = "search", value_name = "WORDS", requires = "case", conflicts_with_all = WORK_APART)]
+    #[arg(long = "search", value_name = "WORDS", requires = "subject", conflicts_with_all = WORK_APART)]
     search: Option<String>,
 
     /// Narrow the rows by a view: one kept in the case (--save-view) or one every case has ("Everything", "What the hunt flagged", "Significant only", "No longer on the live system", "What I marked"). --views lists them. Any --filter adds to it. A name that is not a view is ERR_CASE_VIEW_NOT_FOUND
-    #[arg(long = "view", value_name = "NAME", requires = "case", conflicts_with_all = WORK_APART)]
+    #[arg(long = "view", value_name = "NAME", requires = "subject", conflicts_with_all = WORK_APART)]
     view: Option<String>,
 
     /// Order the rows by what the hunt said and their score, highest first, not by time
-    #[arg(long = "by-score", requires = "case", conflicts_with_all = WORK_APART)]
+    #[arg(long = "by-score", requires = "subject", conflicts_with_all = WORK_APART)]
     by_score: bool,
 
     /// Mark rows of the timeline of the case with your verdict or a note, and exit: ROWS are their numbers as --rows writes them (`12`, `3,7,10-12`), or `shown` for every row --filter, --search or --view let through. Say what with --verdict, --note or both; what is not given stays as the row has it. Written to the timeline of the case, in its `verdict` and `notes` columns, as a mark made in the window. A row the timeline does not have is ERR_CASE_MARK_INVALID and nothing is written
-    #[arg(long = "mark", value_name = "ROWS", requires = "case", conflicts_with_all = WORK_APART)]
+    #[arg(long = "mark", value_name = "ROWS", requires = "subject", conflicts_with_all = WORK_APART)]
     mark: Option<String>,
 
     /// With --mark: the verdict. `suspicious`, `confirmed`, `benign`, or `none` to take it off
@@ -341,27 +341,27 @@ struct Args {
     note: Option<String>,
 
     /// Print the notes of the case (the ones the Notes button of the window keeps), and exit
-    #[arg(long = "notes", requires = "case", conflicts_with_all = WORK_APART)]
+    #[arg(long = "notes", requires = "subject", conflicts_with_all = WORK_APART)]
     notes: bool,
 
     /// Write the notes of the case, and exit: the whole text, in place of the one it had. An empty text (`--set-notes ""`) takes them off
-    #[arg(long = "set-notes", value_name = "TEXT", requires = "case", conflicts_with_all = WORK_APART)]
+    #[arg(long = "set-notes", value_name = "TEXT", requires = "subject", conflicts_with_all = WORK_APART)]
     set_notes: Option<String>,
 
     /// List the views, and exit: the ones every case has and the ones kept in this case, each with the options that ask the same
-    #[arg(long = "views", requires = "case", conflicts_with_all = WORK_APART)]
+    #[arg(long = "views", requires = "subject", conflicts_with_all = WORK_APART)]
     views: bool,
 
     /// Keep what --filter, --search, --view and --by-score ask for in the case, under this name, and exit: the Views menu of the window offers it, and --view takes it. A view of that name is replaced
-    #[arg(long = "save-view", value_name = "NAME", requires = "case", conflicts_with_all = WORK_APART)]
+    #[arg(long = "save-view", value_name = "NAME", requires = "subject", conflicts_with_all = WORK_APART)]
     save_view: Option<String>,
 
     /// Forget a view kept in the case, and exit. The views every case has cannot be forgotten
-    #[arg(long = "delete-view", value_name = "NAME", requires = "case", conflicts_with_all = WORK_APART)]
+    #[arg(long = "delete-view", value_name = "NAME", requires = "subject", conflicts_with_all = WORK_APART)]
     delete_view: Option<String>,
 
     /// Take the timeline of the case to agentc00pr and open its window on it, as "agentc00pr" in the window does: FOLDER is the folder of a case of agentc00pr (the timeline is added to it) or a folder that is not one yet (the case is made there, see --agentc00pr-name). With --filter, --search or --view, agentc00pr opens on those rows only (2000 at most). agentc00pr is the one next to faramir, or on the PATH. The case of faramir remembers the case it was taken to. ERR_CASE_AGENTC00PR when agentc00pr is not found or does not take it
-    #[arg(long = "to-agentc00pr", value_name = "FOLDER", requires = "case", conflicts_with_all = WORK_APART)]
+    #[arg(long = "to-agentc00pr", value_name = "FOLDER", requires = "subject", conflicts_with_all = WORK_APART)]
     to_agentc00pr: Option<String>,
 
     /// With --to-agentc00pr and a folder that is not a case yet: the name of the new case of agentc00pr (the name of the folder when not given)
@@ -388,8 +388,24 @@ struct Args {
     temp: Option<PathBuf>,
 
     /// Work on a case: a file `<CASE>.faramir` that remembers the evidence given so far, the rows each piece gave and how the timeline is hunted, and writes the timeline `<CASE>.csv` beside it (or where -o says). The file is created the first time. Evidence given with -f / -d is ADDED to the case: only the pieces not read yet are read, then the hunt runs again over the rows of every piece (one more host changes what is said of the others) and the timeline is written anew, keeping the verdict and notes already in it. With no -f / -d the case is hunted and written again, which is how a new --baseline, --alpha or --known-good is applied without reading any evidence. --baseline, --alpha, --known-good, --carve and --no-hunt are remembered in the case: give them once
-    #[arg(long = "case", value_name = "CASE", help_heading = "Cases")]
+    #[arg(long = "case", value_name = "CASE", group = "subject", help_heading = "Cases")]
     case: Option<PathBuf>,
+
+    /// Work on a timeline that was written without a case (with -o, or by agentc00pr): CSV is the timeline. It takes the place of --case for the options that read no evidence: --rows, --summary, --export, --filter, --search, --view, --by-score, --mark, --why, --notes, --set-notes, --views, --save-view, --delete-view, --to-agentc00pr, --state and --state-part. Given alone, it prints the rows. Views, notes and the like are kept in ONE file. Outside an agentc00pr case: `BASE.faramir` next to the timeline, where BASE is the timeline's name without `.csv` and without a `.faramir` at its end (`host.faramir.csv` and `host.csv` are both kept in `host.faramir`). Inside an agentc00pr case (a folder above the timeline holds a `case.json`): the one file of that case, `<case folder>/case.agentc00pr`, under `timelines` -> the path of the timeline from the case folder -> `faramir`, and nothing is written next to the timeline. The file is made the first time there is something to keep, and never for reading. Example: `faramir --timeline out.csv --filter hunt=significant --save-view "the lead"` keeps the view in `out.faramir`. Not with --case, nor with evidence or the options of a run
+    #[arg(long = "timeline", value_name = "CSV", group = "subject", conflicts_with_all = WORK_APART, help_heading = "Cases")]
+    timeline: Option<PathBuf>,
+
+    /// Where faramir keeps what it remembers of the case (--case) or of the timeline (--timeline), and what is in it, and exit. First the file and why that one: `BASE.faramir` next to the timeline when no folder above it holds a `case.json`; the `case.agentc00pr` of the agentc00pr case when one does (with the entry of the timeline in it); a case that was run with --case is always its own `<CASE>.faramir`, because it holds the rows of its evidence. Then one line for each part kept, with what it is: `settings`, `evidence` (with its size), `last_run`, `views`, `notes`, `window` (how the window was left), `marks_left` (verdicts and notes of rows a later run no longer has), `agentc00pr`, and any part another version wrote. Nothing is written. Example: `faramir --case lab --state`
+    #[arg(long = "state", requires = "subject", conflicts_with_all = WORK_APART, help_heading = "Cases")]
+    state: bool,
+
+    /// Write one part of what faramir keeps (see --state for the parts) to the file --state-to names, as JSON, and exit. PART is the name --state prints (`notes`, `views`, `window`, `marks_left`, `settings`, `last_run`, `evidence`, …) or `all` for everything faramir keeps. Nothing of the case changes. A part that is not kept is refused and the parts that are kept are listed (ERR_CASE_STATE_PART, 8021). Example: `faramir --case lab --state-part marks_left --state-to left.json`
+    #[arg(long = "state-part", value_name = "PART", requires_all = ["subject", "state_to"], conflicts_with_all = WORK_APART, help_heading = "Cases")]
+    state_part: Option<String>,
+
+    /// The file --state-part writes to. A file already there is replaced; it cannot be the case, its timeline, or the file the state is kept in
+    #[arg(long = "state-to", value_name = "FILE", requires = "state_part", help_heading = "Cases")]
+    state_to: Option<PathBuf>,
 
     /// With --case: take a piece of evidence, and its rows, out of the case. Named by its path, or by its file name when only one piece has it. Repeatable. The evidence itself is not touched
     #[arg(long = "remove", value_name = "EVIDENCE", help_heading = "Cases")]
@@ -603,12 +619,28 @@ fn case_work(args: &Args) -> Option<Result<(), faramir::errors::FaramirError>> {
     use faramir::casework as work;
     let asked = work::Asked { filters: args.filter.clone(), search: args.search.clone(), view: args.view.clone(), by_score: args.by_score };
     let other = args.export.is_some() || args.summary || args.mark.is_some() || args.notes || args.set_notes.is_some() || args.views || args.save_view.is_some() || args.delete_view.is_some() || args.to_agentc00pr.is_some();
-    if !(args.rows || other || asked.narrows() || asked.by_score) {
+    if !(args.rows || other || asked.narrows() || asked.by_score || args.timeline.is_some()) {
         return None;
     }
     let rows_wanted = args.rows || !other;
     let run = || -> Result<(), faramir::errors::FaramirError> {
-        let (case_path, mut case) = work::case_of(args.case.as_ref().expect("these options require --case"))?;
+        let mut subject = match (&args.timeline, &args.case) {
+            (Some(csv), _) => match work::Subject::of_timeline_rows(csv)? {
+                (subject, None) => subject,
+                // what is kept of the timeline cannot be read: work that needs it is refused,
+                // work on the rows alone goes on, and the reason is said
+                (_, Some(e)) if args.notes || args.set_notes.is_some() || args.views || args.save_view.is_some() || args.delete_view.is_some() || args.view.is_some() || args.to_agentc00pr.is_some() => return Err(e),
+                (subject, Some(e)) => {
+                    eprintln!("{e}");
+                    subject
+                }
+            },
+            (None, Some(case)) => work::Subject::of_case(case)?,
+            (None, None) => unreachable!("these options require --case or --timeline"),
+        };
+        let mut case = subject.case.clone();
+        // (what the file is kept in, never to be written over by --export)
+        let case_path = subject.kept().store().map(|s| s.home).unwrap_or_else(|_| subject.timeline_path.clone());
         // ── everything asked for is checked first: when any of it cannot be, nothing is written ──
         let (filter, by_score) = work::narrowing(&asked, &case)?;
         if let Some(name) = &args.save_view {
@@ -621,7 +653,7 @@ fn case_work(args: &Args) -> Option<Result<(), faramir::errors::FaramirError>> {
             work::verdict_asked(args.verdict.as_deref(), args.note.as_deref())?;
         }
         let narrowed = asked.narrows();
-        let mut read = if args.mark.is_some() || args.summary || rows_wanted || args.export.is_some() || args.to_agentc00pr.is_some() { Some(work::timeline_of(&case_path, &case)?) } else { None };
+        let mut read = if args.mark.is_some() || args.summary || rows_wanted || args.export.is_some() || args.to_agentc00pr.is_some() { Some((subject.timeline_path.clone(), subject.timeline()?)) } else { None };
         let mut which: Option<Vec<usize>> = None;
         if let (Some(spec), Some((_, timeline))) = (&args.mark, &read) {
             let shown = narrowed.then(|| work::shown(timeline, &filter, by_score));
@@ -636,16 +668,19 @@ fn case_work(args: &Args) -> Option<Result<(), faramir::errors::FaramirError>> {
         }
         // ── what changes the case, then what is printed ──
         if let Some(text) = &args.set_notes {
-            print!("{}", work::set_notes(&case_path, text)?);
-            case = work::case_of(&case_path)?.1;
+            print!("{}", work::set_notes(subject.kept(), text)?);
+            subject = subject.again()?;
+            case = subject.case.clone();
         }
         if let Some(name) = &args.save_view {
-            print!("{}", work::save_view(&case_path, &case, name, filter.clone(), by_score)?);
-            case = work::case_of(&case_path)?.1;
+            print!("{}", work::save_view(subject.kept(), &case, name, filter.clone(), by_score)?);
+            subject = subject.again()?;
+            case = subject.case.clone();
         }
         if let Some(name) = &args.delete_view {
-            print!("{}", work::delete_view(&case_path, &case, name)?);
-            case = work::case_of(&case_path)?.1;
+            print!("{}", work::delete_view(subject.kept(), &case, name)?);
+            subject = subject.again()?;
+            case = subject.case.clone();
         }
         if args.notes {
             print!("{}", work::notes(&case));
@@ -670,7 +705,7 @@ fn case_work(args: &Args) -> Option<Result<(), faramir::errors::FaramirError>> {
                 print!("{}", work::export(timeline, &shown, to)?);
             }
             if let Some(folder) = &args.to_agentc00pr {
-                print!("{}", work::to_agent(&case_path, timeline_path, timeline, narrowed.then_some(&shown[..]), folder, args.agentc00pr_name.as_deref())?);
+                print!("{}", work::to_agent(subject.kept(), timeline_path, timeline, narrowed.then_some(&shown[..]), folder, args.agentc00pr_name.as_deref())?);
             }
         }
         Ok(())
@@ -679,13 +714,50 @@ fn case_work(args: &Args) -> Option<Result<(), faramir::errors::FaramirError>> {
 }
 
 /// `--why ROW`: the score of a row of the case, laid out.
-fn why_row(case: &Path, number: usize) -> Result<String, faramir::errors::FaramirError> {
+/// `--state`, `--state-part`: where what is remembered is kept and what is in
+/// it; or one part of it written to a file. None when neither was asked.
+fn state_work(args: &Args) -> Option<Result<(), faramir::errors::FaramirError>> {
+    use faramir::errors::FaramirError;
+    if !args.state && args.state_part.is_none() {
+        return None;
+    }
+    let run = || -> Result<(), FaramirError> {
+        let (store, timeline) = match (&args.timeline, &args.case) {
+            (Some(csv), _) => (faramir::statefile::Store::of_timeline(csv)?, Some(csv.clone())),
+            (None, Some(case)) => {
+                let path = faramir::case::Case::file_for(case);
+                let timeline = faramir::case::Case::load(&path).ok().map(|c| c.timeline_path(&path));
+                (faramir::statefile::Store::of_case(&path), timeline)
+            }
+            (None, None) => unreachable!("--state requires --case or --timeline"),
+        };
+        if args.state {
+            for line in faramir::statefile::describe(&store) {
+                println!("{line}");
+            }
+        }
+        if let (Some(part), Some(to)) = (&args.state_part, &args.state_to) {
+            let same = |a: &Path, b: &Path| faramir::case::absolute(&a.to_string_lossy()).eq_ignore_ascii_case(&faramir::case::absolute(&b.to_string_lossy()));
+            let from = store.read()?.map(|l| l.from);
+            if same(to, &store.home) || from.as_deref().is_some_and(|f| same(to, f)) || timeline.as_deref().is_some_and(|t| same(to, t)) {
+                return Err(FaramirError::CaseStatePart(format!("{}: this is the case, its timeline or the file its state is kept in; --state-to writes the part to another file", to.display())));
+            }
+            let text = faramir::statefile::part(&store, part)?;
+            faramir::statefile::write_whole(to, format!("{text}\n").as_bytes()).map_err(|e| FaramirError::CaseStatePart(format!("{}: the part `{part}` could not be written ({e})", to.display())))?;
+            println!("`{part}` ({} bytes) written to {}", text.len() + 1, to.display());
+        }
+        Ok(())
+    };
+    Some(run())
+}
+
+fn why_row(subject: Result<faramir::casework::Subject, faramir::errors::FaramirError>, number: usize) -> Result<String, faramir::errors::FaramirError> {
     use faramir::casework as work;
     use faramir::errors::FaramirError;
     use faramir::rows::col;
     // (the timeline is read as --rows reads it: the same header checked, the same numbers)
-    let (case_path, case) = work::case_of(case)?;
-    let (timeline_path, timeline) = work::timeline_of(&case_path, &case)?;
+    let subject = subject?;
+    let (timeline_path, timeline) = (subject.timeline_path.clone(), subject.timeline()?);
     let row = work::row_numbered(&timeline, number)
         .ok_or_else(|| FaramirError::HuntRowNotFound(format!("the timeline has no row {number} ({}, {} row(s)); 1 is the first row under the header, the number --rows writes", timeline_path.display(), timeline.rows.len())))?;
     let field = |c: usize| row.cols[c].as_str();
@@ -1434,47 +1506,59 @@ fn can_be_written(out: &Path) -> std::io::Result<()> {
     if std::fs::metadata(out).map(|m| m.is_file() && m.permissions().readonly()).unwrap_or(false) {
         return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "the file is there and is read-only"));
     }
-    let mut probe = out.as_os_str().to_os_string();
-    probe.push(format!(".{}.probe", std::process::id()));
-    let probe = PathBuf::from(probe);
+    // (a name no other run has, taken away at once: nothing stays beside the timeline)
+    let probe = faramir::statefile::tmp_beside(out);
     std::fs::OpenOptions::new().write(true).create_new(true).open(&probe)?;
     let _ = std::fs::remove_file(&probe);
     Ok(())
 }
 
-/// The marks of earlier timelines that are of no row of the new one: counted
-/// and said (ERR_HUNT_MARKS_LOADED, 7013), and when the timeline about to be
-/// replaced holds any of them it is kept as `<timeline>.bak`, so that what
-/// the analyst wrote on rows that are gone is not lost with them. Returns
-/// how many there are.
-fn marks_left_behind(marks: &faramir::hunt::Marks, events: &[event::Event], replaced: Option<&Path>, silent: bool) -> usize {
-    if marks.is_empty() {
+/// The marks kept of rows an earlier run no longer had (the `marks_left` key
+/// of what is kept of the timeline): a row that is back gets its mark back.
+fn marks_left_before(kept: faramir::case::Kept) -> Vec<faramir::hunt::Left> {
+    faramir::case::kept_value(kept, "marks_left").and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
+}
+
+/// The marks that are of no row of the new timeline (`left`, found out
+/// before the timeline was replaced) are counted and said
+/// (ERR_HUNT_MARKS_LOADED, 7013): they are kept in the one file of the
+/// timeline, under its `marks_left` key, each with the 14 event columns of
+/// its row, so that what the analyst wrote on rows that are gone is not lost
+/// with them. A later run that has the row again puts the mark back on it.
+/// Returns how many are left.
+fn marks_left_said(kept: faramir::case::Kept, left: &[faramir::hunt::Left], silent: bool) -> usize {
+    if left.is_empty() {
         return 0;
     }
-    let left = marks.unmatched(events.iter().map(csv_out::base_fields));
-    if left == 0 {
-        return 0;
-    }
-    let mut kept = String::new();
-    if let Some(old) = replaced.filter(|p| p.is_file()) {
-        let (own, _) = faramir::hunt::Marks::load(&[old.to_path_buf()]);
-        if own.unmatched(events.iter().map(csv_out::base_fields)) > 0 {
-            let mut bak = old.as_os_str().to_os_string();
-            bak.push(".bak");
-            let bak = PathBuf::from(bak);
-            kept = match std::fs::copy(old, &bak) {
-                Ok(_) => format!("; the timeline as it was is kept as {}", bak.display()),
-                Err(e) => format!("; the timeline as it was could NOT be kept as {} ({e})", bak.display()),
-            };
-        }
-    }
-    let said = format!("{left} of {} marked row(s) are of rows the new timeline does not have (the evidence was read differently, or taken out): their verdict and notes are not in it{kept}", marks.len());
+    let home = kept.store().map(|s| s.home.display().to_string()).unwrap_or_default();
+    let said = format!(
+        "{} marked row(s) are of rows the new timeline does not have (the evidence was read differently, or taken out): their verdict and notes are not in it; they are kept in {home} (`marks_left`: --state-part marks_left writes them out) and go back onto their rows when a run has them again",
+        left.len()
+    );
     // (the code is an informational one, said only with --verbose: this is said always)
     let e = diag::record(faramir::errors::FaramirError::HuntMarksLoaded(said));
     if !silent && !diag::is_verbose() {
         eprintln!("\x1b[33m[WARN]  {e}\x1b[0m");
     }
-    left
+    left.len()
+}
+
+/// Writes the marks left behind where [`marks_left_said`] says they are kept:
+/// the `marks_left` key, in one writing that leaves every other key as it is.
+/// Marks kept before whose row is back are taken out of it. No other file is
+/// written next to the timeline. A writing that fails is said: the marks are
+/// then only in the timeline that was replaced.
+fn marks_left_kept(kept: faramir::case::Kept, before: &[faramir::hunt::Left], left: &[faramir::hunt::Left]) {
+    if left.is_empty() && before.is_empty() {
+        return;
+    }
+    let value = if left.is_empty() { serde_json::Value::Null } else { serde_json::to_value(left).unwrap_or(serde_json::Value::Null) };
+    if let Err(e) = faramir::case::keep(kept, &[faramir::case::Change::Set("marks_left", value)]) {
+        eprintln!("{e}");
+        if !left.is_empty() {
+            eprintln!("the {} mark(s) of rows that are gone could NOT be kept: they were only in the timeline that was replaced", left.len());
+        }
+    }
 }
 
 /// `--case`: the evidence given is added to the case, what has not been read
@@ -1505,6 +1589,19 @@ fn run_case(mut args: Args, alpha_given: bool, carve_given: bool) -> Result<()> 
         Ok(c) => c,
         Err(e) => case_fatal(json, e),
     };
+    // What is kept of a timeline that no case wrote (views, notes: `-o` and the
+    // window made it) has no evidence in it: hunting it "again" would write an
+    // empty timeline over the one it is of.
+    if !new && case.is_state_only() && args.file.is_empty() && args.directory.is_empty() && args.source_evidence.is_none() && !args.live && case.timeline_path(&case_path).is_file() {
+        case_fatal(
+            json,
+            FaramirError::CaseStateOtherTimeline(format!(
+                "{}: this keeps the views and notes of the timeline {}, which was written without a case (-o): there is no evidence in it to hunt again, and nothing is written. Work on that timeline with --timeline, or give evidence (-d / -f) to make it a case",
+                case_path.display(),
+                case.timeline_path(&case_path).display()
+            )),
+        );
+    }
 
     // ── what the command line changes in the case ──
     if let Some(b) = args.baseline.as_deref() {
@@ -1764,12 +1861,16 @@ fn run_case(mut args: Args, alpha_given: bool, carve_given: bool) -> Result<()> 
     } else if timeline_before.is_file() {
         carry.push(timeline_before.clone());
     }
-    let (marks, marks_errors) = faramir::hunt::Marks::load(&carry);
+    let (mut marks, marks_errors) = faramir::hunt::Marks::load(&carry);
     for e in marks_errors {
         diag::record(e);
     }
-    // marks of rows the case no longer has: said, and the timeline that held them kept as .bak
-    let marks_unmatched = marks_left_behind(&marks, &all_events, Some(timeline.as_path()), silent);
+    // marks kept of rows an earlier run no longer had: a row that is back gets its mark back
+    let left_before = if new { Vec::new() } else { marks_left_before(faramir::case::Kept::Case(&case_path)) };
+    marks.add_left(&left_before);
+    // (found out before the timeline is replaced: the marks of rows that are gone are in it)
+    let left = faramir::hunt::Marks::left_behind(&left_before, &carry, all_events.iter().map(csv_out::base_fields), &faramir::case::now());
+    let marks_unmatched = marks_left_said(faramir::case::Kept::Case(&case_path), &left, silent);
     if let Some(dir) = timeline.parent().filter(|d| !d.as_os_str().is_empty()) {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -1795,10 +1896,34 @@ fn run_case(mut args: Args, alpha_given: bool, carve_given: bool) -> Result<()> 
         baseline: report.baseline,
         not_evaluated: report.not_evaluated,
         diagnostics: run_diagnostics.iter().map(faramir::case::Diagnostic::of).collect(),
+        ..Default::default()
     });
+    // A case made of a timeline that is inside an agentc00pr case, of which things
+    // were kept in the file of that case (views, notes): they go with the case, into
+    // its own file, and leave the file of the agentc00pr case.
+    let mut taken_from = None;
+    if new {
+        if let Ok(kept) = faramir::statefile::Store::of_timeline(&timeline) {
+            if let (true, Ok(Some(loaded))) = (kept.shared.is_some(), kept.read()) {
+                if let (faramir::statefile::Place::Shared, Ok(serde_json::Value::Object(keys))) = (loaded.place, serde_json::from_str(&loaded.text)) {
+                    for (key, value) in keys {
+                        if !faramir::case::OWN_KEYS.contains(&key.as_str()) {
+                            case.other.entry(key).or_insert(value);
+                        }
+                    }
+                    taken_from = Some(kept);
+                }
+            }
+        }
+    }
     if let Err(e) = case.save(&case_path) {
         case_fatal(json, e);
     }
+    if let Some(Err(e)) = taken_from.map(|kept| kept.clear()) {
+        eprintln!("{e}");
+    }
+    // marks of rows the case no longer has: said, and kept in the case until a run has the row again
+    marks_left_kept(faramir::case::Kept::Case(&case_path), &left_before, &left);
     progress(json, serde_json::json!({"event": "written", "timeline": timeline.to_string_lossy(), "rows": all_events.len(), "marks": marks.len(), "marks_unmatched": marks_unmatched}));
     if !silent {
         println!("📊 {} row(s) of {} piece(s) of evidence, {} host(s)", all_events.len(), case.evidence.len(), hosts.len());
@@ -1906,7 +2031,7 @@ fn main() -> Result<()> {
 
     if args.rules {
         // (a case that is not there yet keeps nothing; one that is there and cannot be read is said)
-        let mut set = match args.case.as_ref().map(|c| faramir::case::Case::file_for(c)).filter(|p| p.exists()) {
+        let mut set = match args.case.as_ref().map(|c| faramir::case::Case::file_for(c)).filter(|p| faramir::case::Case::is_there(p)) {
             Some(p) => match faramir::casework::case_of(&p) {
                 Ok((_, c)) => c.settings.rules,
                 Err(e) => refuse(e),
@@ -1921,9 +2046,21 @@ fn main() -> Result<()> {
     }
 
     if let Some(number) = args.why {
-        match why_row(args.case.as_ref().expect("--why requires --case"), number) {
+        let subject = match (&args.timeline, &args.case) {
+            (Some(csv), _) => faramir::casework::Subject::of_timeline_rows(csv).map(|(subject, _)| subject),
+            (None, Some(case)) => faramir::casework::Subject::of_case(case),
+            (None, None) => unreachable!("--why requires --case or --timeline"),
+        };
+        match why_row(subject, number) {
             Ok(text) => print!("{text}"),
             Err(e) => refuse(e),
+        }
+        return Ok(());
+    }
+
+    if let Some(done) = state_work(&args) {
+        if let Err(e) = done {
+            refuse(e);
         }
         return Ok(());
     }
@@ -2048,6 +2185,7 @@ fn main() -> Result<()> {
                         }
                         kept
                     },
+                    ..Default::default()
                 }),
                 shot_after: args.ui_shot_after,
                 on_cpu: false,
@@ -2279,20 +2417,25 @@ fn main() -> Result<()> {
     if own > 0 {
         carry.push(out_file.clone());
     }
-    let (marks, marks_errors) = faramir::hunt::Marks::load(&carry);
+    let (mut marks, marks_errors) = faramir::hunt::Marks::load(&carry);
     for e in marks_errors {
         diag::record(e);
     }
+    let left_before = marks_left_before(faramir::case::Kept::Timeline(&out_file));
+    marks.add_left(&left_before);
     if !args.silent && own > 0 {
         println!("📝 {} is replaced: the verdicts and notes it has ({own} row(s)) are carried onto the same rows of the new timeline", out_file.display());
     }
     if !args.silent && !carry.is_empty() {
         println!("📝 Marks carried from {} file(s): {} row(s) with a verdict or notes", marks.files, marks.len());
     }
-    marks_left_behind(&marks, &all_events, Some(out_file.as_path()), args.silent);
+    // (found out before the timeline is replaced: the marks of rows that are gone are in it)
+    let left = faramir::hunt::Marks::left_behind(&left_before, &carry, all_events.iter().map(csv_out::base_fields), &faramir::case::now());
     if let Err(e) = csv_out::export_timeline(&all_events, verdicts, &marks, &out_file, args.silent) {
         refuse(faramir::errors::FaramirError::OutCsvWriteError(format!("{}: {e}", out_file.display())));
     }
+    marks_left_said(faramir::case::Kept::Timeline(&out_file), &left, args.silent);
+    marks_left_kept(faramir::case::Kept::Timeline(&out_file), &left_before, &left);
     // what was read and what was not, piece by piece
     if !args.silent && (!left_out.is_empty() || targets.len() > 1) {
         println!("🧾 {} piece(s) read, {} left out or failed", targets.len() - left_out.len(), left_out.len());

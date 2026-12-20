@@ -497,9 +497,8 @@ impl Timeline {
     /// (`only`: its place among them), or every row.
     pub fn save_file(&self, path: &Path, only: Option<u16>) -> std::io::Result<()> {
         use std::io::Write;
-        let mut tmp = path.as_os_str().to_os_string();
-        tmp.push(".tmp");
-        let tmp = std::path::PathBuf::from(tmp);
+        // (beside the timeline, under a name no other writing has)
+        let tmp = crate::statefile::tmp_beside(path);
         let write = || -> std::io::Result<()> {
             let mut w = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
             writeln!(w, "{}", csv_out::HEADER)?;
@@ -592,6 +591,10 @@ pub struct Filter {
     pub without_techniques: Vec<String>,
     /// Texts a column must hold, or must not.
     pub holds: Vec<Holds>,
+    /// Parts of a filter this faramir does not know (a later one wrote them
+    /// in a view of a case): they narrow nothing here, and are written back.
+    #[serde(flatten)]
+    pub other: serde_json::Map<String, serde_json::Value>,
 }
 
 /// A text one column of the row holds, or does not hold, in any case.
@@ -603,6 +606,9 @@ pub struct Holds {
     pub text: String,
     /// The rows that do not hold it.
     pub without: bool,
+    /// What this faramir does not know of it: written back as it was.
+    #[serde(flatten)]
+    pub other: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Holds {
@@ -731,7 +737,7 @@ impl Filter {
                 if text.is_empty() {
                     return refuse("the text is missing after `:`");
                 }
-                self.holds.push(Holds { column, text: text.to_string(), without: key == "not-contains" });
+                self.holds.push(Holds { column, text: text.to_string(), without: key == "not-contains", ..Default::default() });
             }
             "not-host" => self.without_hosts.push(named("the host")?),
             "not-technique" => self.without_techniques.push(named("the technique")?),
@@ -867,6 +873,9 @@ pub struct SavedView {
     pub filter: Filter,
     /// The rows by score, highest first, not by time.
     pub by_score: bool,
+    /// What this faramir does not know of a view: written back as it was.
+    #[serde(flatten)]
+    pub other: serde_json::Map<String, serde_json::Value>,
 }
 
 /// The views every case has: the usual questions.
@@ -880,10 +889,10 @@ pub fn builtin_views() -> Vec<SavedView> {
     };
     vec![
         SavedView { name: "Everything".into(), ..Default::default() },
-        SavedView { name: "What the hunt flagged".into(), filter: Filter::flagged(), by_score: true },
-        SavedView { name: "Significant only".into(), filter: Filter { states: states(&[4]), ..Default::default() }, by_score: true },
-        SavedView { name: "No longer on the live system".into(), filter: Filter { gone: true, ..Default::default() }, by_score: false },
-        SavedView { name: "What I marked".into(), filter: Filter { marked: true, ..Default::default() }, by_score: false },
+        SavedView { name: "What the hunt flagged".into(), filter: Filter::flagged(), by_score: true, ..Default::default() },
+        SavedView { name: "Significant only".into(), filter: Filter { states: states(&[4]), ..Default::default() }, by_score: true, ..Default::default() },
+        SavedView { name: "No longer on the live system".into(), filter: Filter { gone: true, ..Default::default() }, by_score: false, ..Default::default() },
+        SavedView { name: "What I marked".into(), filter: Filter { marked: true, ..Default::default() }, by_score: false, ..Default::default() },
     ]
 }
 
@@ -1242,7 +1251,7 @@ mod tests {
         rows[0].cols[col::SOURCE] = r"C:\Windows\Temp\SOFTWARE".into();
         rows[3].cols[col::TARGET_USER] = "www-data".into();
         let t = Timeline::from_rows(rows);
-        let of = |column: &str, text: &str, without: bool| Filter { holds: vec![Holds { column: column.into(), text: text.into(), without }], ..Default::default() }.apply(&t);
+        let of = |column: &str, text: &str, without: bool| Filter { holds: vec![Holds { column: column.into(), text: text.into(), without, ..Default::default() }], ..Default::default() }.apply(&t);
         // "temp" is in the command of one row and in the source of another: the column asked is the one read
         assert_eq!(Filter { text: "temp".into(), ..Default::default() }.apply(&t), vec![0, 1]);
         assert_eq!(of("command", "TEMP", false), vec![1]);
@@ -1257,16 +1266,16 @@ mod tests {
         assert_eq!(of("user", "www", false), vec![3]);
         assert_eq!(of("host", "dc", true), vec![0, 1, 3, 4]);
         // several add up
-        let both = Filter { holds: vec![Holds { column: "command".into(), text: "c:\\".into(), without: false }, Holds { column: "command".into(), text: "program".into(), without: true }], ..Default::default() };
+        let both = Filter { holds: vec![Holds { column: "command".into(), text: "c:\\".into(), without: false, ..Default::default() }, Holds { column: "command".into(), text: "program".into(), without: true, ..Default::default() }], ..Default::default() };
         assert_eq!(both.apply(&t), vec![1]);
         // a column of a later faramir is not asked about, and the row is not lost for it
         assert_eq!(of("colour", "red", false).len(), 6);
-        assert_eq!(Holds { column: "command".into(), text: "temp".into(), without: true }.said(), "command without \"temp\"");
+        assert_eq!(Holds { column: "command".into(), text: "temp".into(), without: true, ..Default::default() }.said(), "command without \"temp\"");
         // from the command line, and back from a view kept in a case
         let mut f = Filter::default();
         f.set("contains=Command:C:\\Windows").unwrap();
         f.set("not-contains=user:system").unwrap();
-        assert_eq!(f.holds, vec![Holds { column: "command".into(), text: "C:\\Windows".into(), without: false }, Holds { column: "user".into(), text: "system".into(), without: true }]);
+        assert_eq!(f.holds, vec![Holds { column: "command".into(), text: "C:\\Windows".into(), without: false, ..Default::default() }, Holds { column: "user".into(), text: "system".into(), without: true, ..Default::default() }]);
         assert_eq!(serde_json::from_str::<Filter>(&serde_json::to_string(&f).unwrap()).unwrap(), f);
         for bad in ["contains=temp", "contains=colour:red", "not-contains=command:"] {
             assert!(Filter::default().set(bad).is_err(), "{bad}");
@@ -1348,7 +1357,7 @@ mod tests {
         assert!(!f.is_empty());
         // kept in the case and read back; a view of a later faramir with a part this one lacks still opens
         let kept = Filter { text: "temp".into(), host: Some("SRV01".into()), states: Filter::flagged().states, from: Some(5), ..Default::default() };
-        let json = serde_json::to_string(&SavedView { name: "mine".into(), filter: kept.clone(), by_score: true }).unwrap();
+        let json = serde_json::to_string(&SavedView { name: "mine".into(), filter: kept.clone(), by_score: true, ..Default::default() }).unwrap();
         let back: SavedView = serde_json::from_str(&json).unwrap();
         assert_eq!((back.name.as_str(), &back.filter, back.by_score), ("mine", &kept, true));
         let sparse: SavedView = serde_json::from_str(r#"{"name": "x", "filter": {"host": "DC01", "later": 1}, "colour": "red"}"#).unwrap();
