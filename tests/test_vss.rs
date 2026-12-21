@@ -7,6 +7,9 @@ use faramir::windows::vss::*;
 use faramir::windows::{fold_vss_findings, persistence_to_event, run_all, HiveSet, Persistence};
 use std::path::Path;
 
+// (the path of a finding is a path of the machine faramir runs on: written here
+// with `/`, which every system splits, so these tests say the same everywhere)
+
 fn p(technique: &str, value: &str, path: &str) -> Persistence {
     Persistence {
         timestamp: "2024-01-17 21:20:00.000".into(),
@@ -59,8 +62,8 @@ fn snapshot_of_reads_sidecar_from_ancestor() {
 #[test]
 fn fold_keeps_live_and_drops_snapshot_duplicates() {
     let out = fold_vss_findings(vec![
-        p("Registry Run Key", r"C:\a.exe", r"C:\ev\partition_0\config\SOFTWARE"),
-        p("Registry Run Key", r"c:\A.EXE", r"C:\ev\partition_0_vss_1\config\SOFTWARE"),
+        p("Registry Run Key", r"C:\a.exe", "C:/ev/partition_0/config/SOFTWARE"),
+        p("Registry Run Key", r"c:\A.EXE", "C:/ev/partition_0_vss_1/config/SOFTWARE"),
     ]);
     assert_eq!(out.len(), 1);
     assert!(out[0].source.is_empty());
@@ -69,8 +72,8 @@ fn fold_keeps_live_and_drops_snapshot_duplicates() {
 #[test]
 fn fold_reports_snapshot_only_findings_as_removed() {
     let out = fold_vss_findings(vec![
-        p("Registry Run Key", r"C:\a.exe", r"C:\ev\partition_0\config\SOFTWARE"),
-        p("Registry Run Key", r"C:\gone.exe", r"C:\ev\partition_0_vss_1\config\SOFTWARE"),
+        p("Registry Run Key", r"C:\a.exe", "C:/ev/partition_0/config/SOFTWARE"),
+        p("Registry Run Key", r"C:\gone.exe", "C:/ev/partition_0_vss_1/config/SOFTWARE"),
     ]);
     assert_eq!(out.len(), 2);
     let gone = out.iter().find(|x| x.value == r"C:\gone.exe").unwrap();
@@ -86,9 +89,9 @@ fn fold_reports_snapshot_only_findings_as_removed() {
 #[test]
 fn fold_collapses_same_removed_item_across_stores_to_latest() {
     let out = fold_vss_findings(vec![
-        p("Registry Run Key", r"C:\gone.exe", r"C:\ev\partition_0_vss_0\config\SOFTWARE"),
-        p("Registry Run Key", r"C:\gone.exe", r"C:\ev\partition_0_vss_3\config\SOFTWARE"),
-        p("Registry Run Key", r"C:\gone.exe", r"C:\ev\partition_0_vss_1\config\SOFTWARE"),
+        p("Registry Run Key", r"C:\gone.exe", "C:/ev/partition_0_vss_0/config/SOFTWARE"),
+        p("Registry Run Key", r"C:\gone.exe", "C:/ev/partition_0_vss_3/config/SOFTWARE"),
+        p("Registry Run Key", r"C:\gone.exe", "C:/ev/partition_0_vss_1/config/SOFTWARE"),
     ]);
     assert_eq!(out.len(), 1);
     assert!(out[0].source.starts_with("vss:3:"), "{}", out[0].source);
@@ -96,15 +99,15 @@ fn fold_collapses_same_removed_item_across_stores_to_latest() {
 
 #[test]
 fn fold_distinguishes_technique_and_access() {
-    let mut user = p("Registry Run Key", r"C:\x.exe", r"C:\ev\partition_0_vss_1\Users\bob\NTUSER.DAT");
+    let mut user = p("Registry Run Key", r"C:\x.exe", "C:/ev/partition_0_vss_1/Users/bob/NTUSER.DAT");
     user.access_gained = "User".into();
-    let out = fold_vss_findings(vec![p("Registry Run Key", r"C:\x.exe", r"C:\ev\partition_0\config\SOFTWARE"), user]);
+    let out = fold_vss_findings(vec![p("Registry Run Key", r"C:\x.exe", "C:/ev/partition_0/config/SOFTWARE"), user]);
     assert_eq!(out.len(), 2, "same value but different access is a different persistence");
 }
 
 #[test]
 fn fold_without_snapshots_is_identity() {
-    let input = vec![p("A", "1", r"C:\ev\partition_0\SOFTWARE"), p("B", "2", r"C:\ev\C\Users\x\NTUSER.DAT")];
+    let input = vec![p("A", "1", "C:/ev/partition_0/SOFTWARE"), p("B", "2", "C:/ev/C/Users/x/NTUSER.DAT")];
     assert_eq!(fold_vss_findings(input.clone()), input);
 }
 

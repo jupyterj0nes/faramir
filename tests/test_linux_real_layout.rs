@@ -98,7 +98,11 @@ fn periodic_cron_scripts_show_their_host_path() {
 
 #[test]
 fn evidence_path_heuristics_without_a_root() {
+    // (a staging folder is a path of the machine faramir runs on: `\` splits it on Windows alone)
+    #[cfg(windows)]
     assert_eq!(evidence_path(Path::new(r"C:\Temp\faramir_arc_1\uac-h-linux-1\[root]\etc\cron.daily\apport")), "/etc/cron.daily/apport");
+    assert_eq!(evidence_path(Path::new("/tmp/faramir_arc_1/uac-h-linux-1/[root]/etc/cron.daily/apport")), "/etc/cron.daily/apport");
+    assert_eq!(evidence_path(Path::new("C:/Temp/faramir_arc_1/uac-h-linux-1/[root]/etc/cron.daily/apport")), "/etc/cron.daily/apport");
     assert_eq!(evidence_path(Path::new("/mnt/suspect/etc/systemd/system/x.service")), "/etc/systemd/system/x.service");
     assert_eq!(evidence_path(Path::new("/mnt/suspect/usr/lib/systemd/system-generators/g")), "/usr/lib/systemd/system-generators/g");
     assert_eq!(evidence_path(Path::new("/home/analyst/cases/h/home/bob/.bashrc")), "/home/bob/.bashrc");
