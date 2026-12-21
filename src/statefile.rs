@@ -90,7 +90,8 @@ const OWN_FIRST: &str = "{\"faramir_being_made\":true}";
 /// one, so a program that holds an older number knows the file has changed.
 pub const KEY_REV: &str = "rev";
 /// How long a reading is tried again when the file is locked by a writer
-/// (Windows: a locked file cannot be read) or is not whole.
+/// (Windows: a locked file cannot be read), is not whole, or is empty (it
+/// is being made).
 const READ_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 /// How many times a writing with no lock is made again when it is found
 /// written over.
@@ -349,6 +350,9 @@ fn text_of(file: &Path) -> Result<Option<String>, FaramirError> {
         let again = since.elapsed() < READ_WAIT;
         match std::fs::read(file) {
             Ok(bytes) => match String::from_utf8(bytes) {
+                // (a file with nothing in it is one being made: whoever makes it has it empty
+                // for the moment between making it and writing what it starts with)
+                Ok(text) if again && text.is_empty() => {}
                 // (on Windows a file being put in place can be read cut short for a moment)
                 Ok(text) if again && cfg!(windows) && !text.trim().is_empty() && serde_json::from_str::<serde::de::IgnoredAny>(&text).is_err() => {}
                 Ok(text) => return Ok(Some(text)),
@@ -993,17 +997,35 @@ impl Store {
                         std::fs::create_dir_all(dir).map_err(|e| not_written(&self.home, &e))?;
                     }
                     let first = if self.shared.is_some() { format!("{{\"{AGENT_MARK}\":{AGENT_FORMAT},\"{KEY_REV}\":0,\"{KEY_TIMELINES}\":{{}}}}") } else { OWN_FIRST.to_string() };
-                    match std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&self.home) {
-                        Ok(mut f) => match f.write_all(first.as_bytes()).and_then(|()| f.sync_all()) {
-                            Ok(()) => (f, true),
-                            Err(e) => {
-                                let _ = std::fs::remove_file(&self.home);
-                                return Err(not_written(&self.home, &e));
-                            }
+                    // It is made whole under a temporary name and given its name by a link,
+                    // which the system refuses when the name is taken: whoever opens the file
+                    // finds what it starts with in it. (Made by its name and then written, it
+                    // was empty for a moment, and a writer that opened it then could not read it.)
+                    let tmp = tmp_beside(&self.home);
+                    let linked = std::fs::File::create(&tmp).and_then(|mut f| f.write_all(first.as_bytes()).and_then(|()| f.sync_all())).and_then(|()| std::fs::hard_link(&tmp, &self.home));
+                    let _ = std::fs::remove_file(&tmp);
+                    match linked {
+                        Ok(()) => match std::fs::File::open(&self.home) {
+                            Ok(f) => (f, true),
+                            // (taken away already by a writer that had nothing to keep in it)
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                            Err(e) => return Err(unreadable(&self.home, &e.to_string())),
                         },
                         // (another writer made it first: it is opened like any other)
                         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                        Err(e) => return Err(not_written(&self.home, &e)),
+                        // A file system with no links (FAT, some network shares) has it made by
+                        // its name: a reader that finds it empty waits for it (see `text_of`).
+                        Err(_) => match std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&self.home) {
+                            Ok(mut f) => match f.write_all(first.as_bytes()).and_then(|()| f.sync_all()) {
+                                Ok(()) => (f, true),
+                                Err(e) => {
+                                    let _ = std::fs::remove_file(&self.home);
+                                    return Err(not_written(&self.home, &e));
+                                }
+                            },
+                            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                            Err(e) => return Err(not_written(&self.home, &e)),
+                        },
                     }
                 }
                 Err(e) => return Err(unreadable(&self.home, &e.to_string())),
@@ -1883,6 +1905,113 @@ mod tests {
         assert!(!none.update(&mut |_| Ok(())).unwrap());
         assert_eq!(names(&dir), ["SRV01.faramir"]);
         let _ = std::fs::remove_dir_all(&case);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The file is empty for the moment between its making and the writing
+    /// of what it starts with: whoever reads it then waits for it, and does
+    /// not take it for a file that cannot be read.
+    #[test]
+    fn a_file_read_while_it_is_being_made_is_waited_for() {
+        let dir = folder("being_made");
+        let file = dir.join("WS01.faramir");
+        std::fs::write(&file, "").unwrap();
+        let maker = {
+            let file = file.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(120));
+                std::fs::write(&file, "{\"notes\":\"made\"}").unwrap();
+            })
+        };
+        assert_eq!(text_of(&file).unwrap().as_deref(), Some("{\"notes\":\"made\"}"));
+        maker.join().unwrap();
+        // one that stays empty is read as what it is, after the wait
+        std::fs::write(&file, "").unwrap();
+        let clock = std::time::Instant::now();
+        assert_eq!(text_of(&file).unwrap().as_deref(), Some(""));
+        assert!(clock.elapsed() >= READ_WAIT);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The file is made with what it starts with in it: whoever reads it
+    /// while writers that found no file make it never finds it empty, and
+    /// every one of those writers writes.
+    #[test]
+    fn a_file_is_never_seen_empty_while_it_is_made() {
+        const WRITERS: usize = 4;
+        let dir = folder("made_whole");
+        for round in 0..80 {
+            let timeline = dir.join(format!("WS{round}.csv"));
+            let home = dir.join(format!("WS{round}.faramir"));
+            let start = std::sync::Arc::new(std::sync::Barrier::new(WRITERS + 1));
+            let watcher = {
+                let (home, start) = (home.clone(), start.clone());
+                std::thread::spawn(move || {
+                    start.wait();
+                    loop {
+                        match std::fs::read(&home) {
+                            Ok(bytes) => return bytes.len(),
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::hint::spin_loop(),
+                            // (Windows: a writer has it locked, so it is made)
+                            Err(_) => return usize::MAX,
+                        }
+                    }
+                })
+            };
+            let writers: Vec<_> = (0..WRITERS)
+                .map(|i| {
+                    let (timeline, start) = (timeline.clone(), start.clone());
+                    std::thread::spawn(move || {
+                        let store = Store::of_timeline(&timeline).unwrap();
+                        start.wait();
+                        store.update(&mut |o| {
+                            o.set(&format!("w{i}"), &json!(true));
+                            Ok(())
+                        })
+                    })
+                })
+                .collect();
+            for w in writers {
+                assert_eq!(w.join().unwrap().map_err(|e| e.to_string()), Ok(true), "round {round}");
+            }
+            assert_ne!(watcher.join().unwrap(), 0, "round {round}: the file was there with nothing in it");
+            let whole = json_of(&home);
+            for i in 0..WRITERS {
+                assert_eq!(whole[format!("w{i}")], json!(true), "round {round}: writer {i}");
+            }
+        }
+        assert!(names(&dir).iter().all(|n| n.ends_with(".faramir")), "{:?}", names(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A writer whose first writing finds the file another writer is making:
+    /// it can open it, and lock it, before the one that made it has written
+    /// what it starts with. It waits for that, and writes.
+    ///
+    /// (Where the locks are advisory: on Windows the one that made the file
+    /// cannot write to it while another has it locked.)
+    #[cfg(unix)]
+    #[test]
+    fn a_writer_that_finds_the_file_being_made_waits_and_writes() {
+        use std::io::Write;
+        let dir = folder("found_being_made");
+        let timeline = dir.join("WS01.csv");
+        // the file as its maker has it for a moment: made, with nothing in it yet
+        let mut being_made = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(dir.join("WS01.faramir")).unwrap();
+        let other = {
+            let timeline = timeline.clone();
+            std::thread::spawn(move || {
+                Store::of_timeline(&timeline).unwrap().update(&mut |o| {
+                    o.set("notes", &json!("of the other writer"));
+                    Ok(())
+                })
+            })
+        };
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        being_made.write_all(OWN_FIRST.as_bytes()).unwrap();
+        being_made.sync_all().unwrap();
+        assert_eq!(other.join().unwrap().map_err(|e| e.to_string()), Ok(true));
+        assert_eq!(json_of(&dir.join("WS01.faramir"))["notes"], json!("of the other writer"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
