@@ -364,6 +364,10 @@ fn no_room_for(need: u64, room: Option<(u64, u64)>) -> Option<String> {
 /// root of its own, never read twice.
 pub const IMAGES_INSIDE_SUFFIX: &str = "__images_inside";
 
+/// Suffix of the folder, beside the folder an archive is unpacked into, that
+/// the reader of the archive keeps its own temporary copies in while it is open.
+const SCRATCH_SUFFIX: &str = "__scratch";
+
 /// Takes the disk images found in one archive out into `hold` and reads each
 /// like an image given by itself: returns the evidence roots they gave. An
 /// image is never left in without a word: no room for it, a copy that failed
@@ -476,7 +480,12 @@ pub fn unpack_archive_recursive(archive_path: &Path, dest_base: &Path, silent: b
     }
 
     evidencefs::diag::set_quiet(true);
-    let options = evidencefs::OpenOptions { snapshots: false, lvm: false, nested_archives: MAX_NESTED_ARCHIVE_DEPTH, ..Default::default() };
+    // What the reader copies out to open it (an archive inside the archive, a
+    // compressed tar decompressed once) goes to a folder of this unpacking alone,
+    // in the staging folder of the target: on the disk the run was told to use,
+    // and never a folder another target being read at the same time also writes.
+    let scratch = dest_base.join(format!("{stem}{SCRATCH_SUFFIX}"));
+    let options = evidencefs::OpenOptions { snapshots: false, lvm: false, nested_archives: MAX_NESTED_ARCHIVE_DEPTH, temp_dir: Some(scratch), ..Default::default() };
     let opened = evidencefs::Evidence::open(archive_path, &options);
     let _ = evidencefs::diag::drain();
     let ev = opened.map_err(|e| e.to_string())?;
@@ -629,6 +638,53 @@ mod hostile_name_tests {
         assert!(stray.is_empty(), "{stray:?}");
         assert!(staging.join("evil").join("etc").join("cron.d").join("ok").is_file());
         assert!(!staging.join("evil").join("etc").join("cron.d").join("link").exists());
+    }
+
+    /// Targets are read several at a time, and packages of one collector have
+    /// the same names inside and out: what the reader copies out of one to open
+    /// it never meets what it copies out of another, and stays in the staging
+    /// folder of its target.
+    #[test]
+    fn packages_of_the_same_name_unpacked_at_once_never_take_each_other_s_files() {
+        const THREADS: usize = 8;
+        const TIMES: usize = 40;
+        let base = crate::ingest::Staging::new("faramir_sametest").unwrap();
+        let zipped = |entries: &[(&str, &[u8])]| {
+            let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            for (name, data) in entries {
+                w.start_file(*name, zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Stored)).unwrap();
+                w.write_all(data).unwrap();
+            }
+            w.finish().unwrap().into_inner()
+        };
+        let start = std::sync::Arc::new(std::sync::Barrier::new(THREADS));
+        let workers: Vec<_> = (0..THREADS)
+            .map(|n| {
+                let (folder, start) = (base.path().join(format!("t{n}")), start.clone());
+                let line = format!("* * * * * root /opt/host{n}/run.sh\n");
+                let inner = zipped(&[("etc/cron.d/job", line.as_bytes())]);
+                let outer = zipped(&[("output/collector/script_output.zip", &inner)]);
+                std::thread::spawn(move || {
+                    std::fs::create_dir_all(&folder).unwrap();
+                    let zip_path = folder.join("offline_collector_output.zip");
+                    std::fs::write(&zip_path, outer).unwrap();
+                    start.wait();
+                    for i in 0..TIMES {
+                        let staging = folder.join(format!("staging{i}"));
+                        let roots = unpack_archive_recursive(&zip_path, &staging, true).unwrap();
+                        let job = roots[0].join("output").join("collector").join("script_output_extracted").join("etc").join("cron.d").join("job");
+                        assert_eq!(std::fs::read_to_string(&job).ok().as_deref(), Some(line.as_str()), "target {n}, time {i}");
+                        // its copies were in the staging folder, and are gone with the reader
+                        let scratch = staging.join(format!("offline_collector_output{SCRATCH_SUFFIX}"));
+                        assert!(scratch.is_dir() && files_under(&scratch).is_empty(), "{:?}", files_under(&scratch));
+                    }
+                })
+            })
+            .collect();
+        for w in workers {
+            w.join().unwrap();
+        }
+        crate::windows::diag::clear();
     }
 
     #[test]
