@@ -408,13 +408,45 @@ mod sys {
         Some(kb * 1024)
     }
 
-    /// Linux says; elsewhere (macOS) nothing is known and nothing waits.
+    /// Linux says it in `/proc/meminfo`; on another Unix with no such file
+    /// nothing is known and nothing waits.
+    #[cfg(not(target_os = "macos"))]
     pub fn available_memory() -> Option<u64> {
         meminfo("MemAvailable:")
     }
 
+    #[cfg(not(target_os = "macos"))]
     pub fn total_memory() -> Option<u64> {
         meminfo("MemTotal:")
+    }
+
+    /// macOS: the pages that are free and the ones that are inactive (their
+    /// content is given up as soon as memory is asked for), as the kernel
+    /// counts them. It is what Activity Monitor leaves out of "Memory Used".
+    #[cfg(target_os = "macos")]
+    pub fn available_memory() -> Option<u64> {
+        // SAFETY: an all-zero vm_statistics64 is a valid value to be filled in.
+        let mut stats: libc::vm_statistics64 = unsafe { std::mem::zeroed() };
+        let mut count = libc::HOST_VM_INFO64_COUNT;
+        // SAFETY: the documented call for HOST_VM_INFO64, given a struct of that
+        // flavor and its size in the unit the call asks for; it only reads the host.
+        #[allow(deprecated)]
+        let rc = unsafe { libc::host_statistics64(libc::mach_host_self(), libc::HOST_VM_INFO64, &mut stats as *mut libc::vm_statistics64 as libc::host_info64_t, &mut count) };
+        // SAFETY: sysconf only reads a constant of the system.
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        if rc != libc::KERN_SUCCESS || page <= 0 {
+            return None;
+        }
+        Some((stats.free_count as u64 + stats.inactive_count as u64).saturating_mul(page as u64)).filter(|v| *v > 0)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn total_memory() -> Option<u64> {
+        let mut total: u64 = 0;
+        let mut size = std::mem::size_of::<u64>();
+        // SAFETY: a NUL-terminated name, and an out-parameter of the size it is told.
+        let rc = unsafe { libc::sysctlbyname(c"hw.memsize".as_ptr(), &mut total as *mut u64 as *mut libc::c_void, &mut size, std::ptr::null_mut(), 0) };
+        (rc == 0 && total > 0).then_some(total)
     }
 }
 
@@ -446,6 +478,9 @@ mod tests {
         assert!(total > 0 && free <= total);
         // a folder that is not there yet is on the disk of its nearest parent
         assert_eq!(free_and_total(&std::env::temp_dir().join("faramir_none").join("deeper")).map(|x| x.1), Some(total));
+        // Windows, Linux and macOS say their memory: without it no target would ever wait for it
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        assert!(available_memory().is_some() && total_memory().is_some(), "{:?} of {:?}", available_memory(), total_memory());
         if let (Some(a), Some(t)) = (available_memory(), total_memory()) {
             assert!(a <= t && t > 256 << 20, "{a} of {t}");
             assert!(memory_floor() <= 1 << 30 && memory_floor() <= t / 8 + 1);
