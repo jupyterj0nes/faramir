@@ -599,7 +599,7 @@ A review of the whole code. What follows was wrong and is corrected; each point 
 
 ## 0.5.2 (2026-11-12)
 
-- **Transaction logs are applied by the regf specification's rule** (new format, note 7): recovery starts at the log entry whose sequence equals the log's own base block primary sequence, when that is not less than the hive's secondary sequence, with no upper bound. A hive copied while it was being written (a live system, a shadow copy) had its logs refused as a gap, so every change of the last hour was missing. On a lab host compromised on 2026-11-10 the planted Run value `Updater` in SOFTWARE (hive 1126/1125, logs from 1133 and 1144) is now found.
+- **Transaction logs are applied by the regf specification's rule** (new format, note 7): recovery starts at the log entry whose sequence equals the log's own base block primary sequence, when that is not less than the hive's secondary sequence, with no upper bound. A hive copied while it was being written (a live system, a shadow copy) had its logs refused as a gap, so every change of the last hour was missing. On the 2026-11-10 RangeForge lab the planted Run value `Updater` in SOFTWARE (hive 1126/1125, logs from 1133 and 1144) is now found.
 - New **3051 `ERR_WIN_TX_LOG_AHEAD`** (warning) names the writes no log holds; a gap now means a log whose entries miss its own start.
 - Tests: a log starting later is applied, one missing its own start is not, a base block older than the hive is stale.
 

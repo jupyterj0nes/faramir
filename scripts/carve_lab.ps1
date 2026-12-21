@@ -26,9 +26,9 @@
 #   - old\SYSTEM carved whole (or as a prefix if the new file reused its clusters)
 #   - no row for SAM
 #
-# Everything happens inside C:\carve-lab and on the VHD; TRIM is restored at the end.
+# Everything happens inside C:\rf-carve and on the VHD; TRIM is restored at the end.
 $ErrorActionPreference = 'Stop'
-$root = 'C:\carve-lab'
+$root = 'C:\rf-carve'
 $vhd = "$root\work.vhd"
 $letter = 'V'
 $v = "${letter}:"

@@ -34,8 +34,8 @@ use super::normalize::Os;
 pub use huntscale::score::points_for;
 pub use huntscale::NOISE_BELOW;
 
-/// The Windows reference: two clean Windows Server 2016 hosts of a
-/// lab, a member server (SQL Server Express, IIS) and a domain
+/// The Windows reference: two clean Windows Server 2016 hosts of the
+/// RangeForge lab, a member server (SQL Server Express, IIS) and a domain
 /// controller, collected live on 2026-11-03 and laid out as a volume:
 /// SYSTEM, SOFTWARE, SAM, SECURITY, DEFAULT, Amcache, every NTUSER.DAT and
 /// UsrClass.dat, the Tasks folder, the Startup folders. 2,150 rows:
@@ -45,14 +45,14 @@ pub use huntscale::NOISE_BELOW;
 /// AeDebug, hhctrl, Winlogon, LSA, boot execute, and what their hives and
 /// transaction logs keep of entries that are gone. The one task the lab
 /// planted (its beacon, two rows) is left out.
-pub const REFERENCE_WINDOWS: &str = "SRV01 and DC01, Windows Server 2016, live collection 2026-11-03, the lab's beacon task left out";
+pub const REFERENCE_WINDOWS: &str = "PTR-SRV01 and PTR-DC01, Windows Server 2016, live collection 2026-11-03, the lab's beacon task left out";
 pub const ROWS_WINDOWS: u32 = 2_148;
 
-/// The Linux reference: the UAC collection of LNX01 (Ubuntu, a
+/// The Linux reference: the UAC collection of LEO-LNX01 (Ubuntu, RangeForge
 /// lab, 2026-10-28, `samples/linuxlab`): systemd units, timers, sockets,
 /// generators, udev run actions, cron, package hooks, sudoers. The rows the
 /// lab wrote after 2026-10-20 and its own line of sudoers are left out.
-pub const REFERENCE_LINUX: &str = "LNX01 UAC collection, 2026-10-28, lab rows left out";
+pub const REFERENCE_LINUX: &str = "LEO-LNX01 UAC collection, 2026-10-28, lab rows left out";
 pub const ROWS_LINUX: u32 = 781;
 
 /// Rows of the Windows reference each rule fired on. A rule not listed
