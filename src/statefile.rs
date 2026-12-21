@@ -1888,20 +1888,34 @@ mod tests {
 
     /// One of the processes of the test below: it adds one to a counter of
     /// its own and to one they all share, as many times as it is told.
+    ///
+    /// A writing that is refused because the file was busy for the whole of
+    /// the wait wrote nothing and said so: it is made again, as the window
+    /// does at its next change. How often that happens is a matter of how
+    /// loaded the machine is, and none of the test's; what the test counts is
+    /// that every writing that was answered with "written" is in the file.
     #[test]
     fn a_writer_process_of_the_lossless_test() {
         let (Ok(timeline), Ok(who), Ok(times)) = (std::env::var("FARAMIR_TEST_WRITER_TIMELINE"), std::env::var("FARAMIR_TEST_WRITER"), std::env::var("FARAMIR_TEST_WRITER_TIMES")) else { return };
         let store = Store::of_timeline(Path::new(&timeline)).unwrap();
         for _ in 0..times.parse::<usize>().unwrap() {
-            store
-                .update(&mut |o| {
+            loop {
+                let done = store.update(&mut |o| {
                     for key in ["shared", who.as_str()] {
                         let n = o.value(key).and_then(|v| v.as_u64()).unwrap_or(0);
                         o.set(key, &json!(n + 1));
                     }
                     Ok(())
-                })
-                .unwrap();
+                });
+                match done {
+                    Ok(written) => {
+                        assert!(written, "a counter that goes up is a change");
+                        break;
+                    }
+                    Err(e) if e.code() == "ERR_CASE_STATE_BUSY" => continue,
+                    Err(e) => panic!("{e}"),
+                }
+            }
         }
     }
 
@@ -1923,7 +1937,7 @@ mod tests {
                 .env("FARAMIR_TEST_WRITER_TIMELINE", timeline)
                 .env("FARAMIR_TEST_WRITER", who)
                 .env("FARAMIR_TEST_WRITER_TIMES", TIMES.to_string())
-                .stdout(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
                 .spawn()
                 .unwrap()
@@ -1936,7 +1950,8 @@ mod tests {
         }
         for child in children {
             let done = child.wait_with_output().unwrap();
-            assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+            // (a test that fails says why on its standard output)
+            assert!(done.status.success(), "{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
         }
         let whole = json_of(&case.join(AGENT_FILE));
         for (said, mine) in [("inside", &whole["timelines"][KEY]["faramir"]), ("second", &whole["timelines"]["processed/SRV01/faramir/SRV01.faramir.csv"]["faramir"]), ("outside", &json_of(&out.join("WS01.faramir")))] {
