@@ -26,7 +26,7 @@ linux:cron:system_job,System Cron: test -x /usr/sbin/anacron || ( cd / && run-pa
 linux:cron:system_job,System Cron: test -x /usr/sbin/anacron || ( cd / && run-parts --report /etc/cron.monthly ) (File: crontab)
 linux:cron:system_job,System Cron: test -x /usr/sbin/anacron || ( cd / && run-parts --report /etc/cron.weekly ) (File: crontab)
 linux:modprobe:install_command,Modprobe Install Hook [disable-algif_aead.conf line 5]: /bin/false
-linux:ssh:authorized_key,SSH Key (ssh-ed25519) Comment: goadmin goadmin
+linux:ssh:authorized_key,SSH Key (ssh-ed25519) Comment: labadmin labadmin
 linux:sudoers:nopasswd,Sudoers [90-cloud-init-users line 4]: ubuntu ALL=(ALL) NOPASSWD:ALL
 linux:sudoers:nopasswd,Sudoers [google_sudoers line 1]: %google-sudoers ALL=(ALL:ALL) NOPASSWD:ALL
 linux:systemd:generator,Systemd Generator Executable: /lib/systemd/system-generators/cloud-init-generator

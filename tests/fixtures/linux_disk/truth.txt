@@ -102,4 +102,4 @@ lvmxfs browser_forced https://evil.example/lvmxfs.xml
 lvmxfs browser_forced_ff https://evil.example/lvmxfs.xpi
 lvmxfs hostname lab-lvmxfs
 lvmxfs key lab-lvmxfs@faramir
-real hostname leo-lnx01
+real hostname lnx01
