@@ -56,6 +56,9 @@ Looked at in pictures of every view at 1280x720, 1500x940 and 3840x2160 (`--ui-r
 ### Fixed
 
 - **A folder given with `-f` is read as a folder.** `-f` is for files and `-d` for folders, and a folder given with `-f` was opened as one file: with `--carve` the run ended on `ERR_ING_CARVE_OPEN` (2019), "Access is denied", with no row and no word about `-d`. Which option carries a path no longer changes what the path is: a folder given with `-f` is read as `-d` reads it, and a file given with `-d` as `-f` reads it. In a case, the evidence is kept as what it is.
+- **Packages read at the same time no longer take each other's files.** A package with archives inside it (a Cortex XDR offline collection: one `script_output.zip` for each module) has them copied out to be opened, and that folder was named after the package, the process and the clock: two packages of alike names read at once (`--jobs`, the default) could be given the same one, and then one host got the hives and the files of the other, under its own name, with no word. Each package now has a folder of its own, in its staging folder. Seen on macOS and Linux, whose clocks are coarser; possible on Windows.
+- **`--temp` is where everything temporary goes.** Those copies, and the tar a `.tar.gz` is decompressed into (as large as the package unpacked), went to the system's temporary folder whatever `--temp` or `FARAMIR_TEMP` said. They are in the staging folder of the target, on the disk that was asked for, and are deleted with it.
+- **macOS: targets wait for memory.** faramir could not tell the free memory of a Mac, so nothing waited for it and `FARAMIR_MEMORY_FLOOR_MB` did nothing there. It is asked of the system (free and inactive pages), as on Windows and Linux.
 
 ## 1.0.4 (2026-12-14)
 
