@@ -420,6 +420,21 @@ fn live_root(hive: &Hive<'_>, sys: &dyn System) -> Result<String, FaramirError> 
     })
 }
 
+/// The folder and the name a path of the machine ends in. An entry is removed
+/// from a Windows, so its paths are split at `\` (and `/`) whatever system
+/// faramir was built for: `std::path` does that on Windows alone, and the
+/// plans are made, and tested, by the same code everywhere.
+fn folder_and_name(path: &Path) -> (PathBuf, String) {
+    let text = path.to_string_lossy();
+    let text = text.trim_end_matches(['\\', '/']);
+    match text.rfind(['\\', '/']) {
+        // (the folder of a file at the top of a drive is the drive's root, `C:\`)
+        Some(at) if text[..at].ends_with(':') => (PathBuf::from(&text[..=at]), text[at + 1..].to_string()),
+        Some(at) => (PathBuf::from(&text[..at]), text[at + 1..].to_string()),
+        None => (PathBuf::new(), text.to_string()),
+    }
+}
+
 /// A path of the SYSTEM hive as the running system names it: the control set
 /// in use is `CurrentControlSet`, and a path given from `Services` is under it.
 fn system_path(path: &str) -> String {
@@ -767,15 +782,16 @@ pub fn plan(row: Row<'_>, sys: &dyn System, backup: &Path) -> Result<Plan, Faram
             if !sys.file_exists(&from) {
                 return Err(gone(&from.display().to_string()));
             }
-            let to = backup.join(from.file_name().unwrap_or_default());
+            let (folder, name) = folder_and_name(&from);
+            let to = backup.join(&name);
             Plan {
-                name: from.file_name().unwrap_or_default().to_string_lossy().to_string(),
+                name: name.clone(),
                 runs: row.command.to_string(),
                 effect: "The file is moved out of the Startup folder into the backup folder, so it no longer opens at logon. Nothing is deleted.".into(),
                 restore: "move the file from the backup folder back to the Startup folder.".into(),
-                what: format!("the Startup file {}", from.file_name().unwrap_or_default().to_string_lossy()),
+                what: format!("the Startup file {name}"),
                 place: from.display().to_string(),
-                undo: format!("move \"{}\" \"{}\"", to.display(), from.parent().unwrap_or(Path::new("")).display()),
+                undo: format!("move \"{}\" \"{}\"", to.display(), folder.display()),
                 steps: vec![Step::MoveFile { from, to }],
                 backup: backup.to_path_buf(),
             }
@@ -1052,10 +1068,11 @@ fn iis_plan(which: Iis, row: Row<'_>, sys: &dyn System, backup: &Path) -> Result
         )));
     }
     let windows = sys.windows();
-    let server = windows.join(IIS_CONFIG);
+    let server = PathBuf::from(format!("{}\\{IIS_CONFIG}", windows.to_string_lossy().trim_end_matches(['\\', '/'])));
     let file = PathBuf::from(format!("{}\\{inside}", sys.drive()));
     let of_the_server = file.to_string_lossy().eq_ignore_ascii_case(&server.to_string_lossy());
-    if !of_the_server && !file.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("web.config")) {
+    let (folder, file_name) = folder_and_name(&file);
+    if !of_the_server && !file_name.eq_ignore_ascii_case("web.config") {
         return Err(refused(format!("{inside} is not the configuration of the server nor the web.config of a site")));
     }
     let text = sys.file_text(&file).ok_or_else(|| gone(&file.display().to_string()))?;
@@ -1081,7 +1098,7 @@ fn iis_plan(which: Iis, row: Row<'_>, sys: &dyn System, backup: &Path) -> Result
     let (folder_path, commit) = if of_the_server {
         (String::new(), Some("apphost".to_string()))
     } else {
-        let folder = file.parent().unwrap_or(Path::new(""));
+        let folder = folder.as_path();
         let config = sys.file_text(&server).ok_or_else(|| refused(format!("the configuration of IIS ({}) cannot be read now, so faramir cannot tell which site {} is of", server.display(), file.display())))?;
         let path = iis_path_of(&config, folder, sys).ok_or_else(|| refused(format!("no site of IIS is served from {} now: its web.config configures nothing. If the file is to go, remove it by hand", folder.display())))?;
         iis_plain(&path, "the path of the site")?;
@@ -1112,7 +1129,7 @@ fn iis_plan(which: Iis, row: Row<'_>, sys: &dyn System, backup: &Path) -> Result
         }
         Step::IisConfig { file: file.clone(), args }
     };
-    let copy = backup.join(file.file_name().unwrap_or_default());
+    let copy = backup.join(&file_name);
     let mut steps = vec![Step::CopyFile { from: file.clone(), to: copy.clone() }];
     let effect = match which {
         Iis::MachineKey => {
@@ -1929,7 +1946,7 @@ mod tests {
 
     /// The steps of a plan after the copy of the file, as the commands they are.
     fn tool(p: &Plan, file: &str) -> Vec<String> {
-        assert_eq!(p.steps[0], Step::CopyFile { from: PathBuf::from(file), to: b().join(Path::new(file).file_name().unwrap()) }, "the whole file is copied first");
+        assert_eq!(p.steps[0], Step::CopyFile { from: PathBuf::from(file), to: b().join(folder_and_name(Path::new(file)).1) }, "the whole file is copied first");
         p.steps[1..].iter().map(|s| s.command_line().replace(r"%windir%\system32\inetsrv\appcmd.exe ", "")).collect()
     }
 
@@ -2031,6 +2048,26 @@ mod tests {
         let sys = Fake::default().text(APPHOST, &apphost()).text(r"C:\Sites\Shop\web.config", &odd);
         let p = plan(row("windows:persistence:iis_handler", r"partition_0\Sites\Shop\web.config:handlers\Th'] /+[name='x [path *.png, verb *]", "*.png -> System.Web.UI.PageHandlerFactory"), &sys, &b());
         assert!(why(p).contains("does not pass to the tool of IIS"));
+    }
+
+    #[test]
+    fn a_path_of_the_machine_is_split_as_windows_splits_it() {
+        let split = |p: &str| {
+            let (folder, name) = folder_and_name(Path::new(p));
+            (folder.to_string_lossy().to_string(), name)
+        };
+        assert_eq!(split(r"C:\Sites\Shop\web.config"), (r"C:\Sites\Shop".to_string(), "web.config".to_string()));
+        assert_eq!(split(r"C:\Sites/Shop/web.config"), (r"C:\Sites/Shop".to_string(), "web.config".to_string()));
+        assert_eq!(split(r"C:\Sites\Shop\"), (r"C:\Sites".to_string(), "Shop".to_string()), "a separator at the end names nothing");
+        assert_eq!(split(r"C:\web.config"), (r"C:\".to_string(), "web.config".to_string()), "the folder of a file at the top of a drive is its root");
+        assert_eq!(split("web.config"), (String::new(), "web.config".to_string()));
+        // where `std::path` splits the paths of Windows, it says the same
+        #[cfg(windows)]
+        for p in [r"C:\Sites\Shop\web.config", r"C:\Sites/Shop/web.config", r"C:\Sites\Shop\", r"C:\web.config", r"C:\Users\ana\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\u.lnk", r"C:\Windows\System32\inetsrv\config\applicationHost.config"] {
+            let (folder, name) = folder_and_name(Path::new(p));
+            assert_eq!(Some(std::ffi::OsStr::new(&name)), Path::new(p).file_name(), "{p}");
+            assert_eq!(Some(folder.as_path()), Path::new(p).parent(), "{p}");
+        }
     }
 
     #[test]
