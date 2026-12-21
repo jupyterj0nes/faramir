@@ -895,6 +895,33 @@ fn windows_without_hives(path: &Path) -> bool {
 
 /// Analyse one evidence directory. Returns the Windows findings so a carving
 /// pass over the same image can fold what the live registry already shows.
+/// The name a Linux collection says its machine has, in what the machine wrote: the
+/// `hostname.txt` of a UAC package (the answer of `hostname`), else its `etc/hostname`
+/// (`[root]/etc/hostname` in UAC). Looked for in the folder and one folder down, so a package
+/// unpacked into a folder of its own is found too. None when there is no such file or it does
+/// not hold one name.
+fn linux_own_hostname(path: &Path) -> Option<String> {
+    let mut places = vec![path.to_path_buf()];
+    let mut below: Vec<PathBuf> = std::fs::read_dir(path).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect()).unwrap_or_default();
+    below.sort();
+    places.extend(below);
+    let read = |f: PathBuf| -> Option<String> {
+        if !f.is_file() || f.metadata().ok()?.len() > 4096 {
+            return None;
+        }
+        let text = std::fs::read_to_string(&f).ok()?;
+        let name = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#'))?;
+        let good = name.len() <= 253 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '_');
+        good.then(|| name.to_string())
+    };
+    for rel in ["hostname.txt", "[root]/etc/hostname", "etc/hostname"] {
+        if let Some(name) = places.iter().find_map(|d| read(d.join(rel))) {
+            return Some(name);
+        }
+    }
+    None
+}
+
 fn process_target_directory(
     path: &Path,
     action: &Action,
@@ -977,6 +1004,8 @@ fn process_target_directory(
 
     // 1. Linux system / triage
     if parsers::linux::is_linux_target(path) {
+        // the name the machine gave itself goes before the name of the package or folder
+        let hostname = linux_own_hostname(path).unwrap_or(hostname.clone());
         if *action == Action::All || *action == Action::GetLinuxPersistence {
             if !silent {
                 println!("🐧 Detected Linux target [{}]: {}", hostname, path.display());

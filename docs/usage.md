@@ -103,7 +103,7 @@ faramir -f /cases/DC01-flat.vmdk -o dc01.csv        # VMDK descriptor or extent
 faramir -f /cases/FS02.vhdx -o fs02.csv             # dynamic VHDX
 ```
 
-**A triage package.** The type and host name are detected from the package itself; nested zips are expanded:
+**A triage package.** The type and host name are detected from the package itself (for UAC, the `hostname.txt` it wrote, then its `/etc/hostname`, then the name of the package); nested zips are expanded:
 
 ```bash
 faramir -f /cases/triage/WS01_20261028_120000.zip -o ws01.csv                                       # KAPE

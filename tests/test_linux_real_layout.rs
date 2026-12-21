@@ -246,3 +246,75 @@ fn browser_profiles_and_policies_on_a_linux_tree() {
     assert_eq!(dev.processname, "chrome");
     assert!(!diag::has("ERR_WIN_BROWSER_PROFILE_PARSE"));
 }
+
+// ─── the host name a Linux collection gives ──────────────────────────────────
+
+fn run_bin(args: &[&str]) -> (i32, String, String) {
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_faramir")).args(args).output().expect("run faramir");
+    (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).to_string(), String::from_utf8_lossy(&o.stderr).to_string())
+}
+
+/// The hosts of a faramir timeline, each once.
+fn hosts_of(csv: &Path) -> Vec<String> {
+    let mut rdr = csv::ReaderBuilder::new().has_headers(true).flexible(true).from_path(csv).unwrap();
+    let mut hosts: Vec<String> = rdr.records().map(|r| r.unwrap()[1].to_string()).collect();
+    hosts.sort();
+    hosts.dedup();
+    hosts
+}
+
+/// A UAC collection of `leo-lnx01` whose `hostname` answered `hostname_txt`.
+fn uac_named(d: &TempDir, hostname_txt: Option<&[u8]>) -> std::path::PathBuf {
+    let base = "uac-leo-lnx01-linux-20261028203103";
+    d.write(&format!("{base}/[root]/etc/crontab"), b"SHELL=/bin/sh\n* * * * * root /tmp/.x/run.sh\n");
+    if let Some(t) = hostname_txt {
+        d.write(&format!("{base}/hostname.txt"), t);
+    }
+    d.join(base)
+}
+
+#[test]
+fn a_uac_collection_is_named_by_what_the_machine_answered_not_by_its_package_name() {
+    let d = TempDir::new("lnx_uac_hostname");
+    let root = uac_named(&d, Some(b"LEO-LNX01.leoncorp.test\n"));
+    let out = d.join("out.csv");
+    let (code, _, err) = run_bin(&["-d", root.to_str().unwrap(), "-o", out.to_str().unwrap(), "--silent"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(hosts_of(&out), ["LEO-LNX01.leoncorp.test"], "the name /etc/hostname of an image of the same machine gives");
+
+    // the same collection packed, as UAC leaves it
+    let tgz = d.join("uac-leo-lnx01-linux-20261028203103.tar.gz");
+    {
+        let gz = flate2::write::GzEncoder::new(std::fs::File::create(&tgz).unwrap(), flate2::Compression::fast());
+        let mut tar = tar::Builder::new(gz);
+        tar.append_dir_all("uac-leo-lnx01-linux-20261028203103", &root).unwrap();
+        tar.into_inner().unwrap().finish().unwrap();
+    }
+    let out2 = d.join("out2.csv");
+    let (code, _, err) = run_bin(&["-f", tgz.to_str().unwrap(), "-o", out2.to_str().unwrap(), "--silent"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(hosts_of(&out2), ["LEO-LNX01.leoncorp.test"], "packed: the same name, not the one of the package");
+}
+
+#[test]
+fn a_uac_collection_with_no_name_of_its_own_keeps_the_package_name() {
+    for (case, text) in [("none", None), ("empty", Some(&b"\n\n"[..])), ("a path", Some(&b"/etc/hostname\n"[..])), ("two words", Some(&b"leo lnx\n"[..]))] {
+        let d = TempDir::new("lnx_uac_noname");
+        let root = uac_named(&d, text);
+        let out = d.join("out.csv");
+        let (code, _, err) = run_bin(&["-d", root.to_str().unwrap(), "-o", out.to_str().unwrap(), "--silent"]);
+        assert_eq!(code, 0, "{case}: {err}");
+        assert_eq!(hosts_of(&out), ["leo-lnx01"], "{case}");
+    }
+}
+
+#[test]
+fn a_linux_tree_with_an_etc_hostname_is_named_by_it() {
+    let d = TempDir::new("lnx_etc_hostname");
+    let root = uac_named(&d, None);
+    d.write("uac-leo-lnx01-linux-20261028203103/[root]/etc/hostname", b"leo-lnx01.example.test\n");
+    let out = d.join("out.csv");
+    let (code, _, err) = run_bin(&["-d", root.to_str().unwrap(), "-o", out.to_str().unwrap(), "--silent"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(hosts_of(&out), ["leo-lnx01.example.test"]);
+}
