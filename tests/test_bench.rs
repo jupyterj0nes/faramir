@@ -148,6 +148,12 @@ fn faramir(args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_faramir")).args(args).env("FARAMIR_TEMP_RESERVE_MB", "0").output().expect("the binary runs")
 }
 
+/// The same from inside `folder`: a run with no `-o` writes its timeline in the
+/// folder it is run in, which for a test is the repository.
+fn faramir_in(folder: &Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_faramir")).args(args).current_dir(folder).env("FARAMIR_TEMP_RESERVE_MB", "0").output().expect("the binary runs")
+}
+
 fn rows_of(csv_path: &Path) -> Vec<Vec<String>> {
     let mut r = csv::ReaderBuilder::new().has_headers(true).flexible(true).from_path(csv_path).expect("the timeline is a CSV");
     r.records().map(|x| x.expect("a row").iter().map(String::from).collect()).collect()
@@ -371,7 +377,7 @@ fn bench_negative_a_command_line_that_cannot_be_is_an_error_not_a_crash() {
     ];
     let mut bad = Vec::new();
     for (what, args) in &cases {
-        let o = faramir(args);
+        let o = faramir_in(&d.path, args);
         let err = String::from_utf8_lossy(&o.stderr);
         if err.contains("panicked") || o.status.code().is_none() || o.status.code() == Some(101) {
             bad.push(format!("{what}: exit {:?}", o.status.code()));
@@ -381,7 +387,7 @@ fn bench_negative_a_command_line_that_cannot_be_is_an_error_not_a_crash() {
     assert!(bad.is_empty(), "{bad:#?}");
     // and the ones that must fail do fail
     for (what, args) in cases.iter().filter(|c| ["an action that does not exist", "an option nobody wrote", "an alpha that is not a number", "jobs that are not a number", "a date that is not one"].contains(&c.0)) {
-        assert!(!faramir(args).status.success(), "{what} was accepted");
+        assert!(!faramir_in(&d.path, args).status.success(), "{what} was accepted");
     }
 }
 
