@@ -115,27 +115,23 @@ fn relative_to(path: &str, root: Option<&Path>) -> String {
     }
 }
 
-/// A file of a Startup folder as Windows has it: `C:\ProgramData\Microsoft\Windows\Start
+/// A file of a Startup folder as a path of Windows: `\ProgramData\Microsoft\Windows\Start
 /// Menu\Programs\StartUp\x.cmd`, from where this run found it (a folder it copied an image out
 /// to, a triage, a mounted volume). The path is kept whole from `ProgramData`, `Users` or
-/// `Documents and Settings` down; the drive is `C:` when the volume it is on holds
-/// `Windows\System32`, and is left out otherwise, as an image does not say it. None when the
-/// file is under none of those folders.
+/// `Documents and Settings` down. No drive letter is put to it: nothing in the file or in
+/// where it was found says which letter its volume had, and the timeline says only what the
+/// evidence says. A drive is kept only when the path as found has one (a path Windows gave on
+/// the machine itself, `C:\Users\...`), as it was written. None when the file is under none of
+/// those folders.
 pub fn startup_windows_path(found_at: &str) -> Option<String> {
     let parts: Vec<&str> = found_at.split(['/', '\\']).filter(|c| !c.is_empty()).collect();
-    let at = parts.iter().position(|c| ["programdata", "users", "documents and settings"].contains(&c.to_ascii_lowercase().as_str()))?;
-    if at + 1 >= parts.len() {
-        return None;
-    }
-    // (the volume as this run has it: the folders above the anchor, where it was found)
-    // (found on a running Windows: the drive is in the path already)
-    if at == 1 && parts[0].len() == 2 && parts[0].ends_with(':') && parts[0].as_bytes()[0].is_ascii_alphabetic() {
-        return Some(format!("{}\\{}", parts[0].to_ascii_uppercase(), parts[1..].join("\\")));
-    }
-    let lead = if found_at.starts_with('/') { "/" } else { "" };
-    let volume = std::path::PathBuf::from(format!("{lead}{}", parts[..at].join("/")));
-    let system = at > 0 && ["Windows/System32", "windows/system32", "WINDOWS/system32", "WINDOWS/System32"].iter().any(|s| volume.join(s).is_dir());
-    let drive = if system { "C:" } else { "" };
+    // the last such folder above the file, not the first: a run on Windows copies the file
+    // out under `C:\Users\<analyst>\AppData\Local\Temp\...`, and that `Users` is the
+    // analyst's, not the evidence's
+    let above = parts.len().saturating_sub(1);
+    let at = parts[..above].iter().rposition(|c| ["programdata", "users", "documents and settings"].contains(&c.to_ascii_lowercase().as_str()))?;
+    let drive_written = at == 1 && parts[0].len() == 2 && parts[0].ends_with(':') && parts[0].as_bytes()[0].is_ascii_alphabetic();
+    let drive = if drive_written { parts[0] } else { "" };
     Some(format!("{drive}\\{}", parts[at..].join("\\")))
 }
 
@@ -186,7 +182,7 @@ pub fn persistence_to_event_in(p: &Persistence, computer_name: &str, root: Optio
         // a file of a Startup folder is its own command: its path as Windows has it (where it
         // is in the evidence is `source_file`); from the root of the evidence when it is under
         // no folder Windows keeps one in, never from where this run copied it out to
-        commandline: Some(if startup { startup_windows_path(&p.value).unwrap_or_else(|| relative_to(&p.value, root)) } else { p.value.clone() }),
+        commandline: Some(if startup { let at = relative_to(&p.value, root); startup_windows_path(&at).unwrap_or(at) } else { p.value.clone() }),
         source_file: source_file_of(p, root),
         confidence: p.confidence.clone(),
         recovered_from: p.recovered_from.clone(),
@@ -198,16 +194,24 @@ mod startup_path_tests {
     use super::startup_windows_path;
 
     #[test]
-    fn a_startup_file_is_said_as_windows_has_it() {
+    fn a_startup_file_is_said_as_windows_has_it_with_no_drive_it_does_not_say() {
+        // a volume that holds Windows: no letter is put to it either
         let d = std::env::temp_dir().join(format!("faramir_startup_path_{}", std::process::id()));
         std::fs::create_dir_all(d.join("partition_0/Windows/System32")).unwrap();
         let on_system = format!("{}/partition_0/ProgramData/Microsoft/Windows/Start Menu/Programs/StartUp/a b.cmd", d.display());
-        assert_eq!(startup_windows_path(&on_system).as_deref(), Some(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\a b.cmd"));
+        assert_eq!(startup_windows_path(&on_system).as_deref(), Some(r"\ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\a b.cmd"));
         let elsewhere = format!("{}/partition_1/Users/ana/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/x.lnk", d.display());
-        assert_eq!(startup_windows_path(&elsewhere).as_deref(), Some(r"\Users\ana\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\x.lnk"), "no drive guessed, the path whole");
-        // found on a running Windows, as a trace of the volume says it, and under no such folder
-        assert_eq!(startup_windows_path(r"c:\Users\bob\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\r.bat").as_deref(), Some(r"C:\Users\bob\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\r.bat"));
+        assert_eq!(startup_windows_path(&elsewhere).as_deref(), Some(r"\Users\ana\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\x.lnk"));
+        // a folder of a triage named after the drive is not a drive written in the path
+        assert_eq!(startup_windows_path("/case/C/Users/bob/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/r.bat").as_deref(), Some(r"\Users\bob\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\r.bat"));
+        // a path Windows gave on the machine itself keeps its drive, as written
+        assert_eq!(startup_windows_path(r"c:\Users\bob\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\r.bat").as_deref(), Some(r"c:\Users\bob\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\r.bat"));
         assert_eq!(startup_windows_path(r"\ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\run.bat").as_deref(), Some(r"\ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\run.bat"));
+        // copied out under the analyst's own profile on Windows: nothing of it, no drive
+        assert_eq!(startup_windows_path(r"C:\Users\analyst\AppData\Local\Temp\faramir_img_1_2_0\WS01\partition_0\ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\x.cmd").as_deref(), Some(r"\ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\x.cmd"));
+        assert_eq!(startup_windows_path(r"C:\Users\analyst\AppData\Local\Temp\faramir_img_1_2_0\WS01\partition_0\Users\bob\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\y.lnk").as_deref(), Some(r"\Users\bob\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\y.lnk"));
+        // a file that is itself called like one of those folders is not where the path starts
+        assert_eq!(startup_windows_path("partition_0/ProgramData/Microsoft/Windows/Start Menu/Programs/StartUp/users").as_deref(), Some(r"\ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\users"));
         assert_eq!(startup_windows_path("/somewhere/else/x.bat"), None);
         assert_eq!(startup_windows_path("partition_0/Users"), None);
         let _ = std::fs::remove_dir_all(&d);

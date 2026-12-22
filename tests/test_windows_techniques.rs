@@ -712,7 +712,7 @@ fn a_startup_file_is_named_and_placed_as_windows_has_it_and_two_runs_give_the_sa
     d.write("stage/partition_0/Windows/System32/config/readme.txt", b"the system volume");
     d.write("stage/partition_0/ProgramData/Microsoft/Windows/Start Menu/Programs/StartUp/lab common.cmd", b"x");
     d.write("stage/partition_0/Users/bob/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/desktop.ini", b"x");
-    // a volume with no Windows on it: the path whole, with no drive guessed
+    // a volume with no Windows on it, and the one with it: neither gets a drive letter
     d.write("stage/partition_1/Users/ana/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/run.bat", b"x");
     let rows = |name: &str| -> Vec<Vec<String>> {
         let out = d.join(name);
@@ -729,8 +729,8 @@ fn a_startup_file_is_named_and_placed_as_windows_has_it_and_two_runs_give_the_sa
     assert_eq!(
         seen,
         [
-            ("desktop.ini".to_string(), r"C:\Users\bob\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\desktop.ini".to_string(), "partition_0/Users/bob/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/desktop.ini".to_string()),
-            ("lab common.cmd".to_string(), r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\lab common.cmd".to_string(), "partition_0/ProgramData/Microsoft/Windows/Start Menu/Programs/StartUp/lab common.cmd".to_string()),
+            ("desktop.ini".to_string(), r"\Users\bob\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\desktop.ini".to_string(), "partition_0/Users/bob/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/desktop.ini".to_string()),
+            ("lab common.cmd".to_string(), r"\ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\lab common.cmd".to_string(), "partition_0/ProgramData/Microsoft/Windows/Start Menu/Programs/StartUp/lab common.cmd".to_string()),
             ("run.bat".to_string(), r"\Users\ana\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\run.bat".to_string(), "partition_1/Users/ana/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/run.bat".to_string()),
         ]
     );
