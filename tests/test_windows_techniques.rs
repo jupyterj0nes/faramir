@@ -703,6 +703,43 @@ fn a_staged_volume_with_no_hive_still_gives_its_files_and_its_traces() {
     assert!(std::fs::read_to_string(&out).unwrap_or_default().contains("logfile:0x1234"), "{stdout}");
 }
 
+/// A file of a Startup folder says, in the timeline, its name and its path as Windows has it,
+/// and nothing of where a run copied it out to: two runs give the same row, so the marks of
+/// one go onto the next.
+#[test]
+fn a_startup_file_is_named_and_placed_as_windows_has_it_and_two_runs_give_the_same_row() {
+    let d = TempDir::new("t_startup_row");
+    d.write("stage/partition_0/Windows/System32/config/readme.txt", b"the system volume");
+    d.write("stage/partition_0/ProgramData/Microsoft/Windows/Start Menu/Programs/StartUp/lab common.cmd", b"x");
+    d.write("stage/partition_0/Users/bob/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/desktop.ini", b"x");
+    // a volume with no Windows on it: the path whole, with no drive guessed
+    d.write("stage/partition_1/Users/ana/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/run.bat", b"x");
+    let rows = |name: &str| -> Vec<Vec<String>> {
+        let out = d.join(name);
+        let (stdout, stderr, ok) = faramir(&["-d", d.join("stage").to_str().unwrap(), "--no-hunt", "-o", out.to_str().unwrap()]);
+        assert!(ok, "{stdout}\n{stderr}");
+        let mut rdr = csv::ReaderBuilder::new().has_headers(true).flexible(true).from_path(&out).unwrap();
+        let mut rows: Vec<Vec<String>> = rdr.records().map(|r| r.unwrap().iter().take(14).map(String::from).collect()).filter(|r: &Vec<String>| r[2].ends_with("startup_folder")).collect();
+        rows.sort();
+        rows
+    };
+    let first = rows("a.csv");
+    let mut seen: Vec<(String, String, String)> = first.iter().map(|r| (r[7].clone(), r[12].clone(), r[13].clone())).collect();
+    seen.sort();
+    assert_eq!(
+        seen,
+        [
+            ("desktop.ini".to_string(), r"C:\Users\bob\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\desktop.ini".to_string(), "partition_0/Users/bob/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/desktop.ini".to_string()),
+            ("lab common.cmd".to_string(), r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\lab common.cmd".to_string(), "partition_0/ProgramData/Microsoft/Windows/Start Menu/Programs/StartUp/lab common.cmd".to_string()),
+            ("run.bat".to_string(), r"\Users\ana\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\run.bat".to_string(), "partition_1/Users/ana/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/run.bat".to_string()),
+        ]
+    );
+    for r in &first {
+        assert!(!r.iter().any(|c| c.contains(&*d.path.to_string_lossy())), "nothing of where the run read it: {r:?}");
+    }
+    assert_eq!(rows("b.csv"), first, "a second run gives the same rows");
+}
+
 #[test]
 fn startup_folder_programs() {
     let d = TempDir::new("t_startup");

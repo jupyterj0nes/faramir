@@ -115,6 +115,30 @@ fn relative_to(path: &str, root: Option<&Path>) -> String {
     }
 }
 
+/// A file of a Startup folder as Windows has it: `C:\ProgramData\Microsoft\Windows\Start
+/// Menu\Programs\StartUp\x.cmd`, from where this run found it (a folder it copied an image out
+/// to, a triage, a mounted volume). The path is kept whole from `ProgramData`, `Users` or
+/// `Documents and Settings` down; the drive is `C:` when the volume it is on holds
+/// `Windows\System32`, and is left out otherwise, as an image does not say it. None when the
+/// file is under none of those folders.
+pub fn startup_windows_path(found_at: &str) -> Option<String> {
+    let parts: Vec<&str> = found_at.split(['/', '\\']).filter(|c| !c.is_empty()).collect();
+    let at = parts.iter().position(|c| ["programdata", "users", "documents and settings"].contains(&c.to_ascii_lowercase().as_str()))?;
+    if at + 1 >= parts.len() {
+        return None;
+    }
+    // (the volume as this run has it: the folders above the anchor, where it was found)
+    // (found on a running Windows: the drive is in the path already)
+    if at == 1 && parts[0].len() == 2 && parts[0].ends_with(':') && parts[0].as_bytes()[0].is_ascii_alphabetic() {
+        return Some(format!("{}\\{}", parts[0].to_ascii_uppercase(), parts[1..].join("\\")));
+    }
+    let lead = if found_at.starts_with('/') { "/" } else { "" };
+    let volume = std::path::PathBuf::from(format!("{lead}{}", parts[..at].join("/")));
+    let system = at > 0 && ["Windows/System32", "windows/system32", "WINDOWS/system32", "WINDOWS/System32"].iter().any(|s| volume.join(s).is_dir());
+    let drive = if system { "C:" } else { "" };
+    Some(format!("{drive}\\{}", parts[at..].join("\\")))
+}
+
 /// The name a technique has in the `artifact` column of the timeline:
 /// `Registry Run Key` is `registry_run_key`, `Shell Extension / BHO` is
 /// `shell_extension___bho`.
@@ -128,7 +152,10 @@ pub fn technique_slug(label: &str) -> String {
 pub fn persistence_to_event_in(p: &Persistence, computer_name: &str, root: Option<&Path>) -> Event {
     // (a handler of IIS says the requests it answers first, `*.png -> type`: what runs is after the arrow)
     let runs = if p.technique == techniques::TechniqueId::IisHandlers.label() { p.value.rsplit_once(" -> ").map(|x| x.1).unwrap_or(&p.value) } else { p.value.as_str() };
-    let processname = process_name_of(runs);
+    let startup = p.technique == TechniqueId::StartupPrograms.label();
+    // a file of a Startup folder is its own program: its name, whatever its extension, and
+    // not the folder this run copied it out to
+    let processname = if startup { p.value.rsplit(['/', '\\']).next().unwrap_or(&p.value).to_string() } else { process_name_of(runs) };
 
     let clean_tech = technique_slug(&p.technique);
     let artifact = if p.source.starts_with(crate::carve::SOURCE_CARVED_DELETED) {
@@ -156,12 +183,34 @@ pub fn persistence_to_event_in(p: &Persistence, computer_name: &str, root: Optio
         subject_username: p.access_gained.clone(),
         target_username: p.access_gained.clone(),
         processname,
-        // a file of a Startup folder is its own command: said from the root of the
-        // evidence, as `source_file` is, and not from where this run copied it out to
-        commandline: Some(if p.technique == TechniqueId::StartupPrograms.label() { relative_to(&p.value, root) } else { p.value.clone() }),
+        // a file of a Startup folder is its own command: its path as Windows has it (where it
+        // is in the evidence is `source_file`); from the root of the evidence when it is under
+        // no folder Windows keeps one in, never from where this run copied it out to
+        commandline: Some(if startup { startup_windows_path(&p.value).unwrap_or_else(|| relative_to(&p.value, root)) } else { p.value.clone() }),
         source_file: source_file_of(p, root),
         confidence: p.confidence.clone(),
         recovered_from: p.recovered_from.clone(),
+    }
+}
+
+#[cfg(test)]
+mod startup_path_tests {
+    use super::startup_windows_path;
+
+    #[test]
+    fn a_startup_file_is_said_as_windows_has_it() {
+        let d = std::env::temp_dir().join(format!("faramir_startup_path_{}", std::process::id()));
+        std::fs::create_dir_all(d.join("partition_0/Windows/System32")).unwrap();
+        let on_system = format!("{}/partition_0/ProgramData/Microsoft/Windows/Start Menu/Programs/StartUp/a b.cmd", d.display());
+        assert_eq!(startup_windows_path(&on_system).as_deref(), Some(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\a b.cmd"));
+        let elsewhere = format!("{}/partition_1/Users/ana/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/x.lnk", d.display());
+        assert_eq!(startup_windows_path(&elsewhere).as_deref(), Some(r"\Users\ana\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\x.lnk"), "no drive guessed, the path whole");
+        // found on a running Windows, as a trace of the volume says it, and under no such folder
+        assert_eq!(startup_windows_path(r"c:\Users\bob\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\r.bat").as_deref(), Some(r"C:\Users\bob\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\r.bat"));
+        assert_eq!(startup_windows_path(r"\ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\run.bat").as_deref(), Some(r"\ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\run.bat"));
+        assert_eq!(startup_windows_path("/somewhere/else/x.bat"), None);
+        assert_eq!(startup_windows_path("partition_0/Users"), None);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
 

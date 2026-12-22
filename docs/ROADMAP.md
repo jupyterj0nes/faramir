@@ -4,7 +4,6 @@ What is known to be missing or imperfect, in the order it is likely to matter. E
 
 ## Precision of the rows
 
-- **Rows read from files extracted out of a disk image carry the extraction, not the evidence.** Startup-folder entries, Group Policy scripts, forced browser extensions: `timestamp` is the moment faramir extracted the file and `commandline` holds the temporary folder (`…\Temp\faramir_img_<pid>_<n>\…`). They should carry the file's own modification time inside the image and its path in the volume. Until then those rows differ from run to run, the `burst` clause of their `hunt_why` names the minute of the extraction instead of a real burst, and `--carry-marks` never matches them.
 - **Registry findings read with the generic value walker put the hive's path in the finding, not the key.** Run keys and the other `string_values_of_key` techniques: `source_file` shows the hive without the `:key` part the column promises. One line in `techniques.rs` plus the test assertions that encode the current behaviour.
 - **VMware snapshot chains are skipped.** `disk-000001.vmdk` and later deltas are recognised as secondary segments and not read, so a VM with snapshots is analysed from its base disk, not its current state. Reading the chain (parent links, grain lookups falling through to the parent) is the fix.
 
