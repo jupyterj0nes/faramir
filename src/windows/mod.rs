@@ -11,6 +11,7 @@ macro_rules! out {
 
 pub mod deleted;
 pub mod diag;
+pub mod drives;
 pub mod eventlog;
 pub mod extra;
 pub mod hives;
@@ -135,6 +136,25 @@ pub fn startup_windows_path(found_at: &str) -> Option<String> {
     Some(format!("{drive}\\{}", parts[at..].join("\\")))
 }
 
+/// The `commandline` of a file of a Startup folder: its path in Windows, after the name Windows
+/// gave its volume when the SYSTEM hives of the same image say it ([`drives::volume_name`]:
+/// `C:`, else `\\?\Volume{...}`), with no volume otherwise; its path in the evidence when it
+/// is under no folder Windows keeps one in.
+fn startup_commandline(found_at: &str, root: Option<&Path>) -> String {
+    let at = relative_to(found_at, root);
+    let Some(path) = startup_windows_path(&at) else { return at };
+    // the folder of the volume it was copied out of, when it was copied out of an image
+    let staged = root.filter(|r| Path::new(found_at).starts_with(r));
+    let volume = staged.and_then(|r| {
+        let dir = at.split(['/', '\\']).next().filter(|d| d.starts_with("partition_"))?;
+        drives::volume_name(r, dir)
+    });
+    match volume {
+        Some(v) => format!("{v}{path}"),
+        None => path,
+    }
+}
+
 /// The name a technique has in the `artifact` column of the timeline:
 /// `Registry Run Key` is `registry_run_key`, `Shell Extension / BHO` is
 /// `shell_extension___bho`.
@@ -182,7 +202,7 @@ pub fn persistence_to_event_in(p: &Persistence, computer_name: &str, root: Optio
         // a file of a Startup folder is its own command: its path as Windows has it (where it
         // is in the evidence is `source_file`); from the root of the evidence when it is under
         // no folder Windows keeps one in, never from where this run copied it out to
-        commandline: Some(if startup { let at = relative_to(&p.value, root); startup_windows_path(&at).unwrap_or(at) } else { p.value.clone() }),
+        commandline: Some(if startup { startup_commandline(&p.value, root) } else { p.value.clone() }),
         source_file: source_file_of(p, root),
         confidence: p.confidence.clone(),
         recovered_from: p.recovered_from.clone(),

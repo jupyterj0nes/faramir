@@ -605,6 +605,8 @@ pub fn unpack_disk_image(image_path: &Path, dest_staging: &Path, silent: bool) -
                 nth += 1;
                 progress::step_of(Phase::Volume, nth, to_read, format!("partition {} (NTFS, {:.2} GB): copying out hives, tasks, startup folders, event logs and browser profiles", n + 1, v.size as f64 / 1_073_741_824.0));
                 let count = stage_windows(fs_of, &out_dir.join(partition_dir_name(n, None)), false);
+                // what Windows writes for this partition in MountedDevices, to name it by
+                crate::windows::drives::write_volume_data(&out_dir.join(partition_dir_name(n, None)), v.mounted_devices_data());
                 total += count;
                 progress::step(Phase::Volume, format!("partition {}: {count} file(s) copied out", n + 1));
                 progress::step(Phase::GoneFiles, format!("partition {}: reading $MFT, folder indexes, change journal and $LogFile for persistence files that are gone", n + 1));
@@ -642,6 +644,7 @@ pub fn unpack_disk_image(image_path: &Path, dest_staging: &Path, silent: bool) -
                 nth += 1;
                 progress::step_of(Phase::ShadowCopy, nth, to_read, format!("shadow copy {} of partition {} (taken {created}): copying out what it had then", snapshot.index, n + 1));
                 let count = stage_windows(fs_of, &out_dir.join(&dir), true);
+                crate::windows::drives::write_volume_data(&out_dir.join(&dir), volume.mounted_devices_data());
                 total += count;
                 progress::step(Phase::ShadowCopy, format!("shadow copy {}: {count} file(s) copied out", snapshot.index));
                 let _ = fs::write(out_dir.join(&dir).join(VSS_INFO_FILE), format!("store={}\npartition={n}\ncreated={created}\nsequence={}\n", snapshot.index, snapshot.sequence));

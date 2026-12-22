@@ -1378,9 +1378,9 @@ dependencies = [
 
 [[package]]
 name = "evidencefs"
-version = "0.2.3"
+version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "154bd6783eb6d32218aef88f98a65e8d8acbacbaddc87fc591def27a6e5568d1"
+checksum = "0387d81abf055ef8e82c66184a6bc97c668e411b1a06abb68d17fb12aeb3aab0"
 dependencies = [
  "blockcarve",
  "bzip2 0.6.1",

@@ -740,6 +740,52 @@ fn a_startup_file_is_named_and_placed_as_windows_has_it_and_two_runs_give_the_sa
     assert_eq!(rows("b.csv"), first, "a second run gives the same rows");
 }
 
+/// The volume of a Startup file is named as the SYSTEM hives of the same image name it in
+/// `MountedDevices`, by exactly the bytes of its partition: its letter, else its volume name,
+/// else nothing. Nothing is said that no value says.
+#[test]
+fn a_startup_file_is_on_the_volume_its_system_hive_names_and_on_none_it_does_not() {
+    let d = TempDir::new("t_startup_drive");
+    let hexs = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    let mbr = |offset: u64| [&[0xb3u8, 0x83, 0xd7, 0xb5][..], &offset.to_le_bytes()[..]].concat();
+    let (p0, p1, p2) = (mbr(0x15F0_0000), mbr(0x10_0000), mbr(0x2000_0000));
+    let utf16 = |s: &str| s.encode_utf16().flat_map(|u| u.to_le_bytes()).collect::<Vec<u8>>();
+    let mut system = HiveBuilder::system();
+    system
+        .binary("MountedDevices", r"\DosDevices\C:", &p0)
+        .binary("MountedDevices", r"\??\Volume{a7f6108c-f8fd-11ea-80b5-806e6f6e6963}", &p0)
+        .binary("MountedDevices", r"\??\Volume{a7f6108b-f8fd-11ea-80b5-806e6f6e6963}", &p1)
+        .binary("MountedDevices", r"\DosDevices\E:", &utf16(r"_??_USBSTOR#Disk&Ven_SanDisk"));
+    system.write(&d.join("stage/partition_0/config/SYSTEM"));
+    let startup = "AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup";
+    for (dir, data, file) in [
+        ("partition_0", &p0, "ProgramData/Microsoft/Windows/Start Menu/Programs/StartUp/a.cmd".to_string()),
+        ("partition_1", &p1, format!("Users/ana/{startup}/b.bat")),
+        ("partition_2", &p2, format!("Users/bob/{startup}/c.bat")),
+    ] {
+        d.write(&format!("stage/{dir}/{file}"), b"x");
+        d.write(&format!("stage/{dir}/MOUNTED_DEVICES_DATA.txt"), hexs(data).as_bytes());
+    }
+    // a volume staged with no bytes of its own (no partition table): nothing to name it by
+    d.write(&format!("stage/partition_3/Users/eve/{startup}/d.bat"), b"x");
+    let out = d.join("out.csv");
+    let (stdout, stderr, ok) = faramir(&["-d", d.join("stage").to_str().unwrap(), "--no-hunt", "-o", out.to_str().unwrap()]);
+    assert!(ok, "{stdout}\n{stderr}");
+    let mut rdr = csv::ReaderBuilder::new().has_headers(true).flexible(true).from_path(&out).unwrap();
+    let mut got: Vec<(String, String)> = rdr.records().map(|r| r.unwrap()).filter(|r| r[2].ends_with("startup_folder")).map(|r| (r[7].to_string(), r[12].to_string())).collect();
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            ("a.cmd".to_string(), r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\a.cmd".to_string()),
+            ("b.bat".to_string(), r"\\?\Volume{a7f6108b-f8fd-11ea-80b5-806e6f6e6963}\Users\ana\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\b.bat".to_string()),
+            ("c.bat".to_string(), r"\Users\bob\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\c.bat".to_string()),
+            ("d.bat".to_string(), r"\Users\eve\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\d.bat".to_string()),
+        ],
+        "C: by its letter, the reserved volume by its name, a partition no value has and one with no bytes by nothing"
+    );
+}
+
 #[test]
 fn startup_folder_programs() {
     let d = TempDir::new("t_startup");
