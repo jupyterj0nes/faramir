@@ -994,9 +994,9 @@ dependencies = [
 
 [[package]]
 name = "dirtyhive"
-version = "0.2.2"
+version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d93f156e11a1a564c122f5958a36eaa6b8f3addc1337e0dee09c17161e2409bf"
+checksum = "2ed9f7ac60534645dfba70012d119b4c63d201b3770d208d31fdbd613920bdc1"
 dependencies = [
  "blockcarve",
  "chrono",

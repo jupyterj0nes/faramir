@@ -356,7 +356,8 @@ mod tests {
     /// left out on purpose: a code added there is not lost without a decision here.
     #[test]
     fn every_dirtyhive_code_has_its_place() {
-        const QUIET: &[u16] = &[13, 18, 20, 21, 22, 23, 120, 123, 124, 126, 127, 128];
+        // 25: the parser read a copy without key flag bits it does not list; nothing is lost
+        const QUIET: &[u16] = &[13, 18, 20, 21, 22, 23, 25, 120, 123, 124, 126, 127, 128];
         for code in dirtyhive::diag::catalog() {
             // (the deleted-cell scan and dirtyhive's own discovery are not used here)
             // nor is its own reading of keys and values (300…): the techniques read through nt_hive2
